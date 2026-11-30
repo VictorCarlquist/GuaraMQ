@@ -1,0 +1,52 @@
+{
+  "seconds": 15,
+  "loader": "rust",
+  "producers": 48,
+  "window": 32,
+  "results": {
+    "single-node fs_log": {
+      "confirmed": 2894255,
+      "nacked": 0,
+      "failed_connections": 0,
+      "seconds": 15.09,
+      "msgs_per_s": 192950,
+      "p50_ms": 5.93,
+      "p99_ms": 24.03,
+      "ready_in_queues": 2894255,
+      "all_confirmed_ready": true
+    },
+    "raft 3 nodes, 1 group": {
+      "confirmed": 250928,
+      "nacked": 0,
+      "failed_connections": 0,
+      "seconds": 15.09,
+      "msgs_per_s": 16728,
+      "p50_ms": 91.69,
+      "p99_ms": 133.26,
+      "ready_in_queues": 250928,
+      "all_confirmed_ready": true
+    },
+    "multi-raft 3 nodes, 3 groups": {
+      "confirmed": 330152,
+      "nacked": 0,
+      "failed_connections": 0,
+      "seconds": 15.08,
+      "msgs_per_s": 22010,
+      "p50_ms": 68.64,
+      "p99_ms": 104.41,
+      "ready_in_queues": 330152,
+      "all_confirmed_ready": true
+    },
+    "multi-raft 3 nodes, 6 groups": {
+      "confirmed": 434403,
+      "nacked": 0,
+      "failed_connections": 0,
+      "seconds": 15.07,
+      "msgs_per_s": 28960,
+      "p50_ms": 52.79,
+      "p99_ms": 74.95,
+      "ready_in_queues": 434403,
+      "all_confirmed_ready": true
+    }
+  }
+}

@@ -1,0 +1,22 @@
+# Consumer contract (section 8.5): on SIGTERM send Basic.Cancel, drain in-flight
+# ACKs and exit. terminationGracePeriodSeconds MUST be greater than
+# x-ack-timeout-ms (30 s here), otherwise SIGKILL arrives before the drain.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: faturamento-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: faturamento-worker }
+  template:
+    metadata:
+      labels: { app: faturamento-worker }
+    spec:
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: worker
+          image: faturamento-worker:latest   # uses clients/python/guaramq_consumer.py
+          env:
+            - { name: BROKER_URL, value: "amqp://guest:guest@meu-broker-service:5672/?heartbeat=15" }
+            - { name: PREFETCH, value: "5" }   # == KEDA targetValue

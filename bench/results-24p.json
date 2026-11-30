@@ -1,0 +1,46 @@
+{
+  "seconds": 15,
+  "producers": 24,
+  "results": {
+    "single-node fs_log": {
+      "published": 112376,
+      "errors": 0,
+      "msgs_per_s": 7492,
+      "p50_ms": 3.01,
+      "p99_ms": 6.92,
+      "consumed": 112376,
+      "consume_msgs_per_s": 15141,
+      "drain_s": 7.5
+    },
+    "raft 3 nodes, 1 group": {
+      "published": 25524,
+      "errors": 0,
+      "msgs_per_s": 1702,
+      "p50_ms": 13.87,
+      "p99_ms": 19.69,
+      "consumed": 25524,
+      "consume_msgs_per_s": 2949,
+      "drain_s": 8.7
+    },
+    "multi-raft 3 nodes, 3 groups": {
+      "published": 25583,
+      "errors": 0,
+      "msgs_per_s": 1706,
+      "p50_ms": 13.94,
+      "p99_ms": 19.07,
+      "consumed": 25583,
+      "consume_msgs_per_s": 2725,
+      "drain_s": 9.4
+    },
+    "multi-raft 3 nodes, 6 groups": {
+      "published": 25683,
+      "errors": 0,
+      "msgs_per_s": 1712,
+      "p50_ms": 13.83,
+      "p99_ms": 20.16,
+      "consumed": 25683,
+      "consume_msgs_per_s": 2393,
+      "drain_s": 10.8
+    }
+  }
+}

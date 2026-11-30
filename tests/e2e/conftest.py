@@ -1,0 +1,152 @@
+"""End-to-end suite fixtures: start the GuaraMQ binary on free ports with a
+temporary data directory and provide Pika connections."""
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+import pika
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+BINARY = Path(os.environ.get("GUARAMQ_BIN", ROOT / "target" / "debug" / "guaramq"))
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class BrokerProcess:
+    def __init__(self, data_dir: str, extra_args=()):
+        self.data_dir = data_dir
+        self.amqp_port = free_port()
+        self.admin_port = free_port()
+        self.grpc_port = free_port()
+        self.extra_args = list(extra_args)
+        self.proc = None
+        self.log_path = Path(data_dir) / "broker.log"
+
+    def start(self):
+        for attempt in range(3):
+            try:
+                return self._start_once()
+            except RuntimeError as e:
+                # free_port() is racy: another process may grab the port.
+                if "Address already in use" not in str(e) or attempt == 2:
+                    raise
+                self.amqp_port, self.admin_port, self.grpc_port = free_port(), free_port(), free_port()
+                self._fix_advertised()
+
+    def _fix_advertised(self):
+        for flag, port in (("--advertise-amqp", self.amqp_port), ("--advertise-admin", self.admin_port),
+                           ("--advertise-grpc", self.grpc_port)):
+            if flag in self.extra_args:
+                self.extra_args[self.extra_args.index(flag) + 1] = f"127.0.0.1:{port}"
+
+    def _start_once(self):
+        args = [
+            str(BINARY),
+            "--data-dir", self.data_dir,
+            "--amqp-addr", f"127.0.0.1:{self.amqp_port}",
+            "--admin-addr", f"127.0.0.1:{self.admin_port}",
+            "--grpc-addr", f"127.0.0.1:{self.grpc_port}",
+            "--sweeper-interval-ms", "100",
+            "--disk-circuit-breaker-pct", "101",
+            *self.extra_args,
+        ]
+        env = dict(os.environ, GUARAMQ_LOG=os.environ.get("GUARAMQ_LOG", "info"))
+        log = open(self.log_path, "ab")
+        self.proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=env)
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"broker saiu com código {self.proc.returncode}:\n{self.log()}")
+            try:
+                with socket.create_connection(("127.0.0.1", self.admin_port), timeout=0.2):
+                    return self
+            except OSError:
+                time.sleep(0.05)
+        raise RuntimeError("broker não abriu as portas a tempo")
+
+    def kill(self, sig=signal.SIGKILL):
+        if self.proc and self.proc.poll() is None:
+            self.proc.send_signal(sig)
+            self.proc.wait(timeout=10)
+
+    def restart(self):
+        self.kill()
+        return self.start()
+
+    def log(self) -> str:
+        try:
+            return self.log_path.read_text(errors="replace")[-8000:]
+        except OSError:
+            return ""
+
+    def params(self, **kw):
+        kw.setdefault("heartbeat", 15)
+        kw.setdefault("blocked_connection_timeout", 10)
+        return pika.ConnectionParameters("127.0.0.1", self.amqp_port, **kw)
+
+    def connect(self, **kw):
+        return pika.BlockingConnection(self.params(**kw))
+
+    def http(self, path, method="GET", body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.admin_port}{path}",
+            data=data,
+            method=method,
+            headers={"content-type": "application/json"} if data else {},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                raw = r.read()
+                ctype = r.headers.get("content-type", "")
+                return r.status, (json.loads(raw) if "json" in ctype else raw.decode())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def build_binary():
+    if not os.environ.get("GUARAMQ_BIN"):
+        subprocess.run(["cargo", "build", "--quiet"], cwd=ROOT, check=True)
+    assert BINARY.exists(), BINARY
+
+
+@pytest.fixture
+def broker():
+    d = tempfile.mkdtemp(prefix="guaramq-e2e-")
+    b = BrokerProcess(d).start()
+    yield b
+    b.kill()
+    if os.environ.get("KEEP_DATA"):
+        print("dados em", d)
+    else:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture
+def make_broker():
+    created = []
+
+    def factory(*extra_args):
+        d = tempfile.mkdtemp(prefix="guaramq-e2e-")
+        b = BrokerProcess(d, extra_args).start()
+        created.append(b)
+        return b
+
+    yield factory
+    for b in created:
+        b.kill()
+        shutil.rmtree(b.data_dir, ignore_errors=True)

@@ -1,0 +1,1842 @@
+//! Pure state machine of the `QueueActor` (no I/O, deterministically
+//! testable). Each operation accumulates [`Effect`]s; the actor persists all
+//! `Persist` effects to the `QueueStateStore` (with `fsync`) **before**
+//! executing deliveries and DLQ copies.
+//!
+//! Core guarantee: two consumers never process events of the same
+//! `AggregateId` at the same time, and per-aggregate ordering is strict.
+
+use super::QueueEntry;
+use super::dlq::{DeadLetterJob, DeadLetterReason, DlqPolicy};
+use super::in_flight::{FencingTokens, InFlightLock, InFlightTable};
+use super::metrics::QueueMetrics;
+use super::sweeper::DeadlineHeap;
+use crate::core::command::{ConsumerId, ConsumerSpec, Delivery, DeliverySink, LockToken};
+use crate::core::error::CoreError;
+use crate::storage::traits::{
+    AggregateQueueState, DlqEntry, QueueRecoveredState, QueueStateChange,
+};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::time::Instant;
+
+const CHECKPOINT_EVERY: usize = 1000;
+
+#[derive(Clone, Debug)]
+pub struct QueueConfig {
+    pub name: String,
+    pub dead_letter_exchange: Option<String>,
+    pub dead_letter_routing_key: Option<String>,
+    pub max_retries: u32,
+    pub ack_timeout: Duration,
+    pub dlq_policy: DlqPolicy,
+    /// Limit used when the consumer declares `prefetch_count = 0`.
+    pub default_prefetch: u16,
+    pub dispatch_mode: DispatchMode,
+}
+
+/// `x-dispatch-mode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchMode {
+    /// Per-event dynamic lock: the next event goes to any free consumer.
+    Dynamic,
+    /// Consistent-hash affinity per `AggregateId`.
+    Sticky,
+}
+
+const RING_VNODES: u32 = 64;
+
+/// Stable 64-bit FNV-1a hash (ring placement and partitioning must not depend
+/// on process seeds).
+pub fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    // splitmix64 finalizer: FNV alone has weak avalanche on short, similar
+    // keys, which would cluster ring points.
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
+}
+
+pub enum Effect {
+    Persist(QueueStateChange),
+    Deliver {
+        consumer: ConsumerId,
+        sink: DeliverySink,
+        delivery: Delivery,
+    },
+    DeadLetter(DeadLetterJob),
+}
+
+struct ConsumerState {
+    id: ConsumerId,
+    spec: ConsumerSpec,
+    in_flight: usize,
+    /// `false` after `Basic.Cancel`: leaves the rotation but drains its ACKs.
+    active: bool,
+    /// Outbound channel full: paused until the next tick.
+    blocked: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QueueStats {
+    pub messages_ready: u32,
+    pub consumers: u32,
+}
+
+pub struct QueueEngine {
+    cfg: QueueConfig,
+    tokens: FencingTokens,
+    subqueues: HashMap<String, VecDeque<QueueEntry>>,
+    total_entries: usize,
+    ready: VecDeque<String>,
+    in_ready: HashSet<String>,
+    in_flight: InFlightTable,
+    deadlines: DeadlineHeap,
+    states: HashMap<String, AggregateQueueState>,
+    /// New events parked during `DrainingDLQ`.
+    parked: HashMap<String, VecDeque<QueueEntry>>,
+    parked_total: usize,
+    dlq_entries: HashMap<String, Vec<DlqEntry>>,
+    ack_cursors: HashMap<(String, String), u64>,
+    retries: HashMap<(String, u64), u32>,
+    known: HashSet<(String, u64)>,
+    consumers: Vec<ConsumerState>,
+    rr: usize,
+    /// exchange -> (active replays, live events held until they finish).
+    replaying: HashMap<String, (usize, Vec<QueueEntry>)>,
+    checkpoints: HashMap<String, u64>,
+    ring: Vec<(u64, ConsumerId)>,
+    ring_dirty: bool,
+    high_seen: HashMap<String, u64>,
+    changes_since_checkpoint: usize,
+    effects: Vec<Effect>,
+}
+
+impl QueueEngine {
+    pub fn new(cfg: QueueConfig, tokens: FencingTokens, recovered: QueueRecoveredState) -> Self {
+        Self {
+            cfg,
+            tokens,
+            subqueues: HashMap::new(),
+            total_entries: 0,
+            ready: VecDeque::new(),
+            in_ready: HashSet::new(),
+            in_flight: InFlightTable::default(),
+            deadlines: DeadlineHeap::default(),
+            states: recovered.aggregate_states,
+            parked: HashMap::new(),
+            parked_total: 0,
+            dlq_entries: recovered.dlq_entries,
+            ack_cursors: recovered.ack_cursors,
+            retries: recovered.retries,
+            known: HashSet::new(),
+            consumers: Vec::new(),
+            rr: 0,
+            replaying: HashMap::new(),
+            checkpoints: recovered.checkpoints,
+            ring: Vec::new(),
+            ring_dirty: true,
+            high_seen: HashMap::new(),
+            changes_since_checkpoint: 0,
+            effects: Vec::new(),
+        }
+    }
+
+    pub fn config(&self) -> &QueueConfig {
+        &self.cfg
+    }
+
+    pub fn take_effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.effects)
+    }
+
+    fn persist(&mut self, c: QueueStateChange) {
+        self.effects.push(Effect::Persist(c));
+    }
+
+    fn state_of(&self, agg: &str) -> AggregateQueueState {
+        self.states
+            .get(agg)
+            .copied()
+            .unwrap_or(AggregateQueueState::Active)
+    }
+
+    fn set_state(&mut self, agg: &str, state: AggregateQueueState) {
+        if self.state_of(agg) == state {
+            return;
+        }
+        if state == AggregateQueueState::Active {
+            self.states.remove(agg);
+        } else {
+            self.states.insert(agg.to_string(), state);
+        }
+        self.persist(QueueStateChange::AggregateState {
+            aggregate_id: agg.to_string(),
+            state,
+        });
+    }
+
+    fn cursor(&self, exchange: &str, agg: &str) -> u64 {
+        self.ack_cursors
+            .get(&(exchange.to_string(), agg.to_string()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn advance_cursor(&mut self, exchange: &str, agg: &str, offset: u64) {
+        let c = self
+            .ack_cursors
+            .entry((exchange.to_string(), agg.to_string()))
+            .or_insert(0);
+        *c = (*c).max(offset);
+        self.retries.remove(&(exchange.to_string(), offset));
+        self.persist(QueueStateChange::Ack {
+            exchange: exchange.to_string(),
+            aggregate_id: agg.to_string(),
+            offset,
+        });
+        self.changes_since_checkpoint += 1;
+    }
+
+    fn mark_ready(&mut self, agg: &str) {
+        if self.in_ready.contains(agg) || self.in_flight.contains(agg) {
+            return;
+        }
+        if self.subqueues.get(agg).is_some_and(|q| !q.is_empty()) {
+            self.in_ready.insert(agg.to_string());
+            self.ready.push_back(agg.to_string());
+        }
+    }
+
+    fn drop_empty(&mut self, agg: &str) {
+        if self.subqueues.get(agg).is_some_and(|q| q.is_empty()) {
+            self.subqueues.remove(agg);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Event intake
+    // ------------------------------------------------------------------
+
+    /// Pointer coming live from the exchange.
+    pub fn enqueue(&mut self, entry: QueueEntry) {
+        if let Some((_, buf)) = self.replaying.get_mut(&entry.exchange) {
+            buf.push(entry);
+            return;
+        }
+        self.enqueue_internal(entry);
+    }
+
+    /// Replay/recovery pointer (bypasses the replay buffer).
+    pub fn enqueue_internal(&mut self, mut entry: QueueEntry) {
+        let hs = self.high_seen.entry(entry.exchange.clone()).or_insert(0);
+        *hs = (*hs).max(entry.offset);
+        if entry.offset <= self.cursor(&entry.exchange, &entry.aggregate_id) {
+            return;
+        }
+        let key = (entry.exchange.clone(), entry.offset);
+        if self.known.contains(&key) {
+            return;
+        }
+        if let Some(&c) = self.retries.get(&key) {
+            entry.retry_count = c;
+            entry.redelivered = c > 0;
+        }
+        let agg = entry.aggregate_id.clone();
+        match self.state_of(&agg) {
+            AggregateQueueState::Quarantined => {
+                self.dead_letter_entry(entry, DeadLetterReason::PrecedingEventDeadLettered);
+            }
+            AggregateQueueState::DrainingDLQ => {
+                self.known.insert(key);
+                self.parked.entry(agg).or_default().push_back(entry);
+                self.parked_total += 1;
+            }
+            AggregateQueueState::Active => {
+                self.known.insert(key);
+                self.subqueues
+                    .entry(agg.clone())
+                    .or_default()
+                    .push_back(entry);
+                self.total_entries += 1;
+                self.mark_ready(&agg);
+            }
+        }
+    }
+
+    pub fn begin_replay(&mut self, exchange: &str) {
+        self.replaying
+            .entry(exchange.to_string())
+            .or_insert((0, Vec::new()))
+            .0 += 1;
+    }
+
+    pub fn replay_batch(&mut self, exchange: &str, entries: Vec<QueueEntry>, done: bool) {
+        for e in entries {
+            self.enqueue_internal(e);
+        }
+        if done && let Some((n, _)) = self.replaying.get_mut(exchange) {
+            *n -= 1;
+            if *n == 0 {
+                let (_, buf) = self.replaying.remove(exchange).unwrap();
+                for e in buf {
+                    self.enqueue_internal(e);
+                }
+            }
+        }
+    }
+
+    /// After the initial load at boot: re-injects in-progress redrives and
+    /// re-sends DLX copies that were not confirmed before the crash.
+    pub fn finish_recovery(&mut self) {
+        let draining: Vec<String> = self
+            .states
+            .iter()
+            .filter(|(_, s)| **s == AggregateQueueState::DrainingDLQ)
+            .map(|(a, _)| a.clone())
+            .collect();
+        for agg in draining {
+            self.inject_dlq_entries(&agg);
+        }
+        if let Some(dlx) = self.cfg.dead_letter_exchange.clone() {
+            let pending: Vec<(String, DlqEntry)> = self
+                .dlq_entries
+                .iter()
+                .flat_map(|(a, l)| {
+                    l.iter()
+                        .filter(|e| !e.copied)
+                        .map(move |e| (a.clone(), e.clone()))
+                })
+                .collect();
+            for (agg, e) in pending {
+                self.effects.push(Effect::DeadLetter(DeadLetterJob {
+                    queue: self.cfg.name.clone(),
+                    exchange: e.exchange,
+                    offset: e.offset,
+                    aggregate_id: agg,
+                    version: e.version,
+                    reason: e.reason,
+                    retry_count: e.retry_count,
+                    dead_letter_exchange: dlx.clone(),
+                    dead_letter_routing_key: self.cfg.dead_letter_routing_key.clone(),
+                }));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Consumers
+    // ------------------------------------------------------------------
+
+    pub fn add_consumer(&mut self, id: ConsumerId, spec: ConsumerSpec) -> Result<(), CoreError> {
+        if spec.no_ack {
+            return Err(CoreError::NoAckNotAllowed);
+        }
+        let active: Vec<&ConsumerState> = self.consumers.iter().filter(|c| c.active).collect();
+        if active.iter().any(|c| c.spec.exclusive) {
+            return Err(CoreError::AccessRefused(format!(
+                "a fila '{}' possui um consumidor exclusivo",
+                self.cfg.name
+            )));
+        }
+        if spec.exclusive && !active.is_empty() {
+            return Err(CoreError::AccessRefused(format!(
+                "a fila '{}' já possui consumidores; consumo exclusivo negado",
+                self.cfg.name
+            )));
+        }
+        self.ring_dirty = true;
+        self.consumers.push(ConsumerState {
+            id,
+            spec,
+            in_flight: 0,
+            active: true,
+            blocked: false,
+        });
+        Ok(())
+    }
+
+    fn consumer_mut(&mut self, id: ConsumerId) -> Option<&mut ConsumerState> {
+        self.consumers.iter_mut().find(|c| c.id == id)
+    }
+
+    fn release_consumer_slot(&mut self, id: ConsumerId) {
+        if let Some(c) = self.consumer_mut(id) {
+            c.in_flight = c.in_flight.saturating_sub(1);
+        }
+        // Cancelled consumer with no locks left: can be dropped.
+        self.consumers.retain(|c| c.active || c.in_flight > 0);
+    }
+
+    /// Consumers to notify with `ConsumerCancelled` when the queue is deleted.
+    pub fn consumer_sinks(&self) -> Vec<(DeliverySink, u64, String)> {
+        self.consumers
+            .iter()
+            .filter(|c| c.active)
+            .map(|c| {
+                (
+                    c.spec.sink.clone(),
+                    c.spec.route,
+                    c.spec.consumer_tag.clone(),
+                )
+            })
+            .collect()
+    }
+
+    pub fn active_consumers(&self) -> usize {
+        self.consumers.iter().filter(|c| c.active).count()
+    }
+
+    /// `Basic.Cancel`: stops new deliveries; in-flight locks remain valid
+    /// until ACKed (KEDA graceful shutdown).
+    pub fn cancel(&mut self, id: ConsumerId) -> usize {
+        self.ring_dirty = true;
+        if let Some(c) = self.consumer_mut(id) {
+            c.active = false;
+        }
+        self.consumers.retain(|c| c.active || c.in_flight > 0);
+        self.active_consumers()
+    }
+
+    /// Channel/connection closed (including drops detected by heartbeat):
+    /// immediately revokes the locks and increments `retry_count`.
+    pub fn consumer_gone(&mut self, id: ConsumerId) -> usize {
+        self.ring_dirty = true;
+        for token in self.in_flight.tokens_of(id) {
+            if let Some((agg, _)) = self.in_flight.remove_by_token(token) {
+                self.retry_head(&agg, DeadLetterReason::MaxRetriesExceeded);
+            }
+        }
+        self.consumers.retain(|c| c.id != id);
+        self.active_consumers()
+    }
+
+    fn pick_consumer(&mut self) -> Option<usize> {
+        let n = self.consumers.len();
+        let default_prefetch = self.cfg.default_prefetch.max(1) as usize;
+        for i in 0..n {
+            let idx = (self.rr + i) % n;
+            let c = &self.consumers[idx];
+            let limit = if c.spec.prefetch == 0 {
+                default_prefetch
+            } else {
+                c.spec.prefetch as usize
+            };
+            if c.active && !c.blocked && c.in_flight < limit {
+                self.rr = idx + 1;
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    /// `dynamic` dispatch: the next event of a free aggregate goes to any
+    /// consumer with capacity (prefetch = distinct aggregates).
+    pub fn dispatch(&mut self, now: Instant) {
+        match self.cfg.dispatch_mode {
+            DispatchMode::Dynamic => self.dispatch_dynamic(now),
+            DispatchMode::Sticky => self.dispatch_sticky(now),
+        }
+    }
+
+    fn dispatchable(&self, agg: &str) -> bool {
+        !self.in_flight.contains(agg)
+            && self.state_of(agg) != AggregateQueueState::Quarantined
+            && self.subqueues.get(agg).is_some_and(|q| !q.is_empty())
+    }
+
+    fn dispatch_dynamic(&mut self, now: Instant) {
+        while !self.ready.is_empty() {
+            let Some(ci) = self.pick_consumer() else {
+                break;
+            };
+            let Some(agg) = self.ready.pop_front() else {
+                break;
+            };
+            self.in_ready.remove(&agg);
+            if self.dispatchable(&agg) {
+                self.deliver_head(&agg, ci, now);
+            }
+        }
+    }
+
+    /// `sticky`: affinity by consistent hash of the `AggregateId`. The ring is
+    /// recomputed only for new dispatches; an active lock always has absolute
+    /// precedence (an aggregate is never ready while locked), so the next
+    /// event only migrates to the new owner after the old lock ends.
+    fn dispatch_sticky(&mut self, now: Instant) {
+        if self.ring_dirty {
+            self.rebuild_ring();
+        }
+        let mut skipped = Vec::new();
+        for _ in 0..self.ready.len() {
+            let Some(agg) = self.ready.pop_front() else {
+                break;
+            };
+            self.in_ready.remove(&agg);
+            if !self.dispatchable(&agg) {
+                continue;
+            }
+            let owner = self.ring_owner(&agg);
+            let ci = owner.and_then(|id| self.consumers.iter().position(|c| c.id == id));
+            match ci {
+                Some(ci) if self.has_capacity(ci) => self.deliver_head(&agg, ci, now),
+                _ => skipped.push(agg),
+            }
+        }
+        for agg in skipped {
+            self.in_ready.insert(agg.clone());
+            self.ready.push_back(agg);
+        }
+    }
+
+    fn has_capacity(&self, ci: usize) -> bool {
+        let c = &self.consumers[ci];
+        let limit = if c.spec.prefetch == 0 {
+            self.cfg.default_prefetch.max(1) as usize
+        } else {
+            c.spec.prefetch as usize
+        };
+        c.active && !c.blocked && c.in_flight < limit
+    }
+
+    fn rebuild_ring(&mut self) {
+        self.ring.clear();
+        for c in self.consumers.iter().filter(|c| c.active) {
+            for v in 0..RING_VNODES {
+                self.ring
+                    .push((fnv1a(format!("{}#{v}", c.id).as_bytes()), c.id));
+            }
+        }
+        self.ring.sort_unstable();
+        self.ring_dirty = false;
+    }
+
+    fn ring_owner(&self, agg: &str) -> Option<ConsumerId> {
+        if self.ring.is_empty() {
+            return None;
+        }
+        let h = fnv1a(agg.as_bytes());
+        let i = self.ring.partition_point(|(k, _)| *k < h) % self.ring.len();
+        Some(self.ring[i].1)
+    }
+
+    fn deliver_head(&mut self, agg: &str, ci: usize, now: Instant) {
+        let agg = agg.to_string();
+        let Some(entry) = self.subqueues.get_mut(&agg).and_then(|q| q.front_mut()) else {
+            return;
+        };
+        let redelivered = entry.redelivered;
+        entry.redelivered = true;
+        let entry = entry.clone();
+        let token = self.tokens.next();
+        let deadline = now + self.cfg.ack_timeout;
+        let consumer = &mut self.consumers[ci];
+        consumer.in_flight += 1;
+        let delivery = Delivery {
+            queue: self.cfg.name.clone(),
+            route: consumer.spec.route,
+            consumer_tag: consumer.spec.consumer_tag.clone(),
+            token,
+            exchange: entry.exchange.clone(),
+            global_offset: entry.offset,
+            aggregate_id: agg.clone(),
+            version: entry.version,
+            redelivered,
+            retry_count: entry.retry_count,
+        };
+        let sink = consumer.spec.sink.clone();
+        let cid = consumer.id;
+        self.in_flight.insert(
+            &agg,
+            InFlightLock {
+                consumer: cid,
+                token,
+                exchange: entry.exchange,
+                offset: entry.offset,
+                dispatched_at: now,
+                deadline,
+            },
+        );
+        self.deadlines.push(deadline, token);
+        self.effects.push(Effect::Deliver {
+            consumer: cid,
+            sink,
+            delivery,
+        });
+    }
+
+    /// Session outbound channel full/closed: undoes the dispatch without
+    /// counting it as an attempt.
+    pub fn delivery_failed(&mut self, consumer: ConsumerId, token: LockToken, closed: bool) {
+        if let Some((agg, _)) = self.in_flight.remove_by_token(token) {
+            if let Some(e) = self.subqueues.get_mut(&agg).and_then(|q| q.front_mut()) {
+                e.redelivered = e.retry_count > 0;
+            }
+            self.mark_ready(&agg);
+        }
+        if let Some(c) = self.consumer_mut(consumer) {
+            c.in_flight = c.in_flight.saturating_sub(1);
+            c.blocked = true;
+            if closed {
+                c.active = false;
+                self.ring_dirty = true;
+            }
+        }
+        self.consumers.retain(|c| c.active || c.in_flight > 0);
+    }
+
+    /// Delivery the session could not perform (consumer already cancelled):
+    /// returns the event to the head of the sub-queue without counting an attempt.
+    pub fn release(&mut self, token: LockToken) {
+        if let Some((agg, lock)) = self.in_flight.remove_by_token(token) {
+            if let Some(e) = self.subqueues.get_mut(&agg).and_then(|q| q.front_mut()) {
+                e.redelivered = e.retry_count > 0;
+            }
+            self.release_consumer_slot(lock.consumer);
+            self.mark_ready(&agg);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Acknowledgements
+    // ------------------------------------------------------------------
+
+    fn pop_head(&mut self, agg: &str, offset: u64) -> Option<QueueEntry> {
+        let q = self.subqueues.get_mut(agg)?;
+        let entry = if q.front().is_some_and(|e| e.offset == offset) {
+            q.pop_front()
+        } else {
+            let pos = q.iter().position(|e| e.offset == offset)?;
+            q.remove(pos)
+        }?;
+        self.total_entries -= 1;
+        self.known.remove(&(entry.exchange.clone(), entry.offset));
+        Some(entry)
+    }
+
+    /// `Basic.Ack`: persists the progress and releases the aggregate lock.
+    /// ACKs for revoked tokens are silently discarded.
+    pub fn ack(&mut self, token: LockToken) -> bool {
+        let Some((agg, lock)) = self.in_flight.remove_by_token(token) else {
+            return false;
+        };
+        self.release_consumer_slot(lock.consumer);
+        if let Some(entry) = self.pop_head(&agg, lock.offset) {
+            self.advance_cursor(&entry.exchange, &agg, entry.offset);
+            if entry.from_dlq {
+                self.persist(QueueStateChange::DlqEntryDone {
+                    aggregate_id: agg.clone(),
+                    exchange: entry.exchange.clone(),
+                    offset: entry.offset,
+                });
+                if let Some(list) = self.dlq_entries.get_mut(&agg) {
+                    list.retain(|e| !(e.exchange == entry.exchange && e.offset == entry.offset));
+                    if list.is_empty() {
+                        self.dlq_entries.remove(&agg);
+                    }
+                }
+            }
+        }
+        self.drop_empty(&agg);
+        self.after_head_resolved(&agg);
+        true
+    }
+
+    /// Durable identity of the delivery holding `token`.
+    pub fn describe(&self, token: LockToken) -> Option<super::AckDesc> {
+        let (agg, lock) = self.in_flight.iter().find(|(_, l)| l.token == token)?;
+        let from_dlq = self
+            .subqueues
+            .get(agg)
+            .and_then(|q| q.iter().find(|e| e.offset == lock.offset && e.exchange == lock.exchange))
+            .map(|e| e.from_dlq)
+            .unwrap_or(false);
+        Some(super::AckDesc {
+            aggregate_id: agg.clone(),
+            exchange: lock.exchange.clone(),
+            offset: lock.offset,
+            from_dlq,
+        })
+    }
+
+    /// Ack by durable identity (committed transaction): works whether the
+    /// delivery is still locked by the committing consumer, was revoked
+    /// and redelivered to another one (that lock is dropped: its ack will
+    /// be stale), or is waiting to be redelivered.
+    pub fn ack_desc(&mut self, d: &super::AckDesc) -> bool {
+        if let Some(lock) = self.in_flight.get(&d.aggregate_id)
+            && lock.exchange == d.exchange
+            && lock.offset == d.offset
+        {
+            let token = lock.token;
+            return self.ack(token);
+        }
+        if let Some(entry) = self.pop_head(&d.aggregate_id, d.offset) {
+            self.advance_cursor(&entry.exchange, &d.aggregate_id, entry.offset);
+            if entry.from_dlq {
+                self.persist(QueueStateChange::DlqEntryDone {
+                    aggregate_id: d.aggregate_id.clone(),
+                    exchange: entry.exchange.clone(),
+                    offset: entry.offset,
+                });
+                if let Some(list) = self.dlq_entries.get_mut(&d.aggregate_id) {
+                    list.retain(|e| !(e.exchange == entry.exchange && e.offset == entry.offset));
+                    if list.is_empty() {
+                        self.dlq_entries.remove(&d.aggregate_id);
+                    }
+                }
+            }
+            self.drop_empty(&d.aggregate_id);
+            self.after_head_resolved(&d.aggregate_id);
+            return true;
+        }
+        false // already acknowledged
+    }
+
+    /// `Basic.Nack` / `Basic.Reject`.
+    pub fn nack(&mut self, token: LockToken, requeue: bool) -> bool {
+        let Some((agg, lock)) = self.in_flight.remove_by_token(token) else {
+            return false;
+        };
+        self.release_consumer_slot(lock.consumer);
+        if requeue {
+            self.retry_head(&agg, DeadLetterReason::MaxRetriesExceeded);
+        } else {
+            self.dead_letter_head(&agg, DeadLetterReason::RejectedNoRequeue);
+        }
+        true
+    }
+
+    /// Sweeper: revokes locks whose `ack_timeout` has expired.
+    pub fn on_tick(&mut self, now: Instant) {
+        for token in self.deadlines.pop_expired(now) {
+            if !self.in_flight.is_current(token) {
+                continue;
+            }
+            if let Some((agg, lock)) = self.in_flight.remove_by_token(token) {
+                tracing::warn!(
+                    queue = %self.cfg.name,
+                    aggregate_id = %agg,
+                    offset = lock.offset,
+                    consumer = lock.consumer,
+                    "ack_timeout: lock revogado"
+                );
+                self.release_consumer_slot(lock.consumer);
+                self.retry_head(&agg, DeadLetterReason::AckTimeout);
+            }
+        }
+        if self.deadlines.len() > 2 * self.in_flight.len() + 1024 {
+            let live: Vec<_> = self
+                .in_flight
+                .iter()
+                .map(|(_, l)| (l.deadline, l.token))
+                .collect();
+            self.deadlines.rebuild(live.into_iter());
+        }
+        for c in &mut self.consumers {
+            c.blocked = false;
+        }
+    }
+
+    fn retry_head(&mut self, agg: &str, exceeded: DeadLetterReason) {
+        let Some(entry) = self.subqueues.get_mut(agg).and_then(|q| q.front_mut()) else {
+            return;
+        };
+        entry.retry_count += 1;
+        entry.redelivered = true;
+        let (exchange, offset, count) = (entry.exchange.clone(), entry.offset, entry.retry_count);
+        self.retries.insert((exchange.clone(), offset), count);
+        self.persist(QueueStateChange::Retry {
+            exchange,
+            offset,
+            count,
+        });
+        if count >= self.cfg.max_retries {
+            self.dead_letter_head(agg, exceeded);
+        } else {
+            self.after_head_resolved(agg);
+        }
+    }
+
+    fn after_head_resolved(&mut self, agg: &str) {
+        if self.state_of(agg) == AggregateQueueState::DrainingDLQ
+            && !self.in_flight.contains(agg)
+            && !self
+                .subqueues
+                .get(agg)
+                .is_some_and(|q| q.iter().any(|e| e.from_dlq))
+        {
+            self.activate(agg);
+        }
+        self.mark_ready(agg);
+    }
+
+    /// End of redrive: the aggregate returns to `Active` and the buffer of new
+    /// events is released in the correct sequence.
+    fn activate(&mut self, agg: &str) {
+        self.set_state(agg, AggregateQueueState::Active);
+        if let Some(parked) = self.parked.remove(agg) {
+            self.parked_total -= parked.len();
+            let n = parked.len();
+            self.subqueues
+                .entry(agg.to_string())
+                .or_default()
+                .extend(parked);
+            self.total_entries += n;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Dead Letter Queue
+    // ------------------------------------------------------------------
+
+    fn dead_letter_head(&mut self, agg: &str, reason: DeadLetterReason) {
+        let Some(offset) = self
+            .subqueues
+            .get(agg)
+            .and_then(|q| q.front())
+            .map(|e| e.offset)
+        else {
+            return;
+        };
+        let entry = self.pop_head(agg, offset).unwrap();
+        self.dead_letter_entry(entry, reason);
+        match self.cfg.dlq_policy {
+            DlqPolicy::CascadeAggregate => {
+                self.set_state(agg, AggregateQueueState::Quarantined);
+                if let Some(rest) = self.subqueues.remove(agg) {
+                    self.total_entries -= rest.len();
+                    for e in rest {
+                        self.known.remove(&(e.exchange.clone(), e.offset));
+                        if e.from_dlq {
+                            // Already recorded in the DLQ: stays as a pointer.
+                            continue;
+                        }
+                        self.dead_letter_entry(e, DeadLetterReason::PrecedingEventDeadLettered);
+                    }
+                }
+                if let Some(parked) = self.parked.remove(agg) {
+                    self.parked_total -= parked.len();
+                    for e in parked {
+                        self.known.remove(&(e.exchange.clone(), e.offset));
+                        self.dead_letter_entry(e, DeadLetterReason::PrecedingEventDeadLettered);
+                    }
+                }
+            }
+            DlqPolicy::MessageOnly => {
+                self.drop_empty(agg);
+                self.after_head_resolved(agg);
+            }
+        }
+    }
+
+    fn dead_letter_entry(&mut self, entry: QueueEntry, reason: DeadLetterReason) {
+        let agg = entry.aggregate_id.clone();
+        self.persist(QueueStateChange::DeadLettered {
+            aggregate_id: agg.clone(),
+            exchange: entry.exchange.clone(),
+            offset: entry.offset,
+            version: entry.version,
+            reason: reason.as_str().to_string(),
+            retry_count: entry.retry_count,
+        });
+        self.advance_cursor(&entry.exchange, &agg, entry.offset);
+        let list = self.dlq_entries.entry(agg.clone()).or_default();
+        if let Some(e) = list
+            .iter_mut()
+            .find(|e| e.exchange == entry.exchange && e.offset == entry.offset)
+        {
+            e.reason = reason.as_str().to_string();
+            e.retry_count = entry.retry_count;
+            e.copied = false;
+        } else {
+            list.push(DlqEntry {
+                exchange: entry.exchange.clone(),
+                offset: entry.offset,
+                version: entry.version,
+                reason: reason.as_str().to_string(),
+                retry_count: entry.retry_count,
+                copied: false,
+            });
+            list.sort_by_key(|e| (e.version, e.offset));
+        }
+        tracing::info!(
+            queue = %self.cfg.name,
+            aggregate_id = %agg,
+            offset = entry.offset,
+            version = entry.version,
+            reason = reason.as_str(),
+            "evento movido para a DLQ"
+        );
+        if let Some(dlx) = &self.cfg.dead_letter_exchange {
+            self.effects.push(Effect::DeadLetter(DeadLetterJob {
+                queue: self.cfg.name.clone(),
+                exchange: entry.exchange,
+                offset: entry.offset,
+                aggregate_id: agg,
+                version: entry.version,
+                reason: reason.as_str().to_string(),
+                retry_count: entry.retry_count,
+                dead_letter_exchange: dlx.clone(),
+                dead_letter_routing_key: self.cfg.dead_letter_routing_key.clone(),
+            }));
+        }
+    }
+
+    /// DLX copy confirmed.
+    pub fn dead_letter_copied(&mut self, exchange: &str, offset: u64) {
+        let mut found = false;
+        for list in self.dlq_entries.values_mut() {
+            if let Some(e) = list
+                .iter_mut()
+                .find(|e| e.exchange == exchange && e.offset == offset)
+            {
+                e.copied = true;
+                found = true;
+            }
+        }
+        if found {
+            self.persist(QueueStateChange::DeadLetterCopied {
+                exchange: exchange.to_string(),
+                offset,
+            });
+        }
+    }
+
+    fn inject_dlq_entries(&mut self, agg: &str) -> usize {
+        let Some(list) = self.dlq_entries.get(agg).cloned() else {
+            return 0;
+        };
+        let mut entries: VecDeque<QueueEntry> = VecDeque::new();
+        for e in &list {
+            let key = (e.exchange.clone(), e.offset);
+            self.retries.remove(&key);
+            self.known.insert(key);
+            let mut q = QueueEntry::new(&e.exchange, e.offset, agg, e.version);
+            q.from_dlq = true;
+            q.redelivered = true;
+            entries.push_back(q);
+        }
+        let n = entries.len();
+        // Events already pending for the aggregate now come after the redrive.
+        if let Some(existing) = self.subqueues.remove(agg) {
+            self.total_entries -= existing.len();
+            let mut parked = existing;
+            self.parked_total += parked.len();
+            if let Some(old) = self.parked.remove(agg) {
+                parked.extend(old);
+            }
+            self.parked.insert(agg.to_string(), parked);
+        }
+        self.subqueues.insert(agg.to_string(), entries);
+        self.total_entries += n;
+        self.mark_ready(agg);
+        n
+    }
+
+    /// Safe *redrive*: `Quarantined -> DrainingDLQ`, re-injects the DLQ pointers
+    /// at the front of the sub-queue (version order, `retry_count = 0`) and
+    /// parks new events until every reprocessed one is ACKed.
+    /// Aggregates with an in-flight lock are skipped (retry later).
+    pub fn redrive(&mut self, aggregate_id: Option<&str>) -> usize {
+        let targets: Vec<String> = match aggregate_id {
+            Some(a) => {
+                if self.dlq_entries.contains_key(a) {
+                    vec![a.to_string()]
+                } else {
+                    Default::default()
+                }
+            }
+            None => self.dlq_entries.keys().cloned().collect(),
+        };
+        let mut n = 0;
+        for agg in targets {
+            if self.state_of(&agg) == AggregateQueueState::DrainingDLQ
+                || self.in_flight.contains(&agg)
+            {
+                continue;
+            }
+            self.set_state(&agg, AggregateQueueState::DrainingDLQ);
+            for e in self.dlq_entries.get(&agg).cloned().unwrap_or_default() {
+                self.persist(QueueStateChange::Retry {
+                    exchange: e.exchange,
+                    offset: e.offset,
+                    count: 0,
+                });
+            }
+            if self.inject_dlq_entries(&agg) > 0 {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// `queue.purge`: acknowledges every ready (not in-flight) event.
+    pub fn purge(&mut self) -> u32 {
+        let mut purged = Vec::new();
+        let aggs: Vec<String> = self.subqueues.keys().cloned().collect();
+        for agg in aggs {
+            let locked = self.in_flight.contains(&agg);
+            let q = self.subqueues.get_mut(&agg).unwrap();
+            let keep = if locked { q.pop_front() } else { None };
+            purged.extend(q.drain(..).map(|e| (agg.clone(), e)));
+            if let Some(k) = keep {
+                q.push_back(k);
+            }
+            self.drop_empty(&agg);
+        }
+        for (agg, parked) in std::mem::take(&mut self.parked) {
+            purged.extend(parked.into_iter().map(|e| (agg.clone(), e)));
+        }
+        let parked_total = std::mem::take(&mut self.parked_total);
+        let n = purged.len();
+        self.total_entries -= n - parked_total;
+        for (agg, e) in purged {
+            self.known.remove(&(e.exchange.clone(), e.offset));
+            if e.from_dlq {
+                self.persist(QueueStateChange::DlqEntryDone {
+                    aggregate_id: agg.clone(),
+                    exchange: e.exchange.clone(),
+                    offset: e.offset,
+                });
+            } else {
+                self.advance_cursor(&e.exchange, &agg, e.offset);
+            }
+        }
+        self.ready.retain(|a| self.subqueues.contains_key(a));
+        self.in_ready.retain(|a| self.subqueues.contains_key(a));
+        n as u32
+    }
+
+    // ------------------------------------------------------------------
+    // Checkpoint and metrics
+    // ------------------------------------------------------------------
+
+    /// Writes `Checkpoint{exchange, offset}` with the lowest offset still pending
+    /// (bounds the log scan on the next boot).
+    pub fn maybe_checkpoint(&mut self, force: bool) {
+        if self.changes_since_checkpoint == 0
+            || (!force && self.changes_since_checkpoint < CHECKPOINT_EVERY)
+        {
+            return;
+        }
+        self.changes_since_checkpoint = 0;
+        let mut low: HashMap<String, u64> = HashMap::new();
+        for e in self
+            .subqueues
+            .values()
+            .flatten()
+            .chain(self.parked.values().flatten())
+            .filter(|e| !e.from_dlq)
+        {
+            let l = low.entry(e.exchange.clone()).or_insert(u64::MAX);
+            *l = (*l).min(e.offset);
+        }
+        let exchanges: Vec<(String, u64)> = self
+            .high_seen
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        for (ex, high) in exchanges {
+            if self.replaying.contains_key(&ex) {
+                continue;
+            }
+            let cp = low.get(&ex).copied().unwrap_or(high + 1);
+            if cp > self.checkpoints.get(&ex).copied().unwrap_or(0) {
+                self.checkpoints.insert(ex.clone(), cp);
+                crate::storage::traits::prune_lane_cursors(&mut self.ack_cursors, &ex, cp);
+                self.persist(QueueStateChange::Checkpoint {
+                    exchange: ex,
+                    offset: cp,
+                });
+            }
+        }
+    }
+
+    pub fn stats(&self) -> QueueStats {
+        QueueStats {
+            messages_ready: (self.total_entries - self.in_flight.len() + self.parked_total) as u32,
+            consumers: self.active_consumers() as u32,
+        }
+    }
+
+    pub fn publish_metrics(&self, m: &QueueMetrics, with_depth: bool) {
+        let quarantined = self
+            .states
+            .values()
+            .filter(|s| **s == AggregateQueueState::Quarantined)
+            .count();
+        let draining = self.states.len() - quarantined;
+        let active = self.subqueues.len() as u64;
+        let prev = m.active_aggregates.swap(active, Ordering::Relaxed);
+        if (prev == 0) != (active == 0) {
+            m.changed.notify_waiters();
+        }
+        m.in_flight
+            .store(self.in_flight.len() as u64, Ordering::Relaxed);
+        m.quarantined.store(quarantined as u64, Ordering::Relaxed);
+        m.draining.store(draining as u64, Ordering::Relaxed);
+        m.messages_ready
+            .store(self.stats().messages_ready as u64, Ordering::Relaxed);
+        m.consumers
+            .store(self.active_consumers() as u64, Ordering::Relaxed);
+        m.dlq_pointers.store(
+            self.dlq_entries.values().map(|l| l.len() as u64).sum(),
+            Ordering::Relaxed,
+        );
+        if with_depth {
+            let depth = self.subqueues.values().map(|q| q.len()).max().unwrap_or(0);
+            m.max_aggregate_depth.store(depth as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the queue holds no ready or parked messages.
+    pub fn is_empty(&self) -> bool {
+        self.total_entries == 0 && self.parked_total == 0
+    }
+}
+
+
+impl QueueEngine {
+    /// Read-only snapshot of the queue for the admin dashboard.
+    pub fn inspect(&self, limit: usize) -> super::inspect::QueueInspection {
+        use super::inspect::*;
+        let now = Instant::now();
+        let state_name = |a: &str| match self.state_of(a) {
+            AggregateQueueState::Active => "active",
+            AggregateQueueState::Quarantined => "quarantined",
+            AggregateQueueState::DrainingDLQ => "draining_dlq",
+        };
+        let mut aggs: Vec<AggregateView> = self
+            .subqueues
+            .iter()
+            .filter(|(_, q)| !q.is_empty())
+            .map(|(a, q)| {
+                let head = q.front();
+                let parked = self.parked.get(a).map(|p| p.len()).unwrap_or(0) as u64;
+                AggregateView {
+                    aggregate_id: a.clone(),
+                    depth: q.len() as u64 + parked,
+                    head_exchange: head.map(|e| e.exchange.clone()),
+                    head_offset: head.map(|e| e.offset),
+                    head_version: head.map(|e| e.version),
+                    state: state_name(a).into(),
+                    in_flight: self.in_flight.contains(a),
+                    parked,
+                }
+            })
+            .collect();
+        for (a, p) in &self.parked {
+            if self.subqueues.get(a).is_none_or(|q| q.is_empty()) && !p.is_empty() {
+                aggs.push(AggregateView {
+                    aggregate_id: a.clone(),
+                    depth: p.len() as u64,
+                    head_exchange: p.front().map(|e| e.exchange.clone()),
+                    head_offset: p.front().map(|e| e.offset),
+                    head_version: p.front().map(|e| e.version),
+                    state: state_name(a).into(),
+                    in_flight: false,
+                    parked: p.len() as u64,
+                });
+            }
+        }
+        let aggregates_with_work = aggs.len() as u64;
+        aggs.sort_by(|x, y| y.depth.cmp(&x.depth).then_with(|| x.aggregate_id.cmp(&y.aggregate_id)));
+        aggs.truncate(limit);
+
+        let consumer = |id: ConsumerId| self.consumers.iter().find(|c| c.id == id);
+        let mut in_flight: Vec<InFlightView> = self
+            .in_flight
+            .iter()
+            .map(|(a, l)| {
+                let c = consumer(l.consumer);
+                InFlightView {
+                    aggregate_id: a.clone(),
+                    exchange: l.exchange.clone(),
+                    offset: l.offset,
+                    token: l.token,
+                    leader_epoch: l.token >> 32,
+                    consumer_id: l.consumer,
+                    consumer_tag: c.map(|c| c.spec.consumer_tag.clone()),
+                    connection_id: c.map(|c| c.spec.connection_id),
+                    age_ms: now.saturating_duration_since(l.dispatched_at).as_millis() as u64,
+                    expires_in_ms: l.deadline.saturating_duration_since(now).as_millis() as u64,
+                    retry_count: self
+                        .retries
+                        .get(&(l.exchange.clone(), l.offset))
+                        .copied()
+                        .unwrap_or(0),
+                }
+            })
+            .collect();
+        in_flight.sort_by_key(|f| std::cmp::Reverse(f.age_ms));
+        in_flight.truncate(limit);
+
+        let consumers = self
+            .consumers
+            .iter()
+            .map(|c| ConsumerView {
+                consumer_id: c.id,
+                consumer_tag: c.spec.consumer_tag.clone(),
+                connection_id: c.spec.connection_id,
+                prefetch: c.spec.prefetch,
+                in_flight: c.in_flight as u64,
+                active: c.active,
+                blocked: c.blocked,
+            })
+            .collect();
+        let mut dlq: Vec<DlqView> = self
+            .dlq_entries
+            .iter()
+            .flat_map(|(a, list)| {
+                list.iter().map(move |e| DlqView {
+                    aggregate_id: a.clone(),
+                    exchange: e.exchange.clone(),
+                    offset: e.offset,
+                    version: e.version,
+                    reason: e.reason.clone(),
+                    retry_count: e.retry_count,
+                    copied: e.copied,
+                })
+            })
+            .collect();
+        let dlq_count = dlq.len() as u64;
+        dlq.sort_by_key(|d| std::cmp::Reverse(d.offset));
+        dlq.truncate(limit);
+        let mut retries: Vec<RetryView> = self
+            .retries
+            .iter()
+            .filter(|(_, c)| **c > 0)
+            .map(|((exchange, offset), count)| RetryView {
+                exchange: exchange.clone(),
+                offset: *offset,
+                count: *count,
+            })
+            .collect();
+        retries.sort_by(|x, y| y.count.cmp(&x.count).then(x.offset.cmp(&y.offset)));
+        retries.truncate(limit);
+
+        let mut backlog: HashMap<String, ExchangeBacklog> = HashMap::new();
+        let all = self
+            .subqueues
+            .values()
+            .chain(self.parked.values())
+            .flat_map(|q| q.iter());
+        for e in all {
+            let b = backlog.entry(e.exchange.clone()).or_insert_with(|| ExchangeBacklog {
+                exchange: e.exchange.clone(),
+                pending: 0,
+                oldest_pending_offset: None,
+                high_seen: 0,
+                checkpoint: 0,
+            });
+            b.pending += 1;
+            b.oldest_pending_offset = Some(b.oldest_pending_offset.map_or(e.offset, |o| o.min(e.offset)));
+        }
+        for (x, hs) in &self.high_seen {
+            backlog
+                .entry(x.clone())
+                .or_insert_with(|| ExchangeBacklog {
+                    exchange: x.clone(),
+                    pending: 0,
+                    oldest_pending_offset: None,
+                    high_seen: 0,
+                    checkpoint: 0,
+                })
+                .high_seen = *hs;
+        }
+        for (x, cp) in &self.checkpoints {
+            if let Some(b) = backlog.get_mut(x) {
+                b.checkpoint = *cp;
+            }
+        }
+        let mut backlog: Vec<ExchangeBacklog> = backlog.into_values().collect();
+        backlog.sort_by(|x, y| x.exchange.cmp(&y.exchange));
+
+        QueueInspection {
+            queue: self.cfg.name.clone(),
+            pending: (self.total_entries + self.parked_total) as u64,
+            in_flight_count: self.in_flight.len() as u64,
+            aggregates_with_work,
+            quarantined_count: self
+                .states
+                .values()
+                .filter(|s| **s != AggregateQueueState::Active)
+                .count() as u64,
+            dlq_count,
+            aggregates: aggs,
+            in_flight,
+            consumers,
+            dlq,
+            retries,
+            backlog,
+            config: QueueConfigView {
+                max_retries: self.cfg.max_retries,
+                ack_timeout_ms: self.cfg.ack_timeout.as_millis() as u64,
+                dispatch_mode: format!("{:?}", self.cfg.dispatch_mode).to_lowercase(),
+            },
+        }
+    }
+
+    /// Forced retention deleted every event of `exchange` below `before`:
+    /// queued pointers to them (and DLQ entries) are dropped as handled —
+    /// they could never be delivered again. The pointer in flight stays
+    /// (its consumer already has the event). Returns how many were dropped.
+    pub fn drop_below(&mut self, exchange: &str, before: u64) -> usize {
+        let mut dropped: Vec<(String, QueueEntry, bool)> = Vec::new();
+        let inflight = &self.in_flight;
+        for (agg, q) in self.subqueues.iter_mut() {
+            let locked = inflight.get(agg).map(|l| l.offset);
+            q.retain(|e| {
+                let gone = e.exchange == exchange && e.offset < before && Some(e.offset) != locked;
+                if gone {
+                    dropped.push((agg.clone(), e.clone(), false));
+                }
+                !gone
+            });
+        }
+        for (agg, q) in self.parked.iter_mut() {
+            q.retain(|e| {
+                let gone = e.exchange == exchange && e.offset < before;
+                if gone {
+                    dropped.push((agg.clone(), e.clone(), true));
+                }
+                !gone
+            });
+        }
+        let live = dropped.iter().filter(|d| !d.2).count();
+        self.total_entries -= live;
+        self.parked_total -= dropped.len() - live;
+        self.subqueues.retain(|_, q| !q.is_empty());
+        self.parked.retain(|_, q| !q.is_empty());
+        self.ready.retain(|a| self.subqueues.contains_key(a));
+        self.in_ready.retain(|a| self.subqueues.contains_key(a));
+        let n = dropped.len();
+        for (agg, e, _) in dropped {
+            self.known.remove(&(e.exchange.clone(), e.offset));
+            if e.from_dlq {
+                self.persist(QueueStateChange::DlqEntryDone {
+                    aggregate_id: agg,
+                    exchange: e.exchange,
+                    offset: e.offset,
+                });
+            } else {
+                self.advance_cursor(&e.exchange, &agg, e.offset);
+            }
+        }
+        let mut gone_dlq = Vec::new();
+        for (agg, list) in self.dlq_entries.iter_mut() {
+            list.retain(|e| {
+                let gone = e.exchange == exchange && e.offset < before;
+                if gone {
+                    gone_dlq.push((agg.clone(), e.offset));
+                }
+                !gone
+            });
+        }
+        self.dlq_entries.retain(|_, l| !l.is_empty());
+        for (agg, offset) in &gone_dlq {
+            self.persist(QueueStateChange::DlqEntryDone {
+                aggregate_id: agg.clone(),
+                exchange: exchange.to_string(),
+                offset: *offset,
+            });
+        }
+        n + gone_dlq.len()
+    }
+
+    /// Oldest offset of `exchange` this queue still needs (pending, in
+    /// flight, parked or in its DLQ — a redrive reads the event again).
+    pub fn oldest_referenced(&self, exchange: &str) -> Option<u64> {
+        let queued = self
+            .subqueues
+            .values()
+            .chain(self.parked.values())
+            .flat_map(|q| q.iter())
+            .filter(|e| e.exchange == exchange)
+            .map(|e| e.offset);
+        let dlq = self
+            .dlq_entries
+            .values()
+            .flat_map(|l| l.iter())
+            .filter(|e| e.exchange == exchange)
+            .map(|e| e.offset);
+        queued.chain(dlq).min()
+    }
+
+    /// Pending pointers in queue order (aggregate by aggregate, oldest
+    /// first), optionally for one aggregate, paged.
+    pub fn pending(&self, aggregate: Option<&str>, skip: usize, limit: usize) -> super::inspect::PendingPage {
+        use super::inspect::*;
+        let mut keys: Vec<&String> = match aggregate {
+            Some(a) => self
+                .subqueues
+                .keys()
+                .chain(self.parked.keys())
+                .filter(|k| k.as_str() == a)
+                .take(1)
+                .collect(),
+            None => {
+                let mut k: Vec<&String> = self.subqueues.keys().chain(self.parked.keys()).collect();
+                k.sort();
+                k.dedup();
+                k
+            }
+        };
+        keys.dedup();
+        let mut total = 0u64;
+        let mut entries = Vec::new();
+        for a in keys {
+            let live = self.subqueues.get(a).into_iter().flat_map(|q| q.iter()).map(|e| (e, false));
+            let parked = self.parked.get(a).into_iter().flat_map(|q| q.iter()).map(|e| (e, true));
+            for (pos, (e, is_parked)) in live.chain(parked).enumerate() {
+                if total as usize >= skip && entries.len() < limit {
+                    entries.push(PendingView {
+                        exchange: e.exchange.clone(),
+                        offset: e.offset,
+                        aggregate_id: e.aggregate_id.clone(),
+                        version: e.version,
+                        retry_count: e.retry_count,
+                        redelivered: e.redelivered,
+                        from_dlq: e.from_dlq,
+                        position: pos as u64,
+                        in_flight: pos == 0
+                            && !is_parked
+                            && self.in_flight.get(a).is_some_and(|l| l.offset == e.offset),
+                        parked: is_parked,
+                    });
+                }
+                total += 1;
+            }
+        }
+        PendingPage { total, entries }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::command::OutboundEvent;
+    use tokio::sync::mpsc;
+
+    fn cfg(policy: DlqPolicy, max_retries: u32) -> QueueConfig {
+        QueueConfig {
+            name: "fila".into(),
+            dead_letter_exchange: Some("dlx".into()),
+            dead_letter_routing_key: Some("travadas".into()),
+            max_retries,
+            ack_timeout: Duration::from_secs(30),
+            dlq_policy: policy,
+            default_prefetch: 100,
+            dispatch_mode: DispatchMode::Dynamic,
+        }
+    }
+
+    fn engine(policy: DlqPolicy) -> QueueEngine {
+        QueueEngine::new(
+            cfg(policy, 3),
+            FencingTokens::new(1),
+            QueueRecoveredState::default(),
+        )
+    }
+
+    fn consumer(e: &mut QueueEngine, id: u64, prefetch: u16) -> mpsc::Receiver<OutboundEvent> {
+        let (tx, rx) = mpsc::channel(100);
+        e.add_consumer(
+            id,
+            ConsumerSpec {
+                connection_id: 1,
+                route: id,
+                consumer_tag: format!("c{id}"),
+                prefetch,
+                exclusive: false,
+                no_ack: false,
+                sink: tx,
+                arguments: Default::default(),
+            },
+        )
+        .unwrap();
+        rx
+    }
+
+    fn ev(agg: &str, offset: u64, version: u64) -> QueueEntry {
+        QueueEntry::new("ex", offset, agg, version)
+    }
+
+    /// Runs the dispatch and returns the deliveries `(consumer, agg, offset, token)`.
+    fn run(e: &mut QueueEngine) -> Vec<(u64, String, u64, u64)> {
+        e.dispatch(Instant::now());
+        e.take_effects()
+            .into_iter()
+            .filter_map(|f| match f {
+                Effect::Deliver {
+                    consumer, delivery, ..
+                } => Some((
+                    consumer,
+                    delivery.aggregate_id,
+                    delivery.global_offset,
+                    delivery.token,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn effects_of(e: &mut QueueEngine) -> (Vec<QueueStateChange>, Vec<DeadLetterJob>) {
+        let mut p = vec![];
+        let mut d = vec![];
+        for f in e.take_effects() {
+            match f {
+                Effect::Persist(c) => p.push(c),
+                Effect::DeadLetter(j) => d.push(j),
+                _ => {}
+            }
+        }
+        (p, d)
+    }
+
+    #[test]
+    fn same_aggregate_is_never_parallel() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _r1 = consumer(&mut e, 1, 5);
+        let _r2 = consumer(&mut e, 2, 5);
+        e.enqueue(ev("a", 1, 1));
+        e.enqueue(ev("a", 2, 2));
+        e.enqueue(ev("b", 3, 1));
+        let d = run(&mut e);
+        assert_eq!(d.len(), 2, "apenas a cabeça de cada agregado: {d:?}");
+        let a = d.iter().find(|x| x.1 == "a").unwrap();
+        assert_eq!(a.2, 1);
+        // While v1 of "a" is in flight, v2 is not released.
+        assert!(run(&mut e).is_empty());
+        assert!(e.ack(a.3));
+        let d2 = run(&mut e);
+        assert_eq!(d2.len(), 1);
+        assert_eq!((d2[0].1.as_str(), d2[0].2), ("a", 2));
+    }
+
+    #[test]
+    fn prefetch_limits_distinct_aggregates() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _r = consumer(&mut e, 1, 2);
+        for (i, a) in ["a", "b", "c", "d"].iter().enumerate() {
+            e.enqueue(ev(a, i as u64 + 1, 1));
+        }
+        assert_eq!(run(&mut e).len(), 2);
+        assert_eq!(e.stats().messages_ready, 2);
+    }
+
+    #[test]
+    fn stale_ack_after_timeout_is_discarded_and_token_grows() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _r = consumer(&mut e, 1, 1);
+        e.enqueue(ev("a", 1, 1));
+        let t0 = Instant::now();
+        e.dispatch(t0);
+        let first = match e.take_effects().pop() {
+            Some(Effect::Deliver { delivery, .. }) => delivery,
+            _ => panic!(),
+        };
+        e.on_tick(t0 + Duration::from_secs(31));
+        let (persist, _) = effects_of(&mut e);
+        assert!(persist.contains(&QueueStateChange::Retry {
+            exchange: "ex".into(),
+            offset: 1,
+            count: 1
+        }));
+        let d = run(&mut e);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].3 > first.token, "novo x-lock-epoch deve ser maior");
+        // Late ACK from the zombie consumer is ignored.
+        assert!(!e.ack(first.token));
+        assert!(e.ack(d[0].3));
+    }
+
+    #[test]
+    fn retries_then_cascade_quarantine() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _r = consumer(&mut e, 1, 5);
+        e.enqueue(ev("a", 1, 1));
+        e.enqueue(ev("a", 2, 2));
+        e.enqueue(ev("b", 3, 1));
+        for _ in 0..3 {
+            let d = run(&mut e);
+            let a = d.iter().find(|x| x.1 == "a").unwrap();
+            assert_eq!(a.2, 1);
+            e.nack(a.3, true);
+        }
+        let (persist, jobs) = effects_of(&mut e);
+        assert!(persist.contains(&QueueStateChange::AggregateState {
+            aggregate_id: "a".into(),
+            state: AggregateQueueState::Quarantined
+        }));
+        let reasons: Vec<_> = jobs.iter().map(|j| (j.offset, j.reason.as_str())).collect();
+        assert_eq!(
+            reasons,
+            vec![
+                (1, "max_retries_exceeded"),
+                (2, "preceding_event_dead_lettered")
+            ]
+        );
+        // A future event of the quarantined aggregate goes straight to the DLQ.
+        e.enqueue(ev("a", 4, 3));
+        let (_, jobs) = effects_of(&mut e);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].offset, 4);
+        // "b" proceeds normally (in flight since the start).
+        assert_eq!(e.stats().messages_ready, 0);
+    }
+
+    #[test]
+    fn reject_without_requeue_message_only_continues() {
+        let mut e = engine(DlqPolicy::MessageOnly);
+        let _r = consumer(&mut e, 1, 5);
+        e.enqueue(ev("a", 1, 1));
+        e.enqueue(ev("a", 2, 2));
+        let d = run(&mut e);
+        e.nack(d[0].3, false);
+        let (_, jobs) = effects_of(&mut e);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].reason, "rejected_no_requeue");
+        let d = run(&mut e);
+        assert_eq!(d[0].2, 2);
+    }
+
+    #[test]
+    fn redrive_drains_dlq_before_new_events() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _r = consumer(&mut e, 1, 5);
+        e.enqueue(ev("a", 1, 1));
+        e.enqueue(ev("a", 2, 2));
+        let d = run(&mut e);
+        e.nack(d[0].3, false); // v1 and v2 go to the DLQ
+        e.take_effects();
+        assert_eq!(e.redrive(Some("a")), 1);
+        // A new event arrives during the redrive: it gets parked.
+        e.enqueue(ev("a", 3, 3));
+        let mut order = vec![];
+        loop {
+            let d = run(&mut e);
+            if d.is_empty() {
+                break;
+            }
+            for x in d {
+                order.push(x.2);
+                e.ack(x.3);
+            }
+        }
+        assert_eq!(order, vec![1, 2, 3]);
+        assert_eq!(e.state_of("a"), AggregateQueueState::Active);
+        assert!(e.dlq_entries.is_empty());
+    }
+
+    #[test]
+    fn consumer_gone_revokes_locks_and_counts_retry() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _r1 = consumer(&mut e, 1, 5);
+        e.enqueue(ev("a", 1, 1));
+        let d = run(&mut e);
+        assert_eq!(d[0].0, 1);
+        assert_eq!(e.consumer_gone(1), 0);
+        let _r2 = consumer(&mut e, 2, 5);
+        let d = run(&mut e);
+        assert_eq!(d[0].0, 2);
+        assert_eq!(d[0].2, 1);
+    }
+
+    #[test]
+    fn cancel_keeps_locks_until_ack() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _r1 = consumer(&mut e, 1, 5);
+        e.enqueue(ev("a", 1, 1));
+        e.enqueue(ev("b", 2, 1));
+        let d = run(&mut e);
+        assert_eq!(e.cancel(1), 0);
+        e.enqueue(ev("c", 3, 1));
+        assert!(
+            run(&mut e).is_empty(),
+            "consumidor cancelado não recebe novos"
+        );
+        for x in d {
+            assert!(e.ack(x.3), "ACKs em voo continuam válidos após cancel");
+        }
+    }
+
+    #[test]
+    fn duplicates_and_acked_offsets_are_skipped() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        e.enqueue(ev("a", 1, 1));
+        e.enqueue(ev("a", 1, 1));
+        assert_eq!(e.stats().messages_ready, 1);
+        let mut rec = QueueRecoveredState::default();
+        rec.ack_cursors.insert(("ex".into(), "a".into()), 5);
+        let mut e2 = QueueEngine::new(
+            cfg(DlqPolicy::CascadeAggregate, 3),
+            FencingTokens::new(1),
+            rec,
+        );
+        e2.enqueue(ev("a", 4, 4));
+        e2.enqueue(ev("a", 6, 6));
+        assert_eq!(e2.stats().messages_ready, 1);
+    }
+
+    #[test]
+    fn live_events_are_held_during_replay() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _r = consumer(&mut e, 1, 5);
+        e.begin_replay("ex");
+        e.enqueue(ev("a", 10, 10)); // live
+        assert!(run(&mut e).is_empty());
+        e.replay_batch("ex", vec![ev("a", 3, 3)], false);
+        e.replay_batch("ex", vec![], true);
+        let mut order = vec![];
+        loop {
+            let d = run(&mut e);
+            if d.is_empty() {
+                break;
+            }
+            for x in d {
+                order.push(x.2);
+                e.ack(x.3);
+            }
+        }
+        assert_eq!(order, vec![3, 10]);
+    }
+
+    #[test]
+    fn no_ack_consumers_are_refused() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let (tx, _rx) = mpsc::channel(1);
+        let r = e.add_consumer(
+            1,
+            ConsumerSpec {
+                connection_id: 1,
+                route: 1,
+                consumer_tag: "x".into(),
+                prefetch: 1,
+                exclusive: false,
+                no_ack: true,
+                sink: tx,
+                arguments: Default::default(),
+            },
+        );
+        assert_eq!(r, Err(CoreError::NoAckNotAllowed));
+    }
+
+    #[test]
+    fn checkpoint_tracks_lowest_pending_offset() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _r = consumer(&mut e, 1, 5);
+        e.enqueue(ev("a", 1, 1));
+        e.enqueue(ev("b", 2, 1));
+        let d = run(&mut e);
+        let b = d.iter().find(|x| x.1 == "b").unwrap();
+        e.ack(b.3);
+        e.take_effects();
+        e.maybe_checkpoint(true);
+        let (p, _) = effects_of(&mut e);
+        assert!(p.contains(&QueueStateChange::Checkpoint {
+            exchange: "ex".into(),
+            offset: 1
+        }));
+        let a = d.iter().find(|x| x.1 == "a").unwrap();
+        e.ack(a.3);
+        e.maybe_checkpoint(true);
+        let (p, _) = effects_of(&mut e);
+        assert!(p.contains(&QueueStateChange::Checkpoint {
+            exchange: "ex".into(),
+            offset: 3
+        }));
+    }
+
+    #[test]
+    fn metrics_exclude_quarantined_and_include_in_flight() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _r = consumer(&mut e, 1, 5);
+        for i in 0..10 {
+            e.enqueue(ev("hot", i + 1, i + 1));
+        }
+        e.enqueue(ev("x", 100, 1));
+        let d = run(&mut e);
+        let x = d.iter().find(|d| d.1 == "x").unwrap();
+        e.nack(x.3, false); // "x" goes into quarantine
+        let m = QueueMetrics::default();
+        e.publish_metrics(&m, true);
+        let s = m.snapshot("fila");
+        assert_eq!(
+            s.active_aggregates, 1,
+            "10 eventos de 1 agregado => paralelismo 1"
+        );
+        assert_eq!(s.quarantined, 1);
+        assert_eq!(s.in_flight, 1);
+        assert_eq!(s.max_aggregate_depth, 10);
+    }
+
+    #[test]
+    fn sticky_affinity_and_lock_precedence_on_rebalance() {
+        let mut c = cfg(DlqPolicy::CascadeAggregate, 3);
+        c.dispatch_mode = DispatchMode::Sticky;
+        let mut e = QueueEngine::new(c, FencingTokens::new(1), QueueRecoveredState::default());
+        let _r1 = consumer(&mut e, 1, 100);
+        let _r2 = consumer(&mut e, 2, 100);
+        let aggs: Vec<String> = (0..40).map(|i| format!("agg-{i}")).collect();
+        let mut offset = 0;
+        for v in 1..=3 {
+            for a in &aggs {
+                offset += 1;
+                e.enqueue(ev(a, offset, v));
+            }
+        }
+        // Same aggregate always goes to the same consumer across versions.
+        let mut owner: HashMap<String, u64> = HashMap::new();
+        for _ in 0..3 {
+            for (cid, agg, _, token) in run(&mut e) {
+                assert_eq!(
+                    *owner.entry(agg.clone()).or_insert(cid),
+                    cid,
+                    "{agg} migrated"
+                );
+                e.ack(token);
+            }
+        }
+        assert_eq!(owner.len(), 40);
+        assert!(owner.values().any(|c| *c == 1) && owner.values().any(|c| *c == 2));
+
+        // Rebalance: v4 of every aggregate is in flight when consumer 3 joins.
+        for a in &aggs {
+            offset += 1;
+            e.enqueue(ev(a, offset, 4));
+        }
+        let inflight = run(&mut e);
+        assert_eq!(inflight.len(), 40);
+        let _r3 = consumer(&mut e, 3, 100);
+        for a in &aggs {
+            offset += 1;
+            e.enqueue(ev(a, offset, 5));
+        }
+        // While locks are held, nothing migrates (in_flight has precedence).
+        assert!(run(&mut e).is_empty());
+        for (_, _, _, t) in &inflight {
+            e.ack(*t);
+        }
+        let after = run(&mut e);
+        assert_eq!(after.len(), 40);
+        assert!(
+            after.iter().any(|(cid, ..)| *cid == 3),
+            "new consumer takes part of the ring"
+        );
+        for (cid, agg, _, _) in &after {
+            if *cid != 3 {
+                assert_eq!(owner[agg], *cid, "non-migrated aggregates keep their owner");
+            }
+        }
+    }
+}

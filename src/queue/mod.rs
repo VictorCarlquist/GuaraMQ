@@ -1,0 +1,668 @@
+//! `QueueActor`: sub-queues isolated per `AggregateId`, `dynamic` dispatch,
+//! in-flight locks with fencing token, `ack_timeout` sweeper and DLQ.
+//!
+//! Uses only `Arc<dyn QueueStateStore>` / `Arc<dyn EventLogStore>`. Every
+//! durable transition is written (group commit + fsync) before any
+//! external effect (delivery or DLQ copy).
+
+pub mod dlq;
+pub mod engine;
+pub mod in_flight;
+pub mod inspect;
+pub mod metrics;
+pub mod sweeper;
+
+use crate::core::command::{ConsumerId, ConsumerSpec, LockToken, OutboundEvent};
+use crate::core::error::CoreError;
+use crate::core::value::{arg_string, arg_u64};
+use crate::exchange::router::BindingFilter;
+use crate::storage::traits::{
+    EventLogStore, QueueDef, QueueRecoveredState, QueueStateChange, QueueStateStore,
+};
+use dlq::{DeadLetterJob, DlqPolicy, ExchangeResolver};
+use engine::{DispatchMode, Effect, QueueConfig, QueueEngine, QueueStats};
+use in_flight::FencingTokens;
+use metrics::QueueMetrics;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
+
+const MAX_MSGS_PER_TURN: usize = 512;
+const REPLAY_PAGE: usize = 512;
+
+/// Event pointer in a queue (zero payload duplication).
+/// Durable identity of a delivery (what an ack persists), recorded in
+/// transaction intents so a recovered commit can ack without lock tokens.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AckDesc {
+    pub aggregate_id: String,
+    pub exchange: String,
+    pub offset: u64,
+    pub from_dlq: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueueEntry {
+    pub exchange: String,
+    pub offset: u64,
+    pub aggregate_id: String,
+    pub version: u64,
+    pub retry_count: u32,
+    pub redelivered: bool,
+    /// Re-injected from the DLQ by a redrive.
+    pub from_dlq: bool,
+}
+
+/// Prefix of the synthetic aggregate key used by the lock-free lane
+/// (`x-require-aggregate-id: false`): every event without an `AggregateId`
+/// becomes its own "aggregate", so it never blocks other events while still
+/// reusing locks, retries and the DLQ.
+pub const LANE_PREFIX: &str = "\u{1}lane:";
+
+pub fn lane_key(exchange: &str, offset: u64) -> String {
+    format!("{LANE_PREFIX}{exchange}:{offset}")
+}
+
+pub fn is_lane_key(aggregate_id: &str) -> bool {
+    aggregate_id.starts_with(LANE_PREFIX)
+}
+
+impl QueueEntry {
+    /// Pointer for a stored event; events without `AggregateId` go to the
+    /// lock-free lane.
+    pub fn for_event(
+        exchange: &str,
+        offset: u64,
+        aggregate_id: Option<&str>,
+        version: Option<u64>,
+    ) -> Self {
+        match aggregate_id {
+            Some(a) => Self::new(exchange, offset, a, version.unwrap_or(0)),
+            None => Self::new(exchange, offset, &lane_key(exchange, offset), 0),
+        }
+    }
+
+    pub fn new(exchange: &str, offset: u64, aggregate_id: &str, version: u64) -> Self {
+        Self {
+            exchange: exchange.to_string(),
+            offset,
+            aggregate_id: aggregate_id.to_string(),
+            version,
+            retry_count: 0,
+            redelivered: false,
+            from_dlq: false,
+        }
+    }
+}
+
+pub enum QueueMsg {
+    Enqueue(QueueEntry),
+    Replay {
+        exchange: String,
+        from: u64,
+        to: u64,
+        filter: BindingFilter,
+    },
+    ReplayBatch {
+        exchange: String,
+        entries: Vec<QueueEntry>,
+        done: bool,
+    },
+    Consume {
+        consumer_id: ConsumerId,
+        spec: ConsumerSpec,
+        reply: oneshot::Sender<Result<(), CoreError>>,
+    },
+    Cancel {
+        consumer_id: ConsumerId,
+        reply: oneshot::Sender<usize>,
+    },
+    ConsumerGone {
+        consumer_id: ConsumerId,
+        reply: Option<oneshot::Sender<usize>>,
+    },
+    Ack {
+        token: LockToken,
+    },
+    Nack {
+        token: LockToken,
+        requeue: bool,
+    },
+    /// Hands back an undelivered delivery (without counting an attempt).
+    Release {
+        token: LockToken,
+    },
+    DeadLetterDone {
+        exchange: String,
+        offset: u64,
+        ok: bool,
+    },
+    Redrive {
+        aggregate_id: Option<String>,
+        reply: oneshot::Sender<usize>,
+    },
+    Purge {
+        reply: oneshot::Sender<u32>,
+    },
+    Stats {
+        reply: oneshot::Sender<QueueStats>,
+    },
+    /// Deletes the queue: cancels consumers and stops the actor.
+    Shutdown {
+        reply: oneshot::Sender<u32>,
+    },
+    /// Read-only snapshot for the admin dashboard.
+    Inspect {
+        limit: usize,
+        reply: oneshot::Sender<inspect::QueueInspection>,
+    },
+    /// Forced retention deleted events below `before` (drop their pointers).
+    DropBelow {
+        exchange: String,
+        before: u64,
+    },
+    /// Oldest offset of an exchange still referenced (retention).
+    OldestReferenced {
+        exchange: String,
+        reply: oneshot::Sender<Option<u64>>,
+    },
+    /// Pending pointers, paged (admin dashboard).
+    Pending {
+        aggregate: Option<String>,
+        skip: usize,
+        limit: usize,
+        reply: oneshot::Sender<inspect::PendingPage>,
+    },
+    /// The broker lost the leadership of its Raft group: consumers are told
+    /// (`ConsumerFenced`) and the actor stops; persisted state is untouched.
+    Fence,
+    /// Transactions: durable identity of in-flight deliveries (`None` =
+    /// unknown or revoked token).
+    Describe {
+        tokens: Vec<LockToken>,
+        reply: oneshot::Sender<Vec<Option<AckDesc>>>,
+    },
+    /// Transactions: acks by durable identity, answered once persisted.
+    AckDescs {
+        descs: Vec<AckDesc>,
+        reply: oneshot::Sender<()>,
+    },
+}
+
+pub type QueueSender = mpsc::UnboundedSender<QueueMsg>;
+
+/// Global defaults applied when the queue does not declare the argument.
+#[derive(Clone, Debug)]
+pub struct QueueDefaults {
+    pub max_retries: u32,
+    pub ack_timeout_ms: u64,
+    pub default_prefetch: u16,
+}
+
+impl Default for QueueDefaults {
+    fn default() -> Self {
+        Self {
+            max_retries: 5,
+            ack_timeout_ms: 30_000,
+            default_prefetch: 1000,
+        }
+    }
+}
+
+/// Validates and converts the queue's `x-*` arguments.
+pub fn queue_config(def: &QueueDef, d: &QueueDefaults) -> Result<QueueConfig, CoreError> {
+    let pf = |e: String| CoreError::PreconditionFailed(e);
+    let a = &def.arguments;
+    let dispatch_mode = match arg_string(a, "x-dispatch-mode").map_err(pf)?.as_deref() {
+        None | Some("dynamic") => DispatchMode::Dynamic,
+        Some("sticky") => DispatchMode::Sticky,
+        Some(o) => return Err(pf(format!("x-dispatch-mode inválido: '{o}'"))),
+    };
+    let dlq_policy = match arg_string(a, "x-dlq-policy").map_err(pf)?.as_deref() {
+        None => DlqPolicy::CascadeAggregate,
+        Some(s) => DlqPolicy::parse(s).ok_or_else(|| {
+            pf(format!(
+                "x-dlq-policy inválido: '{s}' (use 'cascade-aggregate' ou 'message-only')"
+            ))
+        })?,
+    };
+    let max_retries = arg_u64(a, "x-max-retries")
+        .map_err(pf)?
+        .map(|v| v.clamp(1, u32::MAX as u64) as u32)
+        .unwrap_or(d.max_retries);
+    let ack_timeout_ms = arg_u64(a, "x-ack-timeout-ms")
+        .map_err(pf)?
+        .unwrap_or(d.ack_timeout_ms)
+        .max(100);
+    Ok(QueueConfig {
+        name: def.name.clone(),
+        dead_letter_exchange: arg_string(a, "x-dead-letter-exchange").map_err(pf)?,
+        dead_letter_routing_key: arg_string(a, "x-dead-letter-routing-key").map_err(pf)?,
+        max_retries,
+        ack_timeout: Duration::from_millis(ack_timeout_ms),
+        dlq_policy,
+        default_prefetch: d.default_prefetch,
+        dispatch_mode,
+    })
+}
+
+/// Dependencies shared by every `QueueActor`.
+#[derive(Clone)]
+pub struct QueueRuntime {
+    pub events: Arc<dyn EventLogStore>,
+    pub state: Arc<dyn QueueStateStore>,
+    pub tokens: FencingTokens,
+    pub resolver: ExchangeResolver,
+    pub sweeper_interval: Duration,
+    pub replay_throttle: Arc<crate::storage::IoThrottle>,
+}
+
+pub struct SpawnedQueue {
+    pub tx: QueueSender,
+    pub metrics: Arc<QueueMetrics>,
+}
+
+pub type QueueReceiver = mpsc::UnboundedReceiver<QueueMsg>;
+
+/// Creates the queue channel before the actor (lets exchanges and queues be
+/// wired at boot without races).
+pub fn channel() -> (QueueSender, QueueReceiver) {
+    mpsc::unbounded_channel()
+}
+
+/// Starts the actor with the recovered state and the pending pointers
+/// obtained by scanning the log.
+pub fn spawn(
+    cfg: QueueConfig,
+    recovered: QueueRecoveredState,
+    initial: Vec<QueueEntry>,
+    rt: &QueueRuntime,
+    (tx, rx): (QueueSender, QueueReceiver),
+) -> SpawnedQueue {
+    let metrics = Arc::new(QueueMetrics::default());
+    let mut engine = QueueEngine::new(cfg.clone(), rt.tokens.clone(), recovered);
+    for e in initial {
+        engine.enqueue_internal(e);
+    }
+    engine.finish_recovery();
+    let (dlq_tx, dlq_rx) = mpsc::unbounded_channel();
+    tokio::spawn(dlq::run_worker(
+        dlq_rx,
+        rt.events.clone(),
+        rt.resolver.clone(),
+        tx.clone(),
+    ));
+    let actor = QueueActor {
+        name: cfg.name.clone(),
+        engine,
+        state: rt.state.clone(),
+        events: rt.events.clone(),
+        dlq_tx,
+        self_tx: tx.clone(),
+        metrics: metrics.clone(),
+        sweeper_interval: rt.sweeper_interval,
+        replay_throttle: rt.replay_throttle.clone(),
+        shutdown: None,
+    };
+    tokio::spawn(actor.run(rx));
+    SpawnedQueue { tx, metrics }
+}
+
+type PostAction = Box<dyn FnOnce() + Send>;
+
+struct QueueActor {
+    name: String,
+    engine: QueueEngine,
+    state: Arc<dyn QueueStateStore>,
+    events: Arc<dyn EventLogStore>,
+    dlq_tx: mpsc::UnboundedSender<DeadLetterJob>,
+    self_tx: QueueSender,
+    metrics: Arc<QueueMetrics>,
+    sweeper_interval: Duration,
+    replay_throttle: Arc<crate::storage::IoThrottle>,
+    shutdown: Option<oneshot::Sender<u32>>,
+}
+
+impl QueueActor {
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<QueueMsg>) {
+        let mut tick = tokio::time::interval(self.sweeper_interval);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            let mut post: Vec<PostAction> = Vec::new();
+            let mut ticked = false;
+            tokio::select! {
+                m = rx.recv() => {
+                    let Some(m) = m else { break };
+                    self.handle(m, &mut post);
+                    for _ in 1..MAX_MSGS_PER_TURN {
+                        match rx.try_recv() {
+                            Ok(m) => self.handle(m, &mut post),
+                            Err(_) => break,
+                        }
+                    }
+                }
+                _ = tick.tick() => {
+                    self.engine.on_tick(Instant::now());
+                    ticked = true;
+                }
+            }
+            if self.shutdown.is_none() {
+                self.engine.dispatch(Instant::now());
+            }
+            self.engine.maybe_checkpoint(ticked);
+            self.flush(post).await;
+            self.engine.publish_metrics(&self.metrics, ticked);
+            if let Some(reply) = self.shutdown.take() {
+                let _ = reply.send(self.engine.stats().messages_ready);
+                break;
+            }
+        }
+        tracing::debug!(queue = %self.name, "QueueActor encerrado");
+    }
+
+    fn handle(&mut self, msg: QueueMsg, post: &mut Vec<PostAction>) {
+        let m = &self.metrics;
+        match msg {
+            QueueMsg::Enqueue(e) => {
+                self.metrics.enqueued_total.fetch_add(1, Ordering::Relaxed);
+                self.engine.enqueue(e)
+            }
+            QueueMsg::Replay {
+                exchange,
+                from,
+                to,
+                filter,
+            } => {
+                self.engine.begin_replay(&exchange);
+                tokio::spawn(replay_task(
+                    self.replay_throttle.clone(),
+                    self.events.clone(),
+                    self.self_tx.clone(),
+                    exchange,
+                    from,
+                    to,
+                    filter,
+                ));
+            }
+            QueueMsg::ReplayBatch {
+                exchange,
+                entries,
+                done,
+            } => self.engine.replay_batch(&exchange, entries, done),
+            QueueMsg::Consume {
+                consumer_id,
+                spec,
+                reply,
+            } => {
+                let r = self.engine.add_consumer(consumer_id, spec);
+                post.push(Box::new(move || {
+                    let _ = reply.send(r);
+                }));
+            }
+            QueueMsg::Cancel { consumer_id, reply } => {
+                let n = self.engine.cancel(consumer_id);
+                post.push(Box::new(move || {
+                    let _ = reply.send(n);
+                }));
+            }
+            QueueMsg::ConsumerGone { consumer_id, reply } => {
+                let n = self.engine.consumer_gone(consumer_id);
+                if let Some(reply) = reply {
+                    post.push(Box::new(move || {
+                        let _ = reply.send(n);
+                    }));
+                }
+            }
+            QueueMsg::Ack { token } => {
+                if self.engine.ack(token) {
+                    m.acked_total.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            QueueMsg::Nack { token, requeue } => {
+                self.engine.nack(token, requeue);
+            }
+            QueueMsg::Release { token } => self.engine.release(token),
+            QueueMsg::DeadLetterDone {
+                exchange,
+                offset,
+                ok,
+            } => {
+                if ok {
+                    self.engine.dead_letter_copied(&exchange, offset);
+                }
+            }
+            QueueMsg::Redrive {
+                aggregate_id,
+                reply,
+            } => {
+                let n = self.engine.redrive(aggregate_id.as_deref());
+                post.push(Box::new(move || {
+                    let _ = reply.send(n);
+                }));
+            }
+            QueueMsg::Purge { reply } => {
+                let n = self.engine.purge();
+                post.push(Box::new(move || {
+                    let _ = reply.send(n);
+                }));
+            }
+            QueueMsg::Stats { reply } => {
+                let _ = reply.send(self.engine.stats());
+            }
+            QueueMsg::Shutdown { reply } => {
+                for (sink, route, consumer_tag) in self.engine.consumer_sinks() {
+                    let _ = sink.try_send(OutboundEvent::ConsumerCancelled {
+                        route,
+                        consumer_tag,
+                    });
+                }
+                self.shutdown = Some(reply);
+            }
+            QueueMsg::DropBelow { exchange, before } => {
+                let n = self.engine.drop_below(&exchange, before);
+                if n > 0 {
+                    tracing::warn!(queue = %self.name, %exchange, before, dropped = n, "forced retention: pointers to deleted events dropped");
+                }
+            }
+            QueueMsg::OldestReferenced { exchange, reply } => {
+                let _ = reply.send(self.engine.oldest_referenced(&exchange));
+            }
+            QueueMsg::Inspect { limit, reply } => {
+                let _ = reply.send(self.engine.inspect(limit));
+            }
+            QueueMsg::Pending {
+                aggregate,
+                skip,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(self.engine.pending(aggregate.as_deref(), skip, limit));
+            }
+            QueueMsg::Describe { tokens, reply } => {
+                let _ = reply.send(tokens.iter().map(|t| self.engine.describe(*t)).collect());
+            }
+            QueueMsg::AckDescs { descs, reply } => {
+                for d in &descs {
+                    if self.engine.ack_desc(d) {
+                        m.acked_total.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                // Post actions run after this turn's state is persisted.
+                post.push(Box::new(move || {
+                    let _ = reply.send(());
+                }));
+            }
+            QueueMsg::Fence => {
+                for (sink, route, consumer_tag) in self.engine.consumer_sinks() {
+                    let _ = sink.try_send(OutboundEvent::ConsumerFenced {
+                        route,
+                        consumer_tag,
+                    });
+                }
+                let (tx, _) = oneshot::channel();
+                self.shutdown = Some(tx);
+            }
+        }
+    }
+
+    async fn persist(&self, changes: Vec<QueueStateChange>) {
+        if changes.is_empty() {
+            return;
+        }
+        let mut attempt = 0;
+        loop {
+            match self.state.apply(&self.name, changes.clone()).await {
+                Ok(()) => return,
+                Err(e) if attempt < 3 => {
+                    attempt += 1;
+                    tracing::error!(queue = %self.name, error = %e, attempt, "falha ao gravar queue_state.wal; repetindo");
+                    tokio::time::sleep(Duration::from_millis(50 * attempt)).await;
+                }
+                Err(e) => {
+                    // Fail-stop: diverging from memory without durability is worse
+                    // than restarting and recovering from the WAL.
+                    tracing::error!(queue = %self.name, error = %e, "queue_state.wal indisponível; encerrando o broker (fail-stop)");
+                    std::process::exit(70);
+                }
+            }
+        }
+    }
+
+    async fn flush(&mut self, post: Vec<PostAction>) {
+        let mut post = Some(post);
+        loop {
+            let effects = self.engine.take_effects();
+            if effects.is_empty() && post.is_none() {
+                break;
+            }
+            let mut persists = Vec::new();
+            let mut delivers = Vec::new();
+            let mut jobs = Vec::new();
+            for e in effects {
+                match e {
+                    Effect::Persist(c) => persists.push(c),
+                    Effect::Deliver {
+                        consumer,
+                        sink,
+                        delivery,
+                    } => delivers.push((consumer, sink, delivery)),
+                    Effect::DeadLetter(j) => jobs.push(j),
+                }
+            }
+            self.persist(persists).await;
+            if let Some(post) = post.take() {
+                for p in post {
+                    p();
+                }
+            }
+            let mut failed = false;
+            for (consumer, sink, delivery) in delivers {
+                let token = delivery.token;
+                let redelivered = delivery.redelivered;
+                match sink.try_send(OutboundEvent::Deliver(delivery)) {
+                    Ok(()) => {
+                        self.metrics.delivered_total.fetch_add(1, Ordering::Relaxed);
+                        if redelivered {
+                            self.metrics.redelivered_total.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        self.engine.delivery_failed(consumer, token, false);
+                        failed = true;
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        self.engine.delivery_failed(consumer, token, true);
+                        failed = true;
+                    }
+                }
+            }
+            for j in jobs {
+                self.metrics
+                    .dead_lettered_total
+                    .fetch_add(1, Ordering::Relaxed);
+                let _ = self.dlq_tx.send(j);
+            }
+            if failed && self.shutdown.is_none() {
+                self.engine.dispatch(Instant::now());
+            }
+        }
+    }
+}
+
+/// Reads the `[from, to]` history from the log and hands back to the queue
+/// the pointers matching the binding (replay via `x-replay-from`).
+async fn replay_task(
+    throttle: Arc<crate::storage::IoThrottle>,
+    events: Arc<dyn EventLogStore>,
+    back: QueueSender,
+    exchange: String,
+    from: u64,
+    to: u64,
+    filter: BindingFilter,
+) {
+    let mut cursor = from;
+    while cursor <= to {
+        let page = match events.read_from(&exchange, cursor, REPLAY_PAGE).await {
+            Ok(p) => p,
+            Err(crate::storage::traits::StorageError::DataLoss { from, to }) => {
+                tracing::error!(%exchange, from, to, "lost log range skipped during replay");
+                cursor = to + 1;
+                continue;
+            }
+            Err(e) => {
+                tracing::error!(%exchange, cursor, error = %e, "falha no replay");
+                break;
+            }
+        };
+        if page.is_empty() {
+            break;
+        }
+        throttle
+            .consume(page.iter().map(|e| e.payload.len() as u64 + 64).sum())
+            .await;
+        let mut entries = Vec::new();
+        for e in page {
+            if e.global_offset > to {
+                cursor = to + 1;
+                break;
+            }
+            cursor = e.global_offset + 1;
+            if filter.matches(e.global_offset, &e.routing_key, &e.properties.headers) {
+                entries.push(QueueEntry::for_event(
+                    &exchange,
+                    e.global_offset,
+                    e.aggregate_id.as_deref(),
+                    e.version,
+                ));
+            }
+        }
+        if back
+            .send(QueueMsg::ReplayBatch {
+                exchange: exchange.clone(),
+                entries,
+                done: false,
+            })
+            .is_err()
+        {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    let _ = back.send(QueueMsg::ReplayBatch {
+        exchange,
+        entries: vec![],
+        done: true,
+    });
+}
+
+/// Global consumer id generator.
+#[derive(Clone, Default)]
+pub struct ConsumerIds(Arc<AtomicU64>);
+
+impl ConsumerIds {
+    pub fn next(&self) -> ConsumerId {
+        self.0.fetch_add(1, Ordering::Relaxed) + 1
+    }
+}

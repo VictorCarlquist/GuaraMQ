@@ -1,0 +1,845 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GuaraMQ Console</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --panel-2: #f0f2f5; --line: #dfe3e8; --text: #1b1f24;
+  --muted: #5f6b7a; --accent: #c2410c; --accent-soft: #fff1e8; --ok: #15803d; --ok-soft: #e7f6ec;
+  --warn: #b45309; --warn-soft: #fdf3e1; --bad: #b91c1c; --bad-soft: #fdeaea; --info: #1d4ed8;
+  --info-soft: #e8efff; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --radius: 10px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+}
+:root { --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; }
+@media (prefers-color-scheme: dark) {
+  :root { --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; }
+  :root {
+    --bg: #0f1216; --panel: #161b21; --panel-2: #1d232b; --line: #2a323c; --text: #e6e9ee;
+    --muted: #93a0b0; --accent: #fb923c; --accent-soft: #2b1a10; --ok: #4ade80; --ok-soft: #10261a;
+    --warn: #fbbf24; --warn-soft: #2a2010; --bad: #f87171; --bad-soft: #2c1414; --info: #93b4ff;
+    --info-soft: #141f36; --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: inherit; text-decoration: none; }
+header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); }
+.bar { max-width: 1400px; margin: 0 auto; padding: 10px 16px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+.brand { font-weight: 700; font-size: 16px; display: flex; gap: 8px; align-items: center; }
+.brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+nav { display: flex; gap: 4px; }
+nav a { padding: 6px 10px; border-radius: 8px; color: var(--muted); }
+nav a.on, nav a:hover { background: var(--panel-2); color: var(--text); }
+.spacer { flex: 1; }
+.chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
+main { max-width: 1400px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 20px; margin: 4px 0 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+h2 { font-size: 15px; margin: 18px 0 8px; }
+.muted { color: var(--muted); }
+.mono { font-family: var(--mono); font-size: 12.5px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; box-shadow: var(--shadow); }
+.card .k { color: var(--muted); font-size: 12px; }
+.card .v { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.tablewrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--panel-2); position: sticky; top: 0; white-space: nowrap; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tbody tr.click { cursor: pointer; }
+tbody tr.click:hover { background: var(--panel-2); }
+tbody tr.sel { background: var(--accent-soft); }
+.badge { display: inline-block; font-size: 11.5px; padding: 1px 7px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
+.b-ok { background: var(--ok-soft); color: var(--ok); }
+.b-warn { background: var(--warn-soft); color: var(--warn); }
+.b-bad { background: var(--bad-soft); color: var(--bad); }
+.b-info { background: var(--info-soft); color: var(--info); }
+.b-mute { background: var(--panel-2); color: var(--muted); }
+.toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; padding: 10px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.field { display: flex; flex-direction: column; gap: 3px; }
+.field label { font-size: 11.5px; color: var(--muted); }
+input, select, button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; }
+input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+button { cursor: pointer; background: var(--panel-2); }
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+button.danger { color: var(--bad); }
+button:disabled { opacity: .5; cursor: default; }
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); padding: 0 8px; background: var(--panel); flex-wrap: wrap; }
+.tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 9px 12px; color: var(--muted); }
+.tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+.pager { display: flex; gap: 8px; align-items: center; padding: 8px 10px; justify-content: space-between; flex-wrap: wrap; }
+.empty { padding: 28px; text-align: center; color: var(--muted); }
+.banner { padding: 10px 12px; border-radius: var(--radius); margin-bottom: 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.banner.bad { background: var(--bad-soft); color: var(--bad); }
+.banner.warn { background: var(--warn-soft); color: var(--warn); }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(760px, 100%); background: var(--panel); border-left: 1px solid var(--line); z-index: 20; display: none; flex-direction: column; box-shadow: -8px 0 24px rgba(0,0,0,.18); }
+.drawer.open { display: flex; }
+.drawer .head { padding: 12px 14px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
+.drawer .body { padding: 14px; overflow: auto; flex: 1; }
+.kv { display: grid; grid-template-columns: 160px 1fr; gap: 4px 12px; margin-bottom: 12px; }
+.kv div:nth-child(odd) { color: var(--muted); }
+pre { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow: auto; max-height: 55vh; margin: 0; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+.modal-back { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 30; display: none; align-items: center; justify-content: center; padding: 16px; }
+.modal-back.open { display: flex; }
+.modal { background: var(--panel); border-radius: var(--radius); padding: 16px; width: min(460px, 100%); border: 1px solid var(--line); }
+.modal p { margin: 0 0 12px; }
+.row { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 8px 14px; border-radius: 8px; z-index: 40; display: none; max-width: 90vw; }
+.bar-mini { height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; min-width: 60px; }
+.bar-mini span { display: block; height: 100%; background: var(--accent); }
+.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+@media (max-width: 980px) { .charts { grid-template-columns: 1fr; } }
+.chart { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px 8px; box-shadow: var(--shadow); position: relative; }
+.chart .title { font-weight: 600; font-size: 13px; margin-bottom: 2px; }
+.chart .sub { color: var(--muted); font-size: 11.5px; margin-bottom: 6px; }
+.chart .plot { display: flex; gap: 12px; align-items: stretch; }
+.chart svg { flex: 1; min-width: 0; height: 170px; display: block; overflow: visible; }
+.chart svg text { fill: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.chart .grid line { stroke: var(--line); stroke-width: 1; }
+.chart .series path { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .legend { display: flex; flex-direction: column; gap: 6px; justify-content: center; min-width: 140px; }
+.chart .legend .item { display: grid; grid-template-columns: 16px 1fr auto; gap: 8px; align-items: center; font-size: 12.5px; }
+.chart .legend .key { height: 2px; border-radius: 1px; }
+.chart .legend .val { font-variant-numeric: tabular-nums; font-weight: 600; }
+.chart .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.15); display: none; z-index: 3; min-width: 150px; }
+.chart .tip .row2 { display: grid; grid-template-columns: 14px auto 1fr; gap: 6px; align-items: center; }
+.chart .tip strong { font-variant-numeric: tabular-nums; }
+.chart .nodata { height: 170px; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12.5px; }
+@media (max-width: 700px) { .chart .plot { flex-direction: column; } .chart .legend { flex-direction: row; flex-wrap: wrap; } }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } .kv { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <a class="brand" href="#/"><span class="dot"></span>GuaraMQ</a>
+    <nav>
+      <a href="#/" data-nav="home">Visão geral</a>
+      <a href="#/exchanges" data-nav="exchanges">Exchanges</a>
+      <a href="#/queues" data-nav="queues">Filas</a>
+      <a href="#/groups" data-nav="groups">Consumer groups</a>
+      <a href="#/cluster" data-nav="cluster">Cluster</a>
+    </nav>
+    <span class="spacer"></span>
+    <span class="chip" id="modeChip">…</span>
+    <label class="chip"><input type="checkbox" id="auto" checked style="vertical-align:-2px"> atualizar a cada 5 s</label>
+  </div>
+</header>
+<main id="app"><div class="empty">Carregando…</div></main>
+
+<aside class="drawer" id="drawer">
+  <div class="head"><strong id="drawerTitle">Evento</strong><span class="spacer"></span><button id="drawerClose">Fechar</button></div>
+  <div class="body" id="drawerBody"></div>
+</aside>
+<div class="modal-back" id="modal"><div class="modal"><p id="modalText"></p><div class="row"><button id="modalNo">Cancelar</button><button class="primary" id="modalYes">Confirmar</button></div></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = (n) => (n == null ? "—" : Number(n).toLocaleString("pt-BR"));
+const enc = encodeURIComponent;
+const ts = (ms) => (ms ? new Date(ms).toLocaleString("pt-BR", { hour12: false }) + "." + String(ms % 1000).padStart(3, "0") : "—");
+const ago = (ms) => {
+  if (!ms) return "—";
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return s.toFixed(0) + " s";
+  if (s < 3600) return (s / 60).toFixed(0) + " min";
+  if (s < 86400) return (s / 3600).toFixed(1) + " h";
+  return (s / 86400).toFixed(1) + " d";
+};
+const dur = (ms) => (ms == null ? "—" : ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s");
+const badge = (text, kind) => `<span class="badge b-${kind}">${esc(text)}</span>`;
+const stateBadge = (s) => badge(s, s === "healthy" ? "ok" : s === "writes_blocked" ? "bad" : s === "untracked" ? "mute" : "warn");
+const aggState = (s) => badge(s === "active" ? "ativo" : s === "quarantined" ? "quarentena" : "drenando DLQ", s === "active" ? "ok" : s === "quarantined" ? "bad" : "warn");
+function splitPhysical(name) {
+  const m = /^(.*)~p(\d+)$/.exec(name);
+  return m ? { logical: m[1], partition: Number(m[2]) } : { logical: name, partition: 0 };
+}
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { "content-type": "application/json" }, ...opts });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(body.error || r.statusText), { status: r.status, body });
+  return body;
+}
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.style.display = "block";
+  clearTimeout(toast.h);
+  toast.h = setTimeout(() => (t.style.display = "none"), 3500);
+}
+function confirmBox(text) {
+  return new Promise((resolve) => {
+    $("#modalText").textContent = text;
+    $("#modal").classList.add("open");
+    const done = (v) => { $("#modal").classList.remove("open"); resolve(v); };
+    $("#modalYes").onclick = () => done(true);
+    $("#modalNo").onclick = () => done(false);
+  });
+}
+function pretty(v) {
+  try { return JSON.stringify(v, null, 2); } catch { return String(v); }
+}
+function b64ToHex(b64) {
+  const bin = atob(b64);
+  let out = "";
+  for (let i = 0; i < bin.length; i++) {
+    out += bin.charCodeAt(i).toString(16).padStart(2, "0") + (i % 16 === 15 ? "\n" : " ");
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Router and refresh
+// ---------------------------------------------------------------------------
+let refreshTimer = null;
+let current = null;
+function route() {
+  const h = location.hash.slice(1) || "/";
+  const parts = h.split("/").filter(Boolean).map(decodeURIComponent);
+  const section = !parts.length ? "home" : parts[0] === "x" || parts[0] === "exchanges" ? "exchanges" : parts[0] === "q" || parts[0] === "queues" ? "queues" : parts[0];
+  document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("on", a.dataset.nav === section));
+  closeDrawer();
+  if (parts[0] === "x" && parts[1]) current = exchangeView(parts[1], parts[2] === "e" ? Number(parts[3]) : null, Number(parts[4] || 0));
+  else if (parts[0] === "q" && parts[1]) current = queueView(parts[1], parts[2]);
+  else if (parts[0] === "cluster") current = clusterView();
+  else if (parts[0] === "groups") current = groupsView();
+  else if (parts[0] === "exchanges") current = exchangesView();
+  else if (parts[0] === "queues") current = queuesView();
+  else current = homeView();
+  current.load();
+}
+function schedule() {
+  clearInterval(refreshTimer);
+  refreshTimer = setInterval(() => {
+    if ($("#auto").checked && current && current.refresh && !document.hidden && !$("#drawer").classList.contains("open")) current.refresh();
+  }, 5000);
+}
+window.addEventListener("hashchange", route);
+$("#drawerClose").onclick = closeDrawer;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+function closeDrawer() { $("#drawer").classList.remove("open"); }
+function openDrawer(title, html) {
+  $("#drawerTitle").textContent = title;
+  $("#drawerBody").innerHTML = html;
+  $("#drawer").classList.add("open");
+}
+function fail(e) {
+  $("#app").innerHTML = `<div class="banner bad">Erro: ${esc(e.message)}</div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Charts (SVG, no library): one y-axis, 2px lines, legend with current
+// values, crosshair + tooltip listing every series at the hovered time.
+// ---------------------------------------------------------------------------
+const QUEUED = [
+  { key: "ready", label: "Prontas", color: "var(--s1)" },
+  { key: "unacked", label: "Em voo (sem ack)", color: "var(--s2)" },
+  { key: "total", label: "Total", color: "var(--s3)", dash: "6 4" },
+];
+const RATES = [
+  { key: "publish", label: "Publicação", color: "var(--s1)" },
+  { key: "deliver", label: "Entrega", color: "var(--s2)" },
+  { key: "redeliver", label: "Reentrega", color: "var(--s3)" },
+  { key: "ack", label: "Ack", color: "var(--s4)" },
+];
+const fmtVal = (v, unit) => (v == null ? "—" : unit === "/s" ? (v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString("pt-BR")) + "/s" : fmt(Math.round(v)));
+const hhmmss = (t) => new Date(t).toLocaleTimeString("pt-BR", { hour12: false });
+// Axis top = 4 round steps (1, 2, 2.5 or 5 x 10^n each).
+function niceMax(v) {
+  if (v <= 0) return 4;
+  const raw = v / 4;
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= raw) return 4 * m * p;
+  return 40 * p;
+}
+function chartCard(id, title, sub) {
+  return `<div class="chart" id="${id}"><div class="title">${esc(title)}</div><div class="sub">${esc(sub)}</div><div class="body"><div class="nodata">Coletando dados… (uma amostra a cada 5 s)</div></div></div>`;
+}
+function drawChart(id, data, series, unit) {
+  const root = document.getElementById(id);
+  if (!root) return;
+  const body = root.querySelector(".body");
+  const pts = (data || []).filter((d) => series.some((s) => d[s.key] != null));
+  if (pts.length < 2) { body.innerHTML = `<div class="nodata">Coletando dados… (uma amostra a cada 5 s)</div>`; return; }
+  const NS = "http://www.w3.org/2000/svg";
+  body.innerHTML = `<div class="plot"><svg role="img"></svg><div class="legend"></div></div><div class="tip"></div>`;
+  const svg = body.querySelector("svg");
+  const W = Math.max(240, svg.getBoundingClientRect().width), H = 170;
+  const m = { l: 44, r: 8, t: 8, b: 20 };
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const ymax = niceMax(Math.max(0, ...pts.flatMap((d) => series.map((s) => d[s.key] ?? 0))));
+  const x = (t) => m.l + ((t - t0) / Math.max(1, t1 - t0)) * (W - m.l - m.r);
+  const y = (v) => m.t + (1 - v / ymax) * (H - m.t - m.b);
+  const el = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; };
+  const grid = el("g", { class: "grid" }, svg);
+  for (let i = 0; i <= 4; i++) {
+    const v = (ymax * i) / 4, yy = y(v);
+    el("line", { x1: m.l, x2: W - m.r, y1: yy, y2: yy }, grid);
+    el("text", { x: m.l - 6, y: yy + 3.5, "text-anchor": "end" }, svg).textContent = Number.isInteger(v) ? fmt(v) : v.toLocaleString("pt-BR", { maximumFractionDigits: 2 });
+  }
+  for (let i = 0; i < 4; i++) {
+    const t = t0 + ((t1 - t0) * i) / 3;
+    el("text", { x: x(t), y: H - 4, "text-anchor": i === 0 ? "start" : i === 3 ? "end" : "middle" }, svg).textContent = hhmmss(t);
+  }
+  const g = el("g", { class: "series" }, svg);
+  for (const s of series) {
+    let d = "", pen = false;
+    for (const p of pts) {
+      const v = p[s.key];
+      if (v == null) { pen = false; continue; }
+      d += `${pen ? "L" : "M"}${x(p.t).toFixed(1)},${y(v).toFixed(1)}`;
+      pen = true;
+    }
+    el("path", { d, style: `stroke:${s.color}${s.dash ? `;stroke-dasharray:${s.dash}` : ""}` }, g);
+  }
+  // Legend: identity + current value (never color alone).
+  const legend = body.querySelector(".legend");
+  const last = pts[pts.length - 1];
+  for (const s of series) {
+    const item = document.createElement("div");
+    item.className = "item";
+    const key = document.createElement("span"); key.className = "key";
+    key.style.background = s.dash ? `repeating-linear-gradient(90deg, ${s.color} 0 5px, transparent 5px 8px)` : s.color;
+    const label = document.createElement("span"); label.textContent = s.label;
+    const val = document.createElement("span"); val.className = "val"; val.textContent = fmtVal(last[s.key], unit);
+    item.append(key, label, val);
+    legend.appendChild(item);
+  }
+  // Crosshair + tooltip.
+  const hair = el("line", { y1: m.t, y2: H - m.b, stroke: "var(--muted)", "stroke-width": 1, visibility: "hidden" }, svg);
+  const dots = series.map((s) => el("circle", { r: 4, fill: s.color, stroke: "var(--panel)", "stroke-width": 2, visibility: "hidden" }, svg));
+  const hit = el("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" }, svg);
+  const tip = body.querySelector(".tip");
+  const show = (evt) => {
+    const r = svg.getBoundingClientRect();
+    const px = ((evt.clientX - r.left) / r.width) * W;
+    let best = 0;
+    pts.forEach((p, i) => { if (Math.abs(x(p.t) - px) < Math.abs(x(pts[best].t) - px)) best = i; });
+    const p = pts[best], xx = x(p.t);
+    hair.setAttribute("x1", xx); hair.setAttribute("x2", xx); hair.setAttribute("visibility", "visible");
+    series.forEach((s, i) => {
+      const v = p[s.key];
+      dots[i].setAttribute("visibility", v == null ? "hidden" : "visible");
+      if (v != null) { dots[i].setAttribute("cx", xx); dots[i].setAttribute("cy", y(v)); }
+    });
+    tip.replaceChildren();
+    const head = document.createElement("div"); head.className = "muted"; head.textContent = hhmmss(p.t); tip.appendChild(head);
+    for (const s of series) {
+      const row = document.createElement("div"); row.className = "row2";
+      const k = document.createElement("span"); k.className = "key"; k.style.cssText = `height:2px;background:${s.color}`;
+      const v = document.createElement("strong"); v.textContent = fmtVal(p[s.key], unit);
+      const l = document.createElement("span"); l.className = "muted"; l.textContent = s.label;
+      row.append(k, v, l); tip.appendChild(row);
+    }
+    tip.style.display = "block";
+    const left = (xx / W) * r.width + (r.left - root.getBoundingClientRect().left);
+    tip.style.left = Math.min(left + 12, root.clientWidth - tip.offsetWidth - 8) + "px";
+    tip.style.top = "34px";
+  };
+  const hide = () => { hair.setAttribute("visibility", "hidden"); dots.forEach((d) => d.setAttribute("visibility", "hidden")); tip.style.display = "none"; };
+  hit.addEventListener("pointermove", show);
+  hit.addEventListener("pointerleave", hide);
+}
+let lastCharts = [];
+window.addEventListener("resize", () => { clearTimeout(window.__rz); window.__rz = setTimeout(() => lastCharts.forEach((c) => drawChart(...c)), 150); });
+function charts(list) { lastCharts = list; list.forEach((c) => drawChart(...c)); }
+
+// ---------------------------------------------------------------------------
+// Overview
+// ---------------------------------------------------------------------------
+function setModeChip(o) {
+  $("#modeChip").textContent = o.mode === "multi-raft" ? `multi-raft · nó ${o.node_id}` : `nó ${o.node_id} · época ${o.leader_epoch}`;
+}
+function homeView() {
+  async function load(first) {
+    let o, st;
+    try { [o, st] = await Promise.all([api("/admin/overview"), api("/admin/stats/overview")]); } catch (e) { return fail(e); }
+    setModeChip(o);
+    const qs = o.queues || [];
+    const sum = (f) => qs.reduce((a, q) => a + (q.metrics ? q.metrics[f] || 0 : 0), 0);
+    const ser = (st.series || []).map((d) => ({ ...d, publish: d.exchange_publish }));
+    if (first || !$("#c-home-queued")) {
+      $("#app").innerHTML = `
+        <h1>Visão geral</h1>
+        <div class="cards" id="homeCards"></div>
+        <div class="charts">
+          ${chartCard("c-home-queued", "Mensagens nas filas", "Todas as filas · últimos 10 minutos")}
+          ${chartCard("c-home-rates", "Taxas de mensagens", "Publicação = eventos gravados nos logs; demais = todas as filas")}
+        </div>
+        <div class="grid2">
+          <div class="panel"><div class="pager"><strong>Exchanges</strong><a class="muted" href="#/exchanges">ver todas →</a></div><div id="homeX"></div></div>
+          <div class="panel"><div class="pager"><strong>Filas com mais trabalho</strong><a class="muted" href="#/queues">ver todas →</a></div><div id="homeQ"></div></div>
+        </div>`;
+    }
+    $("#homeCards").innerHTML = card("Exchanges", o.exchanges.length) + card("Filas", qs.length) + card("Mensagens prontas", sum("messages_ready")) +
+      card("Em voo", sum("in_flight")) + card("Agregados ativos", sum("active_aggregates")) + card("Em quarentena", sum("quarantined")) +
+      card("Ponteiros na DLQ", sum("dlq_pointers")) + card("Consumidores", sum("consumers"));
+    charts([["c-home-queued", ser, QUEUED, ""], ["c-home-rates", ser, RATES, "/s"]]);
+    $("#homeX").innerHTML = `<div class="tablewrap"><table><thead><tr><th>Nome</th><th class="num">Eventos</th><th>Integridade</th></tr></thead><tbody>${
+      o.exchanges.filter((x) => x.name).slice(0, 8).map((x) => `<tr class="click" data-href="#/x/${enc(x.name)}"><td><strong>${esc(x.name)}</strong></td><td class="num">${fmt(x.head)}</td><td>${stateBadge(x.storage || "healthy")}</td></tr>`).join("") || `<tr><td colspan="3" class="empty">Nenhuma exchange</td></tr>`}</tbody></table></div>`;
+    const top = [...qs].sort((a, b) => ((b.metrics || {}).messages_ready || 0) - ((a.metrics || {}).messages_ready || 0)).slice(0, 8);
+    $("#homeQ").innerHTML = `<div class="tablewrap"><table><thead><tr><th>Nome</th><th class="num">Prontas</th><th class="num">Em voo</th><th class="num">DLQ</th></tr></thead><tbody>${
+      top.map((q) => { const m = q.metrics || {}; return `<tr class="click" data-href="#/q/${enc(q.name)}"><td><strong>${esc(q.name)}</strong></td><td class="num">${fmt(m.messages_ready)}</td><td class="num">${fmt(m.in_flight)}</td><td class="num">${m.dlq_pointers ? badge(fmt(m.dlq_pointers), "warn") : "0"}</td></tr>`; }).join("") || `<tr><td colspan="4" class="empty">Nenhuma fila</td></tr>`}</tbody></table></div>`;
+    document.querySelectorAll("tr[data-href]").forEach((tr) => (tr.onclick = () => (location.hash = tr.dataset.href)));
+  }
+  return { load: () => load(true), refresh: () => load(false) };
+}
+
+function exchangesView() {
+  async function load() {
+    let o, latest;
+    try { [o, latest] = await Promise.all([api("/admin/overview"), api("/admin/stats/latest")]); } catch (e) { return fail(e); }
+    setModeChip(o);
+    const multi = o.mode === "multi-raft";
+    const rate = (n) => { const r = (latest.exchanges || {})[n]; return r && r.publish != null ? fmtVal(r.publish, "/s") : "—"; };
+    $("#app").innerHTML = `
+      <h1>Exchanges <span class="chip">${fmt(o.exchanges.length)}</span></h1>
+      <div class="panel tablewrap"><table>
+        <thead><tr><th>Nome</th><th>Tipo</th><th class="num">Partições</th><th class="num">Eventos (head)</th><th class="num">Publicação</th><th>Integridade</th>${multi ? "<th>Grupo</th><th>Líder</th>" : ""}<th>Argumentos</th></tr></thead>
+        <tbody>${o.exchanges.map((x) => `
+          <tr class="click" data-href="#/x/${enc(x.name)}">
+            <td><strong>${esc(x.name || "(default)")}</strong></td><td>${esc(x.kind)}</td>
+            <td class="num">${fmt(x.partitions)}</td><td class="num">${fmt(x.head)}</td><td class="num">${rate(x.name)}</td>
+            <td>${stateBadge(x.storage || "healthy")}</td>
+            ${multi ? `<td>${esc(x.group)}</td><td>${esc(x.leader ?? "—")}</td>` : ""}
+            <td class="muted mono">${esc(x.arguments)}</td></tr>`).join("") || `<tr><td colspan="9" class="empty">Nenhuma exchange</td></tr>`}</tbody>
+      </table></div>`;
+    document.querySelectorAll("tr[data-href]").forEach((tr) => (tr.onclick = () => (location.hash = tr.dataset.href)));
+  }
+  return { load, refresh: load };
+}
+
+function queuesView() {
+  async function load() {
+    let o, latest;
+    try { [o, latest] = await Promise.all([api("/admin/overview"), api("/admin/stats/latest")]); } catch (e) { return fail(e); }
+    setModeChip(o);
+    const multi = o.mode === "multi-raft";
+    const qs = o.queues || [];
+    const r = (n, k) => { const v = ((latest.queues || {})[n] || {})[k]; return v == null ? "—" : fmtVal(v, "/s"); };
+    $("#app").innerHTML = `
+      <h1>Filas <span class="chip">${fmt(qs.length)}</span></h1>
+      <div class="panel tablewrap"><table>
+        <thead><tr><th>Nome</th><th class="num">Prontas</th><th class="num">Em voo</th><th class="num">Total</th><th class="num">Agregados ativos</th><th class="num">Consumidores</th>
+          <th class="num">Publicação</th><th class="num">Entrega</th><th class="num">Ack</th><th class="num">Quarentena</th><th class="num">DLQ</th><th class="num">Maior sub-fila</th>${multi ? "<th>Grupo</th>" : ""}<th>Bindings</th></tr></thead>
+        <tbody>${qs.map((q) => { const m = q.metrics || {}; return `
+          <tr class="click" data-href="#/q/${enc(q.name)}">
+            <td><strong>${esc(q.name)}</strong></td><td class="num">${fmt(m.messages_ready)}</td><td class="num">${fmt(m.in_flight)}</td>
+            <td class="num">${fmt((m.messages_ready || 0) + (m.in_flight || 0))}</td><td class="num">${fmt(m.active_aggregates)}</td><td class="num">${fmt(m.consumers)}</td>
+            <td class="num">${r(q.name, "publish")}</td><td class="num">${r(q.name, "deliver")}</td><td class="num">${r(q.name, "ack")}</td>
+            <td class="num">${m.quarantined ? badge(fmt(m.quarantined), "bad") : "0"}</td>
+            <td class="num">${m.dlq_pointers ? badge(fmt(m.dlq_pointers), "warn") : "0"}</td>
+            <td class="num">${fmt(m.max_aggregate_depth)}</td>
+            ${multi ? `<td>${esc(q.group)}</td>` : ""}
+            <td class="muted mono">${q.bindings.map((b) => esc(bindingText(b))).join("<br>")}</td></tr>`; }).join("") || `<tr><td colspan="15" class="empty">Nenhuma fila</td></tr>`}</tbody>
+      </table></div>`;
+    document.querySelectorAll("tr[data-href]").forEach((tr) => (tr.onclick = () => (location.hash = tr.dataset.href)));
+  }
+  return { load, refresh: load };
+}
+// A headers binding routes by its arguments, not by the key.
+function bindingText(b) {
+  const args = b.arguments ? ` [${b.arguments}]` : "";
+  return `${b.exchange || "(default)"} → ${b.arguments && b.arguments.includes("x-match") ? "headers" : b.key}${args}`;
+}
+function card(k, v) { return `<div class="card"><div class="k">${esc(k)}</div><div class="v">${typeof v === "number" ? fmt(v) : esc(v)}</div></div>`; }
+
+// ---------------------------------------------------------------------------
+// Exchange: log browser
+// ---------------------------------------------------------------------------
+function exchangeView(name, openOffset, openPartition) {
+  let kind = "";
+  const st = { partition: 0, partitions: 1, mode: "newest", cursor: null, history: [], q: "", aggregate: "", fromVersion: "", data: null };
+  function query() {
+    const p = new URLSearchParams({ limit: "50", partition: String(st.partition) });
+    if (st.aggregate) { p.set("aggregate", st.aggregate); if (st.fromVersion) p.set("from_version", st.fromVersion); return p; }
+    if (st.q) { p.set("q", st.q); p.set("scan", $("#scan") ? $("#scan").value : "20000"); }
+    if (st.mode === "newest") { if (st.cursor) p.set("before", st.cursor); }
+    else if (st.mode === "from") p.set("from", st.cursor || $("#fromOffset").value || "1");
+    else if (st.mode === "at") { if (st.cursor) p.set("from", st.cursor); else p.set("at_ms", String(new Date($("#atTime").value).getTime() || 0)); }
+    return p;
+  }
+  async function storageBanner() {
+    try {
+      const s = await api(`/admin/exchanges/${enc(name)}/storage`);
+      const bad = s.partitions.filter((p) => p.state !== "healthy" && p.state !== "untracked");
+      if (!bad.length) return "";
+      const lost = bad.flatMap((p) => p.lost || []).filter((l) => !l.accepted);
+      const blocked = bad.some((p) => p.state === "writes_blocked");
+      return `<div class="banner ${blocked ? "bad" : "warn"}"><strong>${blocked ? "Escrita bloqueada" : "Log degradado"}:</strong>
+        ${lost.map((l) => esc(`offsets ${l.from}–${l.to}${l.summary_known ? " (resumo preservado)" : " (sem resumo)"}`)).join(", ") || "perda já confirmada"}
+        ${lost.length ? `<span class="spacer"></span><button class="danger" id="acceptLoss">Confirmar perda</button>` : ""}</div>`;
+    } catch { return ""; }
+  }
+  async function load() {
+    $("#app").innerHTML = `
+      <h1><a class="muted" href="#/exchanges">Exchanges</a> / ${esc(name || "(default)")} ${badge("log", "info")} <span class="chip" id="xkind"></span></h1>
+      <div id="storage"></div>
+      <div class="charts">
+        ${chartCard("c-x-rate", "Publicação", "Eventos gravados por segundo · últimos 10 minutos")}
+        ${chartCard("c-x-head", "Tamanho do log", "Offset do último evento (soma das partições)")}
+      </div>
+      <div class="panel">
+        <div class="toolbar">
+          <div class="field" id="partField" style="display:none"><label>Partição</label><select id="partition"></select></div>
+          <div class="field"><label>Navegar</label><select id="mode">
+            <option value="newest">Mais recentes primeiro</option><option value="from">A partir do offset</option><option value="at">A partir de data/hora</option></select></div>
+          <div class="field" id="fFrom" style="display:none"><label>Offset</label><input id="fromOffset" type="number" min="1" value="1" style="width:120px"></div>
+          <div class="field" id="fAt" style="display:none"><label>Data/hora</label><input id="atTime" type="datetime-local" step="1"></div>
+          <div class="field"><label>Agregado</label><input id="agg" placeholder="AggregateId" style="width:170px"></div>
+          <div class="field"><label>Desde versão</label><input id="fromVersion" type="number" min="1" placeholder="1" style="width:90px"></div>
+          <div class="field"><label>Buscar texto</label><input id="q" placeholder="payload, headers, ids…" style="width:190px"></div>
+          <div class="field"><label>Janela da busca</label><select id="scan"><option value="5000">5 mil eventos</option><option value="20000" selected>20 mil eventos</option><option value="100000">100 mil eventos</option><option value="500000">500 mil eventos</option></select></div>
+          <button class="primary" id="go">Aplicar</button><button id="clear">Limpar</button>
+        </div>
+        <div id="xbindings"></div>
+        <div id="evInfo" class="pager"></div>
+        <div class="tablewrap"><table>
+          <thead id="evHead"></thead>
+          <tbody id="evRows"><tr><td colspan="7" class="empty">Carregando…</td></tr></tbody>
+        </table></div>
+        <div class="pager"><button id="prev">← Anteriores</button><span class="muted" id="pageInfo"></span><button id="next">Próximos →</button></div>
+      </div>`;
+    const now = new Date(Date.now() - 3600e3);
+    $("#atTime").value = new Date(now - now.getTimezoneOffset() * 60e3).toISOString().slice(0, 19);
+    $("#mode").onchange = () => { $("#fFrom").style.display = $("#mode").value === "from" ? "" : "none"; $("#fAt").style.display = $("#mode").value === "at" ? "" : "none"; };
+    $("#go").onclick = () => { st.mode = $("#mode").value; st.q = $("#q").value.trim(); st.aggregate = $("#agg").value.trim(); st.fromVersion = $("#fromVersion").value; st.cursor = null; st.history = []; fetchPage(); };
+    $("#clear").onclick = () => { $("#q").value = ""; $("#agg").value = ""; $("#fromVersion").value = ""; $("#mode").value = "newest"; $("#mode").onchange(); $("#go").onclick(); };
+    ["q", "agg", "fromOffset", "fromVersion"].forEach((id) => $("#" + id).addEventListener("keydown", (e) => { if (e.key === "Enter") $("#go").onclick(); }));
+    $("#partition").onchange = () => { st.partition = Number($("#partition").value); st.cursor = null; st.history = []; fetchPage(); };
+    $("#next").onclick = () => { if (st.data && st.data.next) { st.history.push(st.cursor); st.cursor = st.aggregate ? null : st.data.next; if (st.aggregate) st.fromVersion = st.data.next_from_version; fetchPage(); } else if (st.aggregate && st.data && st.data.next_from_version) { st.history.push(st.fromVersion); st.fromVersion = String(st.data.next_from_version); fetchPage(); } };
+    $("#prev").onclick = () => { if (st.history.length) { const c = st.history.pop(); if (st.aggregate) st.fromVersion = c; else st.cursor = c; fetchPage(); } };
+    if (openOffset) showEvent(name, openPartition, openOffset);
+    drawXCharts();
+    try {
+      const o = await api("/admin/overview");
+      const x = o.exchanges.find((e) => e.name === name);
+      kind = x ? x.kind : "";
+      if (kind) $("#xkind").textContent = kind;
+      const bound = (o.queues || []).flatMap((q) => q.bindings.filter((b) => b.exchange === name).map((b) => ({ q: q.name, b })));
+      $("#xbindings").innerHTML = bound.length ? `<div class="pager muted" style="flex-wrap:wrap;justify-content:flex-start;gap:6px 14px"><strong style="color:var(--text)">Bindings:</strong>${
+        bound.map(({ q, b }) => `<a href="#/q/${enc(q)}" class="mono">${esc(q)} ← ${esc(kind === "headers" ? `[${b.arguments}]` : b.key)}</a>`).join("")}</div>` : "";
+    } catch { /* optional */ }
+    $("#storage").innerHTML = await storageBanner();
+    const al = $("#acceptLoss");
+    if (al) al.onclick = async () => {
+      if (!(await confirmBox(`Confirmar a perda das faixas listadas em "${name}"? As leituras passam a pular esses offsets e a escrita é liberada. Isso fica registrado.`))) return;
+      try { await api(`/admin/exchanges/${enc(name)}/storage/accept-loss`, { method: "POST", body: "{}" }); toast("Perda confirmada"); load(); } catch (e) { toast(e.message); }
+    };
+    fetchPage();
+  }
+  async function fetchPage() {
+    $("#evRows").innerHTML = `<tr><td colspan="7" class="empty">Lendo o log…</td></tr>`;
+    let d;
+    try { d = await api(`/admin/exchanges/${enc(name)}/events?${query()}`); }
+    catch (e) { $("#evRows").innerHTML = `<tr><td colspan="7" class="empty">${esc(e.message)}</td></tr>`; return; }
+    st.data = d;
+    st.partitions = d.partitions || 1;
+    if (st.partitions > 1) {
+      $("#partField").style.display = "";
+      if ($("#partition").options.length !== st.partitions) $("#partition").innerHTML = Array.from({ length: st.partitions }, (_, i) => `<option value="${i}">${i}</option>`).join("");
+      $("#partition").value = String(d.partition ?? st.partition);
+    }
+    const what = d.mode === "aggregate" ? `agregado ${esc(st.aggregate)} (partição ${esc(d.physical)})` : d.mode === "forward" ? "mais antigos primeiro" : "mais recentes primeiro";
+    $("#evInfo").innerHTML = `<span class="muted">${what}${d.head != null ? ` · head ${fmt(d.head)}` : ""}${d.log_start > 1 ? ` · início do log ${fmt(d.log_start)} (anteriores apagados pela retenção)` : ""}${d.query ? ` · busca "${esc(d.query)}" em ${fmt(d.scanned)} eventos` : ""}</span>
+      ${d.lost_range ? badge(`faixa perdida ${d.lost_range.from}–${d.lost_range.to}`, "bad") : ""}`;
+    const rows = d.events || [];
+    const hdrs = kind === "headers";
+    $("#evHead").innerHTML = `<tr><th class="num">Offset</th><th>Gravado em</th><th>Agregado</th><th class="num">Versão</th><th>${hdrs ? "Headers" : "Routing key"}</th><th class="num">Bytes</th><th>Conteúdo</th></tr>`;
+    $("#evRows").innerHTML = rows.length ? rows.map((e) => `
+      <tr class="click" data-off="${e.offset}">
+        <td class="num mono">${fmt(e.offset)}</td><td class="mono">${esc(ts(e.timestamp_ms))}</td>
+        <td class="mono">${esc(e.aggregate_id ?? "—")}${e.dead_letter_copy ? " " + badge("cópia DLQ", "warn") : ""}</td>
+        <td class="num">${fmt(e.version)}</td><td class="mono">${esc(hdrs ? Object.entries(e.headers || {}).map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`).join(" ") : e.routing_key)}</td><td class="num">${fmt(e.size)}</td>
+        <td class="mono muted">${esc(e.preview)}</td></tr>`).join("") : `<tr><td colspan="7" class="empty">${d.query ? "Nada encontrado nesta janela — use “Próximos” para continuar a busca." : "Nenhum evento"}</td></tr>`;
+    document.querySelectorAll("#evRows tr[data-off]").forEach((tr) => (tr.onclick = () => showEvent(name, d.partition ?? 0, Number(tr.dataset.off), tr)));
+    $("#prev").disabled = !st.history.length;
+    $("#next").disabled = !(d.next || d.next_from_version);
+    $("#pageInfo").textContent = rows.length ? `offsets ${fmt(Math.min(...rows.map((r) => r.offset)))}–${fmt(Math.max(...rows.map((r) => r.offset)))}` : "";
+  }
+  async function drawXCharts() {
+    try {
+      const d = await api(`/admin/stats/exchanges/${enc(name)}`);
+      charts([["c-x-rate", d.series, [{ key: "publish", label: "Publicação", color: "var(--s1)" }], "/s"],
+              ["c-x-head", d.series, [{ key: "head", label: "Eventos no log", color: "var(--s1)" }], ""]]);
+    } catch { /* charts stay in their collecting state */ }
+  }
+  return { load, refresh: drawXCharts };
+}
+
+async function showEvent(exchange, partition, offset, tr) {
+  document.querySelectorAll("tr.sel").forEach((r) => r.classList.remove("sel"));
+  if (tr) tr.classList.add("sel");
+  openDrawer(`Evento #${offset}`, `<div class="empty">Carregando…</div>`);
+  let e;
+  try { e = await api(`/admin/exchanges/${enc(exchange)}/events/${offset}?partition=${partition}`); }
+  catch (err) { $("#drawerBody").innerHTML = `<div class="banner bad">${esc(err.message)}</div>`; return; }
+  const p = e.properties || {};
+  const views = { json: e.payload_json != null ? pretty(e.payload_json) : null, text: e.payload_text, hex: b64ToHex(e.payload_b64 || "") };
+  const first = views.json != null ? "json" : views.text != null ? "text" : "hex";
+  $("#drawerTitle").textContent = `Evento #${offset} · ${e.physical}`;
+  $("#drawerBody").innerHTML = `
+    <div class="kv mono">
+      <div>Offset</div><div>${fmt(e.offset)}</div>
+      <div>Gravado em</div><div>${esc(ts(e.timestamp_ms))} (${esc(ago(e.timestamp_ms))} atrás)</div>
+      <div>Agregado</div><div>${e.aggregate_id ? `<a href="#" id="toAgg"><u>${esc(e.aggregate_id)}</u></a>` : "—"} ${e.version != null ? "v" + esc(e.version) : ""}</div>
+      <div>x-message-id</div><div>${esc(e.message_id ?? "—")}</div>
+      <div>Routing key</div><div>${esc(e.routing_key)}</div>
+      <div>Tamanho</div><div>${fmt(e.size)} bytes</div>
+      ${Object.entries(p).filter(([, v]) => v != null).map(([k, v]) => `<div>${esc(k)}</div><div>${esc(v)}</div>`).join("")}
+    </div>
+    <div class="row" style="justify-content:flex-start;margin-bottom:6px"><button id="shareLink">Copiar link deste evento</button></div>
+    <h2>Headers</h2><pre>${esc(pretty(e.headers))}</pre>
+    <h2>Payload <span class="row" style="display:inline-flex;margin-left:8px">
+      ${views.json != null ? `<button data-v="json">JSON</button>` : ""}${views.text != null ? `<button data-v="text">Texto</button>` : ""}<button data-v="hex">Hex</button><button id="copyPayload">Copiar</button></span></h2>
+    <pre id="payload"></pre>`;
+  const show = (k) => { $("#payload").textContent = views[k] ?? ""; document.querySelectorAll("#drawerBody button[data-v]").forEach((b) => b.classList.toggle("primary", b.dataset.v === k)); };
+  document.querySelectorAll("#drawerBody button[data-v]").forEach((b) => (b.onclick = () => show(b.dataset.v)));
+  show(first);
+  $("#copyPayload").onclick = () => navigator.clipboard.writeText($("#payload").textContent).then(() => toast("Copiado"));
+  $("#shareLink").onclick = () => navigator.clipboard.writeText(`${location.origin}/ui#/x/${enc(exchange)}/e/${offset}/${partition}`).then(() => toast("Link copiado"));
+  const ta = $("#toAgg");
+  if (ta) ta.onclick = (ev) => {
+    ev.preventDefault();
+    closeDrawer();
+    if (!location.hash.startsWith(`#/x/${enc(exchange)}`)) location.hash = `#/x/${enc(exchange)}`;
+    setTimeout(() => { const a = $("#agg"); if (a) { a.value = e.aggregate_id; $("#fromVersion").value = ""; $("#go").onclick(); } }, 150);
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Queue inspector
+// ---------------------------------------------------------------------------
+const QUEUE_TABS = ["aggs", "msgs", "flight", "consumers", "dlq", "retries", "backlog"];
+function queueView(name, tab) {
+  const st = { tab: QUEUE_TABS.includes(tab) ? tab : "aggs", data: null, skip: 0, aggFilter: "" };
+  async function load() {
+    $("#app").innerHTML = `
+      <h1><a class="muted" href="#/queues">Filas</a> / ${esc(name)} ${badge("fila", "info")}</h1>
+      <div class="cards" id="qcards"></div>
+      <div class="charts">
+        ${chartCard("c-q-queued", "Mensagens na fila", "Últimos 10 minutos")}
+        ${chartCard("c-q-rates", "Taxas de mensagens", "Publicação = ponteiros recebidos das exchanges")}
+      </div>
+      <div class="panel">
+        <div class="tabs" id="tabs">
+          ${[["aggs", "Sub-filas (hot keys)"], ["msgs", "Mensagens"], ["flight", "Em voo"], ["consumers", "Consumidores"], ["dlq", "DLQ"], ["retries", "Retries"], ["backlog", "Atraso por exchange"]]
+            .map(([k, l]) => `<button data-tab="${k}">${esc(l)}</button>`).join("")}
+          <span class="spacer"></span>
+          <button id="redriveAll" style="margin:4px">Redrive de toda a DLQ</button>
+          <button class="danger" id="purge" style="margin:4px">Esvaziar fila</button>
+        </div>
+        <div id="tab"></div>
+      </div>`;
+    document.querySelectorAll("#tabs button[data-tab]").forEach((b) => (b.onclick = () => {
+      st.tab = b.dataset.tab; st.skip = 0;
+      history.replaceState(null, "", `#/q/${enc(name)}/${st.tab}`);
+      render();
+    }));
+    $("#redriveAll").onclick = () => redrive(null);
+    $("#purge").onclick = async () => {
+      if (!(await confirmBox(`Esvaziar a fila "${name}"? Os ponteiros pendentes são descartados; os eventos continuam no log da exchange.`))) return;
+      try { const r = await api(`/admin/queues/${enc(name)}/purge`, { method: "POST", body: "{}" }); toast(`${fmt(r.purged)} ponteiros descartados`); refresh(); } catch (e) { toast(e.message); }
+    };
+    await refresh();
+  }
+  async function redrive(agg) {
+    if (!(await confirmBox(agg ? `Reprocessar a DLQ do agregado "${agg}" em ordem?` : `Reprocessar toda a DLQ da fila "${name}"? Cada agregado volta em ordem (DrainingDLQ).`))) return;
+    try {
+      const r = await api(`/admin/queues/${enc(name)}/redrive`, { method: "POST", body: JSON.stringify(agg ? { aggregate_id: agg } : {}) });
+      toast(`${fmt(r.redriven_aggregates)} agregado(s) em redrive`);
+      refresh();
+    } catch (e) { toast(e.message); }
+  }
+  async function refresh() {
+    let series;
+    try { [st.data, series] = await Promise.all([api(`/admin/queues/${enc(name)}/inspect?limit=500`), api(`/admin/stats/queues/${enc(name)}`)]); }
+    catch (e) { return fail(e); }
+    charts([["c-q-queued", series.series, QUEUED, ""], ["c-q-rates", series.series, RATES, "/s"]]);
+    const d = st.data;
+    $("#qcards").innerHTML = card("Pendentes", d.pending) + card("Em voo", d.in_flight_count) + card("Agregados com trabalho", d.aggregates_with_work) +
+      card("Em quarentena", d.quarantined_count) + card("Na DLQ", d.dlq_count) + card("Consumidores", d.consumers.filter((c) => c.active).length) +
+      card("Máx. tentativas", d.config.max_retries) + card("Ack timeout", dur(d.config.ack_timeout_ms));
+    if (st.tab !== "msgs") render();
+    else if (!$("#tab").innerHTML) render();
+  }
+  function table(head, rows, empty) {
+    return `<div class="tablewrap"><table><thead><tr>${head}</tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td colspan="20" class="empty">${esc(empty)}</td></tr>`}</tbody></table></div>`;
+  }
+  function render() {
+    document.querySelectorAll("#tabs button[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === st.tab));
+    const d = st.data;
+    const t = $("#tab");
+    if (st.tab === "aggs") {
+      const max = Math.max(1, ...d.aggregates.map((a) => a.depth));
+      t.innerHTML = `<div class="pager muted">Sub-filas por agregado, da mais profunda para a mais rasa. ${d.aggregates_with_work > d.aggregates.length ? `Mostrando ${fmt(d.aggregates.length)} de ${fmt(d.aggregates_with_work)}.` : ""}</div>` +
+        table(`<th>Agregado</th><th class="num">Profundidade</th><th></th><th>Estado</th><th>Próximo a entregar</th><th>Em voo</th>`,
+          d.aggregates.map((a) => `<tr class="click" data-agg="${esc(a.aggregate_id)}">
+            <td class="mono">${esc(a.aggregate_id)}</td><td class="num">${fmt(a.depth)}${a.parked ? ` <span class="muted">(${fmt(a.parked)} retidos)</span>` : ""}</td>
+            <td style="width:140px"><div class="bar-mini"><span style="width:${(100 * a.depth / max).toFixed(1)}%"></span></div></td>
+            <td>${aggState(a.state)}</td>
+            <td class="mono">${a.head_offset != null ? esc(`${a.head_exchange} #${a.head_offset} v${a.head_version}`) : "—"}</td>
+            <td>${a.in_flight ? badge("sim", "info") : "—"}</td></tr>`), "Nenhum agregado com trabalho pendente");
+      t.querySelectorAll("tr[data-agg]").forEach((tr) => (tr.onclick = () => { st.tab = "msgs"; st.skip = 0; st.aggFilter = tr.dataset.agg; render(); }));
+    } else if (st.tab === "msgs") {
+      t.innerHTML = `<div class="toolbar"><div class="field"><label>Agregado</label><input id="mAgg" value="${esc(st.aggFilter)}" placeholder="todos" style="width:200px"></div>
+        <button class="primary" id="mGo">Filtrar</button><span class="muted" style="align-self:center">Ponteiros na ordem de entrega de cada agregado — sem consumir, sem reenfileirar.</span></div>
+        <div id="mRows"><div class="empty">Carregando…</div></div>`;
+      $("#mGo").onclick = () => { st.aggFilter = $("#mAgg").value.trim(); st.skip = 0; loadMsgs(); };
+      $("#mAgg").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#mGo").onclick(); });
+      loadMsgs();
+    } else if (st.tab === "flight") {
+      t.innerHTML = table(`<th>Agregado</th><th>Evento</th><th class="num">Época (x-lock-epoch)</th><th class="num">Token</th><th>Consumidor</th><th class="num">Conexão</th><th class="num">Há</th><th class="num">Expira em</th><th class="num">Tentativas</th>`,
+        d.in_flight.map((f) => { const ph = splitPhysical(f.exchange); return `<tr class="click" data-x="${esc(ph.logical)}" data-p="${ph.partition}" data-o="${f.offset}">
+          <td class="mono">${esc(f.aggregate_id)}</td><td class="mono">${esc(f.exchange)} #${fmt(f.offset)}</td><td class="num">${fmt(f.leader_epoch)}</td>
+          <td class="num mono">${esc(f.token)}</td><td class="mono">${esc(f.consumer_tag ?? f.consumer_id)}</td><td class="num mono">${esc(f.connection_id ?? "—")}</td>
+          <td class="num">${dur(f.age_ms)}</td><td class="num">${f.expires_in_ms < 2000 ? badge(dur(f.expires_in_ms), "warn") : dur(f.expires_in_ms)}</td><td class="num">${fmt(f.retry_count)}</td></tr>`; }), "Nada em voo");
+      bindEventRows(t);
+    } else if (st.tab === "consumers") {
+      t.innerHTML = table(`<th>Consumer tag</th><th class="num">Id</th><th class="num">Conexão</th><th class="num">Prefetch</th><th class="num">Em voo</th><th>Estado</th>`,
+        d.consumers.map((c) => `<tr><td class="mono">${esc(c.consumer_tag)}</td><td class="num">${esc(c.consumer_id)}</td><td class="num mono">${esc(c.connection_id)}</td>
+          <td class="num">${fmt(c.prefetch)}</td><td class="num">${fmt(c.in_flight)}</td>
+          <td>${!c.active ? badge("cancelado (drenando acks)", "mute") : c.blocked ? badge("canal cheio", "warn") : badge("ativo", "ok")}</td></tr>`), "Nenhum consumidor");
+    } else if (st.tab === "dlq") {
+      t.innerHTML = table(`<th>Agregado</th><th>Evento</th><th class="num">Versão</th><th>Motivo</th><th class="num">Tentativas</th><th>Copiado p/ DLX</th><th></th>`,
+        d.dlq.map((q) => { const ph = splitPhysical(q.exchange); return `<tr class="click" data-x="${esc(ph.logical)}" data-p="${ph.partition}" data-o="${q.offset}">
+          <td class="mono">${esc(q.aggregate_id)}</td><td class="mono">${esc(q.exchange)} #${fmt(q.offset)}</td><td class="num">${fmt(q.version)}</td>
+          <td>${badge(q.reason, "warn")}</td><td class="num">${fmt(q.retry_count)}</td><td>${q.copied ? "sim" : "—"}</td>
+          <td><button data-redrive="${esc(q.aggregate_id)}">Redrive</button></td></tr>`; }), "DLQ vazia");
+      t.querySelectorAll("button[data-redrive]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); redrive(b.dataset.redrive); }));
+      bindEventRows(t);
+    } else if (st.tab === "retries") {
+      t.innerHTML = table(`<th>Evento</th><th class="num">Tentativas</th>`,
+        d.retries.map((r) => { const ph = splitPhysical(r.exchange); return `<tr class="click" data-x="${esc(ph.logical)}" data-p="${ph.partition}" data-o="${r.offset}">
+          <td class="mono">${esc(r.exchange)} #${fmt(r.offset)}</td><td class="num">${badge(fmt(r.count), r.count >= d.config.max_retries ? "bad" : "warn")}</td></tr>`; }), "Nenhuma nova tentativa registrada");
+      bindEventRows(t);
+    } else if (st.tab === "backlog") {
+      t.innerHTML = table(`<th>Exchange</th><th class="num">Pendentes</th><th>Evento pendente mais antigo</th><th>Idade</th><th class="num">Último recebido</th><th class="num">Checkpoint</th>`,
+        d.backlog.map((b) => { const ph = splitPhysical(b.exchange); return `<tr>
+          <td class="mono">${esc(b.exchange || "(default)")}</td><td class="num">${fmt(b.pending)}</td>
+          <td class="mono">${b.oldest_pending_offset != null ? `<a href="#" data-x="${esc(ph.logical)}" data-p="${ph.partition}" data-o="${b.oldest_pending_offset}"><u>#${fmt(b.oldest_pending_offset)}</u></a>` : "—"}</td>
+          <td data-age="${esc(ph.logical)}|${ph.partition}|${b.oldest_pending_offset ?? ""}">—</td>
+          <td class="num">${fmt(b.high_seen)}</td><td class="num">${fmt(b.checkpoint)}</td></tr>`; }), "Sem dados");
+      t.querySelectorAll("a[data-o]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); showEvent(a.dataset.x, Number(a.dataset.p), Number(a.dataset.o)); }));
+      t.querySelectorAll("td[data-age]").forEach(async (td) => {
+        const [x, p, o] = td.dataset.age.split("|");
+        if (!o) return;
+        try { const e = await api(`/admin/exchanges/${enc(x)}/events/${o}?partition=${p}`); td.textContent = ago(e.timestamp_ms); } catch { td.textContent = "—"; }
+      });
+    }
+  }
+  function bindEventRows(root) {
+    root.querySelectorAll("tr[data-o]").forEach((tr) => (tr.onclick = () => showEvent(tr.dataset.x, Number(tr.dataset.p), Number(tr.dataset.o), tr)));
+  }
+  async function loadMsgs() {
+    const p = new URLSearchParams({ skip: String(st.skip), limit: "50" });
+    if (st.aggFilter) p.set("aggregate", st.aggFilter);
+    let r;
+    try { r = await api(`/admin/queues/${enc(name)}/pending?${p}`); }
+    catch (e) { $("#mRows").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    const rows = r.entries.map((m) => { const ph = splitPhysical(m.exchange); const e = m.event || {}; return `<tr class="click" data-x="${esc(ph.logical)}" data-p="${ph.partition}" data-o="${m.offset}">
+      <td class="mono">${esc(m.aggregate_id)}</td><td class="num">${fmt(m.position)}</td><td class="mono">${esc(m.exchange)} #${fmt(m.offset)}</td>
+      <td class="num">${fmt(m.version)}</td><td class="mono">${esc(ts(e.timestamp_ms))}</td>
+      <td>${m.in_flight ? badge("em voo", "info") : m.parked ? badge("retido (DLQ)", "warn") : badge("pronto", "ok")}${(m.redelivered && !m.in_flight) || m.retry_count ? " " + badge(m.retry_count ? `reentrega · ${m.retry_count}ª tentativa` : "reentrega", "warn") : ""}${m.from_dlq ? " " + badge("da DLQ", "mute") : ""}</td>
+      <td class="mono muted">${esc(e.preview ?? "")}</td></tr>`; });
+    $("#mRows").innerHTML = `<div class="tablewrap"><table><thead><tr><th>Agregado</th><th class="num">Posição</th><th>Evento</th><th class="num">Versão</th><th>Gravado em</th><th>Estado</th><th>Conteúdo</th></tr></thead>
+      <tbody>${rows.length ? rows.join("") : `<tr><td colspan="7" class="empty">Nada pendente</td></tr>`}</tbody></table></div>
+      <div class="pager"><button id="mPrev" ${st.skip ? "" : "disabled"}>← Anteriores</button><span class="muted">${fmt(Math.min(st.skip + 1, r.total))}–${fmt(Math.min(st.skip + r.entries.length, r.total))} de ${fmt(r.total)}</span>
+      <button id="mNext" ${st.skip + r.entries.length < r.total ? "" : "disabled"}>Próximos →</button></div>`;
+    $("#mPrev").onclick = () => { st.skip = Math.max(0, st.skip - 50); loadMsgs(); };
+    $("#mNext").onclick = () => { st.skip += 50; loadMsgs(); };
+    bindEventRows($("#mRows"));
+  }
+  return { load, refresh };
+}
+
+// ---------------------------------------------------------------------------
+// Cluster
+// ---------------------------------------------------------------------------
+function clusterView() {
+  async function load() {
+    let c;
+    try { c = await api("/admin/cluster"); } catch (e) { return fail(e); }
+    if (c.mode === "multi-raft") {
+      $("#app").innerHTML = `<h1>Cluster · Multi-Raft</h1>
+        <div class="cards">${card("Nó", c.node_id)}${card("Grupos", c.groups.length)}${card("Liderados aqui", c.groups.filter((g) => g.serving_here).length)}
+          ${card("Cache de eventos", fmt(Math.round((c.event_cache.bytes || 0) / 1024)) + " KiB")}${card("Encaminhados", c.router.forwarded)}${card("Reinscrições", c.router.resubscribed)}</div>
+        <div class="panel tablewrap"><table><thead><tr><th>Grupo</th><th>Líder</th><th class="num">Termo</th><th>Papel deste nó</th><th class="num">Último índice</th><th class="num">Aplicado</th><th>Serve aqui</th><th>Réplicas (voters)</th></tr></thead>
+        <tbody>${c.groups.map((g) => `<tr><td>${esc(g.group)}</td><td>${g.leader != null ? esc("nó " + g.leader) : badge("sem líder", "bad")}</td><td class="num">${fmt(g.term)}</td>
+          <td>${badge(g.state, g.state === "Leader" ? "info" : "mute")}</td><td class="num">${fmt(g.last_log_index)}</td><td class="num">${fmt(g.applied_index)}</td><td>${g.serving_here ? badge("sim", "ok") : "—"}</td>
+          <td>${(g.voters || []).map((v) => esc("nó " + v)).join(", ") || "—"}${g.replicated_here === false ? " " + badge("não replicado aqui", "mute") : ""}</td></tr>`).join("")}</tbody></table></div>
+        <h2>Roteador</h2><pre>${esc(pretty(c.router))}</pre>`;
+    } else {
+      $("#app").innerHTML = `<h1>Cluster</h1><div class="panel"><div class="body" style="padding:14px"><pre>${esc(pretty(c))}</pre></div></div>`;
+    }
+  }
+  return { load, refresh: load };
+}
+
+// ---------------------------------------------------------------------------
+// Consumer groups (exchange logs read as streams)
+// ---------------------------------------------------------------------------
+function groupsView() {
+  async function load() {
+    let r;
+    try { r = await api("/admin/consumer-groups"); } catch (e) { return fail(e); }
+    const gs = r.groups || [];
+    const lagOf = (g) => g.partitions.reduce((a, p) => a + (p.lag || 0), 0);
+    const totalLag = gs.reduce((a, g) => a + lagOf(g), 0);
+    $("#app").innerHTML = `
+      <h1>Consumer groups <span class="chip">${fmt(gs.length)}</span></h1>
+      <div class="cards">${card("Grupos", gs.length)}${card("Membros ativos", gs.reduce((a, g) => a + g.members.length, 0))}${card("Lag total (eventos)", totalLag)}</div>
+      <p class="muted">Consumidores que leem o log de uma exchange com <span class="mono">x-consumer-group</span>. A posição é o primeiro offset ainda não confirmado; lag = eventos depois dela.</p>
+      ${gs.map((g, i) => `
+        <div class="panel" style="margin-bottom:12px">
+          <div class="pager"><strong>${esc(g.group)}</strong><span class="muted">exchange <a href="#/x/${enc(g.exchange)}">${esc(g.exchange)}</a> · ${fmt(g.members.length)} membro(s) · lag ${fmt(lagOf(g))}</span>
+            <span class="spacer"></span>
+            <select id="gs-${i}"><option value="first">início do log</option><option value="last">último evento</option><option value="next">próximos (fim)</option><option value="offset">offset…</option></select>
+            <input id="go-${i}" type="number" min="1" placeholder="offset" style="width:110px;display:none">
+            <button data-reset="${i}">Reposicionar</button>
+            ${g.members.length ? "" : `<button data-del="${i}">Excluir</button>`}
+          </div>
+          <div class="tablewrap"><table><thead><tr><th class="num">Partição</th><th>Log</th><th>Dono</th><th class="num">Posição</th><th class="num">Head</th><th class="num">Lag</th></tr></thead>
+          <tbody>${g.partitions.map((p) => `<tr><td class="num">${fmt(p.partition)}</td><td class="mono">${esc(p.exchange)}</td>
+            <td>${p.owner ? esc(p.owner) : badge("sem dono", "mute")}</td><td class="num">${fmt(p.position)}</td><td class="num">${fmt(p.head)}</td>
+            <td class="num">${p.lag ? badge(fmt(p.lag), p.lag > 1000 ? "bad" : "warn") : badge("0", "ok")}</td></tr>`).join("")}</tbody></table></div>
+        </div>`).join("") || `<div class="panel"><div class="empty">Nenhum consumer group. Use <span class="mono">basic.consume</span> no nome da exchange com <span class="mono">x-consumer-group</span>.</div></div>`}`;
+    gs.forEach((g, i) => {
+      const sel = $("#gs-" + i), off = $("#go-" + i);
+      sel.onchange = () => (off.style.display = sel.value === "offset" ? "" : "none");
+      $(`button[data-reset="${i}"]`).onclick = async () => {
+        const offset = sel.value === "offset" ? Number(off.value) : sel.value;
+        if (sel.value === "offset" && !(offset > 0)) return toast("Informe um offset");
+        if (!(await confirmBox(`Reposicionar o grupo "${g.group}" em ${g.exchange} (${sel.value === "offset" ? "offset " + offset : sel.options[sel.selectedIndex].text})? Membros ativos recomeçam dessa posição.`))) return;
+        try { await api(`/admin/consumer-groups/${enc(g.group)}/offsets`, { method: "PUT", body: JSON.stringify({ exchange: g.exchange, offset }) }); toast("Grupo reposicionado"); load(); }
+        catch (e) { toast(e.message); }
+      };
+      const del = $(`button[data-del="${i}"]`);
+      if (del) del.onclick = async () => {
+        if (!(await confirmBox(`Excluir o grupo "${g.group}" (posições em ${g.exchange})?`))) return;
+        try { await api(`/admin/consumer-groups/${enc(g.group)}?exchange=${enc(g.exchange)}`, { method: "DELETE" }); toast("Grupo excluído"); load(); }
+        catch (e) { toast(e.message); }
+      };
+    });
+  }
+  return { load, refresh: () => { if (!document.activeElement || !/^(SELECT|INPUT)$/.test(document.activeElement.tagName)) load(); } };
+}
+
+api("/admin/overview").then(setModeChip).catch(() => {});
+schedule();
+route();
+</script>
+</body>
+</html>

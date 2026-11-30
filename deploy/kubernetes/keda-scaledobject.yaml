@@ -1,0 +1,43 @@
+# Autoscaling consumers by `active_aggregates` (never by raw queue depth).
+# targetValue MUST match the consumers' prefetch_count / link-credit.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: faturamento-consumer-scaler
+spec:
+  scaleTargetRef:
+    name: faturamento-worker
+  pollingInterval: 10
+  cooldownPeriod: 180
+  minReplicaCount: 0
+  maxReplicaCount: 20
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 300
+  triggers:
+    # Simplest (v0.1): HTTP metrics-api.
+    - type: metrics-api
+      metadata:
+        targetValue: "5"
+        activationTargetValue: "1"
+        url: "http://meu-broker-service:8080/keda/queues/fila.faturamento"
+        valueLocation: "active_aggregates"
+---
+# Instant scale-from-zero: gRPC External Scaler with push (StreamIsActive).
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: faturamento-consumer-scaler-push
+spec:
+  scaleTargetRef:
+    name: faturamento-worker-push
+  minReplicaCount: 0
+  maxReplicaCount: 20
+  triggers:
+    - type: external-push
+      metadata:
+        scalerAddress: "meu-broker-service:9090"
+        queue: fila.faturamento
+        targetValue: "5"

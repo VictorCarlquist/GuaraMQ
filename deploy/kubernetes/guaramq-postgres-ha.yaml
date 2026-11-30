@@ -1,0 +1,52 @@
+# Phase 2: N stateless broker replicas over PostgreSQL HA (RDS Multi-AZ /
+# Patroni). Data replication is delegated to the database; a single leader
+# (lease in `leadership_leases`, epoch-fenced writes) runs the actors and the
+# followers transparently proxy AMQP/admin/gRPC traffic to it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: meu-broker-service
+spec:
+  selector: { app: guaramq-ha }
+  ports:
+    - { name: amqp, port: 5672 }
+    - { name: admin, port: 8080 }
+    - { name: grpc, port: 9090 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: guaramq-ha
+spec:
+  serviceName: guaramq-ha
+  replicas: 3
+  selector:
+    matchLabels: { app: guaramq-ha }
+  template:
+    metadata:
+      labels: { app: guaramq-ha }
+    spec:
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: guaramq
+          image: guaramq:0.1
+          command: ["sh", "-c", "ulimit -n 1048576 && exec guaramq --node-id $POD_NAME --advertise-amqp $POD_IP:5672 --advertise-admin $POD_IP:8080 --advertise-grpc $POD_IP:9090"]
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: POD_IP
+              valueFrom: { fieldRef: { fieldPath: status.podIP } }
+            - { name: GUARAMQ_STORAGE_BACKEND, value: postgres }
+            - name: GUARAMQ_POSTGRES_URL
+              valueFrom: { secretKeyRef: { name: guaramq, key: postgres-url } }
+            - { name: GUARAMQ_LEASE_TTL_MS, value: "10000" }
+            - { name: GUARAMQ_LEASE_RENEW_MS, value: "3000" }
+            - { name: GUARAMQ_PG_HOT_POOL, value: "16" }
+            - { name: GUARAMQ_PG_REPLAY_POOL, value: "4" }
+          ports:
+            - { containerPort: 5672 }
+            - { containerPort: 8080 }
+            - { containerPort: 9090 }
+          # A paused/zombie leader self-fences (exit 75); Kubernetes restarts it as follower.
+          livenessProbe:
+            tcpSocket: { port: 5672 }
