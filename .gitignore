@@ -1,0 +1,37 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Broker data directories (local runs, demos, benchmarks)
+/data/
+*.wal
+*.redb
+
+# Python (e2e tests, clients, benchmarks)
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Logs
+*.log
+
+# Local secrets and TLS material
+.env
+.env.*
+*.pem
+*.key
+*.p12
+users.json
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
