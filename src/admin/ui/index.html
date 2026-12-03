@@ -388,7 +388,7 @@ function homeView() {
       card("DLQ pointers", sum("dlq_pointers")) + card("Consumers", sum("consumers"));
     charts([["c-home-queued", ser, QUEUED, ""], ["c-home-rates", ser, RATES, "/s"]]);
     $("#homeX").innerHTML = `<div class="tablewrap"><table><thead><tr><th>Name</th><th class="num">Events</th><th>Integrity</th></tr></thead><tbody>${
-      o.exchanges.filter((x) => x.name).slice(0, 8).map((x) => `<tr class="click" data-href="#/x/${enc(x.name)}"><td><strong>${esc(x.name)}</strong></td><td class="num">${fmt(x.head)}</td><td>${stateBadge(x.storage || "healthy")}</td></tr>`).join("") || `<tr><td colspan="3" class="empty">No exchanges</td></tr>`}</tbody></table></div>`;
+      o.exchanges.slice(0, 8).map((x) => `<tr class="click" data-href="#/x/${enc(x.name)}"><td><strong>${esc(x.name || "(default)")}</strong></td><td class="num">${fmt(x.head)}</td><td>${stateBadge(x.storage || "healthy")}</td></tr>`).join("") || `<tr><td colspan="3" class="empty">No exchanges</td></tr>`}</tbody></table></div>`;
     const top = [...qs].sort((a, b) => ((b.metrics || {}).messages_ready || 0) - ((a.metrics || {}).messages_ready || 0)).slice(0, 8);
     $("#homeQ").innerHTML = `<div class="tablewrap"><table><thead><tr><th>Name</th><th class="num">Ready</th><th class="num">In flight</th><th class="num">DLQ</th></tr></thead><tbody>${
       top.map((q) => { const m = q.metrics || {}; return `<tr class="click" data-href="#/q/${enc(q.name)}"><td><strong>${esc(q.name)}</strong></td><td class="num">${fmt(m.messages_ready)}</td><td class="num">${fmt(m.in_flight)}</td><td class="num">${m.dlq_pointers ? badge(fmt(m.dlq_pointers), "warn") : "0"}</td></tr>`; }).join("") || `<tr><td colspan="4" class="empty">No queues</td></tr>`}</tbody></table></div>`;

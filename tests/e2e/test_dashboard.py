@@ -129,6 +129,20 @@ def test_queue_inspection_never_touches_the_queue(broker):
     assert get(broker, "/admin/exchanges/pedidos.log/events?limit=1")["head"] == 33
 
 
+def test_overview_includes_default_exchange(broker):
+    """The default exchange ("") is a real log: its integrity state must stay in
+    the admin API. The console home card and table both count it."""
+    conn = broker.connect()
+    ch = conn.channel()
+    ch.exchange_declare("one.x", "direct", durable=True)
+    conn.close()
+    ov = get(broker, "/admin/overview")
+    default = [e for e in ov["exchanges"] if e["name"] == ""]
+    assert len(default) == 1, "default exchange must stay in /admin/overview"
+    assert default[0]["storage"] == "healthy"
+    assert "one.x" in [e["name"] for e in ov["exchanges"]]
+
+
 def test_partitioned_exchange_and_overview(broker):
     fill(broker, exchange="part.log", queue="pq", extra_args={"x-partitions": 4})
     ov = get(broker, "/admin/overview")
