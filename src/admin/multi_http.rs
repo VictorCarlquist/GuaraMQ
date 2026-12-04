@@ -194,6 +194,18 @@ async fn metrics(State(n): State<Arc<MultiNode>>) -> Response {
             }
         }
     }
+    use crate::storage::memory;
+    let _ = writeln!(out, "# TYPE broker_memory_anon_rss_bytes gauge\nbroker_memory_anon_rss_bytes {}", memory::rss_bytes());
+    let _ = writeln!(
+        out,
+        "# TYPE broker_memory_high_watermark_bytes gauge\nbroker_memory_high_watermark_bytes {}",
+        memory::watermark()
+    );
+    let _ = writeln!(
+        out,
+        "# TYPE broker_memory_circuit_breaker_tripped gauge\nbroker_memory_circuit_breaker_tripped {}",
+        memory::is_tripped() as u8
+    );
     ([("content-type", "text/plain; version=0.0.4")], out).into_response()
 }
 

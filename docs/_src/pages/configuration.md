@@ -32,6 +32,7 @@ The command line wins over the environment. `guaramq --help` prints the full lis
 | `--max-open-segments` (128) | Open segment files per exchange (LRU) |
 | `--max-batch-raw-bytes` (16 MiB) | Largest write batch |
 | `--disk-circuit-breaker-pct` (85) | Refuse publishes above this disk usage; 101 turns it off |
+| `--memory-high-watermark` (80% of the cgroup limit) | Refuse publishes above this memory, in bytes; 0 turns it off (see [Memory](queues.html#memory)) |
 | `--wal-snapshot-every` (10000) | Queue state transitions between snapshots |
 | `--cold-compaction-interval-ms` (30000) | Background Zstd recompression rounds; 0 turns it off |
 | `--replay-io-limit-mbps` (0) | Throttle replays of history; 0 = unlimited |

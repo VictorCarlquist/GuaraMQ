@@ -61,6 +61,7 @@ class BrokerProcess:
             "--grpc-addr", f"127.0.0.1:{self.grpc_port}",
             "--sweeper-interval-ms", "100",
             "--disk-circuit-breaker-pct", "101",
+            "--memory-high-watermark", "0",
             *self.extra_args,
         ]
         env = dict(os.environ, GUARAMQ_LOG=os.environ.get("GUARAMQ_LOG", "info"))

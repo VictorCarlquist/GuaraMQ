@@ -104,6 +104,10 @@
 <td>Disk</td>
 </tr>
 <tr>
+<td><code>broker_memory_anon_rss_bytes</code>, <code>broker_memory_high_watermark_bytes</code>, <code>broker_memory_circuit_breaker_tripped</code></td>
+<td>Memory (see <a href="queues.html#memory">Memory</a>)</td>
+</tr>
+<tr>
 <td><code>broker_leader_epoch</code></td>
 <td>Current leadership epoch</td>
 </tr>
@@ -117,7 +121,7 @@
 </tr>
 </tbody>
 </table>
-<p>Alert on <code>broker_queue_quarantined_aggregates &gt; 0</code> and on <code>broker_exchange_writes_blocked &gt; 0</code>: both mean someone is waiting.</p>
+<p>Alert on <code>broker_queue_quarantined_aggregates &gt; 0</code> and on <code>broker_exchange_writes_blocked &gt; 0</code>: both mean someone is waiting. Alert on <code>broker_disk_circuit_breaker_tripped</code> and <code>broker_memory_circuit_breaker_tripped</code> too: while either is 1, publishes are refused.</p>
 <h2 id="keda">KEDA<a class="anchor" href="#keda" title="Permanent link">#</a></h2>
 <p>Scale consumers on <strong>active aggregates</strong>, not on message counts. An aggregate is processed by one consumer at a time, so 10,000 events of one aggregate need one consumer, not 50.</p>
 <div class="hl"><pre><span></span><code><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">keda.sh/v1alpha1</span>

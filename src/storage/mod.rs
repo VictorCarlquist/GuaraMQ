@@ -2,6 +2,7 @@
 //! (*circuit breaker*) and on-disk naming utilities.
 
 pub mod cold_compactor;
+pub mod memory;
 pub mod compression;
 pub mod connectors;
 pub mod payload_serde;

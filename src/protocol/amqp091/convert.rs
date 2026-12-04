@@ -198,6 +198,7 @@ pub fn reply_code(e: &CoreError) -> u16 {
         | CoreError::VersionConflict { .. }
         | CoreError::MissingAggregateId(_)
         | CoreError::DiskFull
+        | CoreError::MemoryHigh
         | CoreError::NoAckNotAllowed => constants::PRECONDITION_FAILED,
     }
 }

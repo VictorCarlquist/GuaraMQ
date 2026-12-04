@@ -104,6 +104,8 @@ pub fn require_aggregate_id(def: &ExchangeDef) -> bool {
 
 struct ExchangeActor {
     name: String,
+    /// `name`, shared by every queue pointer this exchange creates.
+    shared_name: Arc<str>,
     kind: ExchangeKind,
     require_aggregate_id: bool,
     store: Arc<dyn EventLogStore>,
@@ -141,6 +143,7 @@ pub fn spawn(
     let (head_tx, head) = watch::channel(0);
     let actor = ExchangeActor {
         name: def.name.clone(),
+        shared_name: Arc::from(def.name.as_str()),
         kind: def.kind,
         require_aggregate_id: require_aggregate_id(&def),
         store,
@@ -397,6 +400,10 @@ impl ExchangeActor {
                 let _ = reply.send(Err(CoreError::DiskFull));
                 continue;
             }
+            if crate::storage::memory::is_tripped() {
+                let _ = reply.send(Err(CoreError::MemoryHigh));
+                continue;
+            }
             let key = self.dedup_key(&req);
             if let Some(k) = &key {
                 if let Some(&idx) = in_batch.get(k) {
@@ -507,7 +514,7 @@ impl ExchangeActor {
                 for (a, r) in accepted.into_iter().zip(receipts) {
                     self.head = self.head.max(r.global_offset);
                     let entry = QueueEntry::for_event(
-                        &self.name,
+                        &self.shared_name,
                         r.global_offset,
                         a.req.aggregate_id.as_deref(),
                         a.version,

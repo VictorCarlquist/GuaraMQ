@@ -1788,6 +1788,7 @@ async fn scan_pending(
         let checkpoint = recovered.checkpoints.get(&exchange).copied().unwrap_or(0);
         let head = events.latest_global_offset(&exchange).await?;
         let mut cursor = min_start.max(checkpoint).max(1);
+        let shared: Arc<str> = Arc::from(exchange.as_str());
         while cursor <= head {
             let page = match events.read_from(&exchange, cursor, SCAN_PAGE).await {
                 Ok(p) => p,
@@ -1810,7 +1811,7 @@ async fn scan_pending(
                     .any(|f| f.matches(e.global_offset, &e.routing_key, &e.properties.headers))
                 {
                     out.push(QueueEntry::for_event(
-                        &exchange,
+                        &shared,
                         e.global_offset,
                         e.aggregate_id.as_deref(),
                         e.version,

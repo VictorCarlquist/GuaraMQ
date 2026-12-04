@@ -7,6 +7,7 @@
 //! `AggregateId` at the same time, and per-aggregate ordering is strict.
 
 use super::QueueEntry;
+use std::sync::Arc;
 use super::dlq::{DeadLetterJob, DeadLetterReason, DlqPolicy};
 use super::in_flight::{FencingTokens, InFlightLock, InFlightTable};
 use super::metrics::QueueMetrics;
@@ -93,20 +94,22 @@ pub struct QueueStats {
 pub struct QueueEngine {
     cfg: QueueConfig,
     tokens: FencingTokens,
-    subqueues: HashMap<String, VecDeque<QueueEntry>>,
+    // Keys share the entries' `Arc<str>` names: one allocation per aggregate
+    // and per exchange, not one per index (see `QueueEntry`).
+    subqueues: HashMap<Arc<str>, VecDeque<QueueEntry>>,
     total_entries: usize,
-    ready: VecDeque<String>,
-    in_ready: HashSet<String>,
+    ready: VecDeque<Arc<str>>,
+    in_ready: HashSet<Arc<str>>,
     in_flight: InFlightTable,
     deadlines: DeadlineHeap,
     states: HashMap<String, AggregateQueueState>,
     /// New events parked during `DrainingDLQ`.
-    parked: HashMap<String, VecDeque<QueueEntry>>,
+    parked: HashMap<Arc<str>, VecDeque<QueueEntry>>,
     parked_total: usize,
     dlq_entries: HashMap<String, Vec<DlqEntry>>,
     ack_cursors: HashMap<(String, String), u64>,
     retries: HashMap<(String, u64), u32>,
-    known: HashSet<(String, u64)>,
+    known: HashSet<(Arc<str>, u64)>,
     consumers: Vec<ConsumerState>,
     rr: usize,
     /// exchange -> (active replays, live events held until they finish).
@@ -114,7 +117,7 @@ pub struct QueueEngine {
     checkpoints: HashMap<String, u64>,
     ring: Vec<(u64, ConsumerId)>,
     ring_dirty: bool,
-    high_seen: HashMap<String, u64>,
+    high_seen: HashMap<Arc<str>, u64>,
     changes_since_checkpoint: usize,
     effects: Vec<Effect>,
 }
@@ -209,9 +212,12 @@ impl QueueEngine {
         if self.in_ready.contains(agg) || self.in_flight.contains(agg) {
             return;
         }
-        if self.subqueues.get(agg).is_some_and(|q| !q.is_empty()) {
-            self.in_ready.insert(agg.to_string());
-            self.ready.push_back(agg.to_string());
+        if let Some((key, q)) = self.subqueues.get_key_value(agg)
+            && !q.is_empty()
+        {
+            let key = key.clone();
+            self.in_ready.insert(key.clone());
+            self.ready.push_back(key);
         }
     }
 
@@ -227,7 +233,7 @@ impl QueueEngine {
 
     /// Pointer coming live from the exchange.
     pub fn enqueue(&mut self, entry: QueueEntry) {
-        if let Some((_, buf)) = self.replaying.get_mut(&entry.exchange) {
+        if let Some((_, buf)) = self.replaying.get_mut(&*entry.exchange) {
             buf.push(entry);
             return;
         }
@@ -245,7 +251,9 @@ impl QueueEngine {
         if self.known.contains(&key) {
             return;
         }
-        if let Some(&c) = self.retries.get(&key) {
+        if !self.retries.is_empty()
+            && let Some(&c) = self.retries.get(&(entry.exchange.to_string(), entry.offset))
+        {
             entry.retry_count = c;
             entry.redelivered = c > 0;
         }
@@ -261,9 +269,11 @@ impl QueueEngine {
             }
             AggregateQueueState::Active => {
                 self.known.insert(key);
+                // Most aggregates have one pending event: start the
+                // sub-queue at capacity 1 instead of VecDeque's default 4.
                 self.subqueues
                     .entry(agg.clone())
-                    .or_default()
+                    .or_insert_with(|| VecDeque::with_capacity(1))
                     .push_back(entry);
                 self.total_entries += 1;
                 self.mark_ready(&agg);
@@ -530,7 +540,7 @@ impl QueueEngine {
 
     fn deliver_head(&mut self, agg: &str, ci: usize, now: Instant) {
         let agg = agg.to_string();
-        let Some(entry) = self.subqueues.get_mut(&agg).and_then(|q| q.front_mut()) else {
+        let Some(entry) = self.subqueues.get_mut(&*agg).and_then(|q| q.front_mut()) else {
             return;
         };
         let redelivered = entry.redelivered;
@@ -545,7 +555,7 @@ impl QueueEngine {
             route: consumer.spec.route,
             consumer_tag: consumer.spec.consumer_tag.clone(),
             token,
-            exchange: entry.exchange.clone(),
+            exchange: entry.exchange.to_string(),
             global_offset: entry.offset,
             aggregate_id: agg.clone(),
             version: entry.version,
@@ -559,7 +569,7 @@ impl QueueEngine {
             InFlightLock {
                 consumer: cid,
                 token,
-                exchange: entry.exchange,
+                exchange: entry.exchange.to_string(),
                 offset: entry.offset,
                 dispatched_at: now,
                 deadline,
@@ -577,7 +587,7 @@ impl QueueEngine {
     /// counting it as an attempt.
     pub fn delivery_failed(&mut self, consumer: ConsumerId, token: LockToken, closed: bool) {
         if let Some((agg, _)) = self.in_flight.remove_by_token(token) {
-            if let Some(e) = self.subqueues.get_mut(&agg).and_then(|q| q.front_mut()) {
+            if let Some(e) = self.subqueues.get_mut(&*agg).and_then(|q| q.front_mut()) {
                 e.redelivered = e.retry_count > 0;
             }
             self.mark_ready(&agg);
@@ -597,7 +607,7 @@ impl QueueEngine {
     /// returns the event to the head of the sub-queue without counting an attempt.
     pub fn release(&mut self, token: LockToken) {
         if let Some((agg, lock)) = self.in_flight.remove_by_token(token) {
-            if let Some(e) = self.subqueues.get_mut(&agg).and_then(|q| q.front_mut()) {
+            if let Some(e) = self.subqueues.get_mut(&*agg).and_then(|q| q.front_mut()) {
                 e.redelivered = e.retry_count > 0;
             }
             self.release_consumer_slot(lock.consumer);
@@ -634,11 +644,11 @@ impl QueueEngine {
             if entry.from_dlq {
                 self.persist(QueueStateChange::DlqEntryDone {
                     aggregate_id: agg.clone(),
-                    exchange: entry.exchange.clone(),
+                    exchange: entry.exchange.to_string(),
                     offset: entry.offset,
                 });
                 if let Some(list) = self.dlq_entries.get_mut(&agg) {
-                    list.retain(|e| !(e.exchange == entry.exchange && e.offset == entry.offset));
+                    list.retain(|e| !(*e.exchange == *entry.exchange && e.offset == entry.offset));
                     if list.is_empty() {
                         self.dlq_entries.remove(&agg);
                     }
@@ -655,8 +665,8 @@ impl QueueEngine {
         let (agg, lock) = self.in_flight.iter().find(|(_, l)| l.token == token)?;
         let from_dlq = self
             .subqueues
-            .get(agg)
-            .and_then(|q| q.iter().find(|e| e.offset == lock.offset && e.exchange == lock.exchange))
+            .get(agg.as_str())
+            .and_then(|q| q.iter().find(|e| e.offset == lock.offset && *e.exchange == *lock.exchange))
             .map(|e| e.from_dlq)
             .unwrap_or(false);
         Some(super::AckDesc {
@@ -684,11 +694,11 @@ impl QueueEngine {
             if entry.from_dlq {
                 self.persist(QueueStateChange::DlqEntryDone {
                     aggregate_id: d.aggregate_id.clone(),
-                    exchange: entry.exchange.clone(),
+                    exchange: entry.exchange.to_string(),
                     offset: entry.offset,
                 });
                 if let Some(list) = self.dlq_entries.get_mut(&d.aggregate_id) {
-                    list.retain(|e| !(e.exchange == entry.exchange && e.offset == entry.offset));
+                    list.retain(|e| !(*e.exchange == *entry.exchange && e.offset == entry.offset));
                     if list.is_empty() {
                         self.dlq_entries.remove(&d.aggregate_id);
                     }
@@ -744,6 +754,35 @@ impl QueueEngine {
         for c in &mut self.consumers {
             c.blocked = false;
         }
+        self.shrink_drained();
+    }
+
+    /// Hands back the capacity of indexes that a drained backlog left
+    /// mostly empty: hash maps keep their peak capacity after removals, so
+    /// without this a queue that held a million pointers keeps paying for
+    /// them (and the memory circuit breaker would never release).
+    fn shrink_drained(&mut self) {
+        fn oversized(len: usize, cap: usize) -> bool {
+            cap > 4 * len + 1024
+        }
+        if oversized(self.subqueues.len(), self.subqueues.capacity()) {
+            self.subqueues.shrink_to_fit();
+        }
+        if oversized(self.in_ready.len(), self.in_ready.capacity()) {
+            self.in_ready.shrink_to_fit();
+        }
+        if oversized(self.ready.len(), self.ready.capacity()) {
+            self.ready.shrink_to_fit();
+        }
+        if oversized(self.known.len(), self.known.capacity()) {
+            self.known.shrink_to_fit();
+        }
+        if oversized(self.parked.len(), self.parked.capacity()) {
+            self.parked.shrink_to_fit();
+        }
+        if oversized(self.retries.len(), self.retries.capacity()) {
+            self.retries.shrink_to_fit();
+        }
     }
 
     fn retry_head(&mut self, agg: &str, exceeded: DeadLetterReason) {
@@ -752,7 +791,7 @@ impl QueueEngine {
         };
         entry.retry_count += 1;
         entry.redelivered = true;
-        let (exchange, offset, count) = (entry.exchange.clone(), entry.offset, entry.retry_count);
+        let (exchange, offset, count) = (entry.exchange.to_string(), entry.offset, entry.retry_count);
         self.retries.insert((exchange.clone(), offset), count);
         self.persist(QueueStateChange::Retry {
             exchange,
@@ -783,13 +822,10 @@ impl QueueEngine {
     /// events is released in the correct sequence.
     fn activate(&mut self, agg: &str) {
         self.set_state(agg, AggregateQueueState::Active);
-        if let Some(parked) = self.parked.remove(agg) {
+        if let Some((key, parked)) = self.parked.remove_entry(agg) {
             self.parked_total -= parked.len();
             let n = parked.len();
-            self.subqueues
-                .entry(agg.to_string())
-                .or_default()
-                .extend(parked);
+            self.subqueues.entry(key).or_default().extend(parked);
             self.total_entries += n;
         }
     }
@@ -841,25 +877,25 @@ impl QueueEngine {
     fn dead_letter_entry(&mut self, entry: QueueEntry, reason: DeadLetterReason) {
         let agg = entry.aggregate_id.clone();
         self.persist(QueueStateChange::DeadLettered {
-            aggregate_id: agg.clone(),
-            exchange: entry.exchange.clone(),
+            aggregate_id: agg.to_string(),
+            exchange: entry.exchange.to_string(),
             offset: entry.offset,
             version: entry.version,
             reason: reason.as_str().to_string(),
             retry_count: entry.retry_count,
         });
         self.advance_cursor(&entry.exchange, &agg, entry.offset);
-        let list = self.dlq_entries.entry(agg.clone()).or_default();
+        let list = self.dlq_entries.entry(agg.to_string()).or_default();
         if let Some(e) = list
             .iter_mut()
-            .find(|e| e.exchange == entry.exchange && e.offset == entry.offset)
+            .find(|e| *e.exchange == *entry.exchange && e.offset == entry.offset)
         {
             e.reason = reason.as_str().to_string();
             e.retry_count = entry.retry_count;
             e.copied = false;
         } else {
             list.push(DlqEntry {
-                exchange: entry.exchange.clone(),
+                exchange: entry.exchange.to_string(),
                 offset: entry.offset,
                 version: entry.version,
                 reason: reason.as_str().to_string(),
@@ -879,9 +915,9 @@ impl QueueEngine {
         if let Some(dlx) = &self.cfg.dead_letter_exchange {
             self.effects.push(Effect::DeadLetter(DeadLetterJob {
                 queue: self.cfg.name.clone(),
-                exchange: entry.exchange,
+                exchange: entry.exchange.to_string(),
                 offset: entry.offset,
-                aggregate_id: agg,
+                aggregate_id: agg.to_string(),
                 version: entry.version,
                 reason: reason.as_str().to_string(),
                 retry_count: entry.retry_count,
@@ -915,12 +951,17 @@ impl QueueEngine {
         let Some(list) = self.dlq_entries.get(agg).cloned() else {
             return 0;
         };
+        let shared_agg: Arc<str> = Arc::from(agg);
+        let mut exchanges: HashMap<&str, Arc<str>> = HashMap::new();
         let mut entries: VecDeque<QueueEntry> = VecDeque::new();
         for e in &list {
-            let key = (e.exchange.clone(), e.offset);
-            self.retries.remove(&key);
-            self.known.insert(key);
-            let mut q = QueueEntry::new(&e.exchange, e.offset, agg, e.version);
+            let exchange = exchanges
+                .entry(e.exchange.as_str())
+                .or_insert_with(|| Arc::from(e.exchange.as_str()))
+                .clone();
+            self.retries.remove(&(e.exchange.clone(), e.offset));
+            self.known.insert((exchange.clone(), e.offset));
+            let mut q = QueueEntry::new(exchange, e.offset, shared_agg.clone(), e.version);
             q.from_dlq = true;
             q.redelivered = true;
             entries.push_back(q);
@@ -934,9 +975,9 @@ impl QueueEngine {
             if let Some(old) = self.parked.remove(agg) {
                 parked.extend(old);
             }
-            self.parked.insert(agg.to_string(), parked);
+            self.parked.insert(shared_agg.clone(), parked);
         }
-        self.subqueues.insert(agg.to_string(), entries);
+        self.subqueues.insert(shared_agg, entries);
         self.total_entries += n;
         self.mark_ready(agg);
         n
@@ -982,10 +1023,10 @@ impl QueueEngine {
     /// `queue.purge`: acknowledges every ready (not in-flight) event.
     pub fn purge(&mut self) -> u32 {
         let mut purged = Vec::new();
-        let aggs: Vec<String> = self.subqueues.keys().cloned().collect();
+        let aggs: Vec<Arc<str>> = self.subqueues.keys().cloned().collect();
         for agg in aggs {
             let locked = self.in_flight.contains(&agg);
-            let q = self.subqueues.get_mut(&agg).unwrap();
+            let q = self.subqueues.get_mut(&*agg).unwrap();
             let keep = if locked { q.pop_front() } else { None };
             purged.extend(q.drain(..).map(|e| (agg.clone(), e)));
             if let Some(k) = keep {
@@ -1003,8 +1044,8 @@ impl QueueEngine {
             self.known.remove(&(e.exchange.clone(), e.offset));
             if e.from_dlq {
                 self.persist(QueueStateChange::DlqEntryDone {
-                    aggregate_id: agg.clone(),
-                    exchange: e.exchange.clone(),
+                    aggregate_id: agg.to_string(),
+                    exchange: e.exchange.to_string(),
                     offset: e.offset,
                 });
             } else {
@@ -1029,7 +1070,7 @@ impl QueueEngine {
             return;
         }
         self.changes_since_checkpoint = 0;
-        let mut low: HashMap<String, u64> = HashMap::new();
+        let mut low: HashMap<Arc<str>, u64> = HashMap::new();
         for e in self
             .subqueues
             .values()
@@ -1043,13 +1084,13 @@ impl QueueEngine {
         let exchanges: Vec<(String, u64)> = self
             .high_seen
             .iter()
-            .map(|(k, v)| (k.clone(), *v))
+            .map(|(k, v)| (k.to_string(), *v))
             .collect();
         for (ex, high) in exchanges {
             if self.replaying.contains_key(&ex) {
                 continue;
             }
-            let cp = low.get(&ex).copied().unwrap_or(high + 1);
+            let cp = low.get(ex.as_str()).copied().unwrap_or(high + 1);
             if cp > self.checkpoints.get(&ex).copied().unwrap_or(0) {
                 self.checkpoints.insert(ex.clone(), cp);
                 crate::storage::traits::prune_lane_cursors(&mut self.ack_cursors, &ex, cp);
@@ -1123,9 +1164,9 @@ impl QueueEngine {
                 let head = q.front();
                 let parked = self.parked.get(a).map(|p| p.len()).unwrap_or(0) as u64;
                 AggregateView {
-                    aggregate_id: a.clone(),
+                    aggregate_id: a.to_string(),
                     depth: q.len() as u64 + parked,
-                    head_exchange: head.map(|e| e.exchange.clone()),
+                    head_exchange: head.map(|e| e.exchange.to_string()),
                     head_offset: head.map(|e| e.offset),
                     head_version: head.map(|e| e.version),
                     state: state_name(a).into(),
@@ -1137,9 +1178,9 @@ impl QueueEngine {
         for (a, p) in &self.parked {
             if self.subqueues.get(a).is_none_or(|q| q.is_empty()) && !p.is_empty() {
                 aggs.push(AggregateView {
-                    aggregate_id: a.clone(),
+                    aggregate_id: a.to_string(),
                     depth: p.len() as u64,
-                    head_exchange: p.front().map(|e| e.exchange.clone()),
+                    head_exchange: p.front().map(|e| e.exchange.to_string()),
                     head_offset: p.front().map(|e| e.offset),
                     head_version: p.front().map(|e| e.version),
                     state: state_name(a).into(),
@@ -1224,7 +1265,7 @@ impl QueueEngine {
         retries.sort_by(|x, y| y.count.cmp(&x.count).then(x.offset.cmp(&y.offset)));
         retries.truncate(limit);
 
-        let mut backlog: HashMap<String, ExchangeBacklog> = HashMap::new();
+        let mut backlog: HashMap<Arc<str>, ExchangeBacklog> = HashMap::new();
         let all = self
             .subqueues
             .values()
@@ -1232,7 +1273,7 @@ impl QueueEngine {
             .flat_map(|q| q.iter());
         for e in all {
             let b = backlog.entry(e.exchange.clone()).or_insert_with(|| ExchangeBacklog {
-                exchange: e.exchange.clone(),
+                exchange: e.exchange.to_string(),
                 pending: 0,
                 oldest_pending_offset: None,
                 high_seen: 0,
@@ -1245,7 +1286,7 @@ impl QueueEngine {
             backlog
                 .entry(x.clone())
                 .or_insert_with(|| ExchangeBacklog {
-                    exchange: x.clone(),
+                    exchange: x.to_string(),
                     pending: 0,
                     oldest_pending_offset: None,
                     high_seen: 0,
@@ -1254,7 +1295,7 @@ impl QueueEngine {
                 .high_seen = *hs;
         }
         for (x, cp) in &self.checkpoints {
-            if let Some(b) = backlog.get_mut(x) {
+            if let Some(b) = backlog.get_mut(x.as_str()) {
                 b.checkpoint = *cp;
             }
         }
@@ -1296,18 +1337,18 @@ impl QueueEngine {
         for (agg, q) in self.subqueues.iter_mut() {
             let locked = inflight.get(agg).map(|l| l.offset);
             q.retain(|e| {
-                let gone = e.exchange == exchange && e.offset < before && Some(e.offset) != locked;
+                let gone = &*e.exchange == exchange && e.offset < before && Some(e.offset) != locked;
                 if gone {
-                    dropped.push((agg.clone(), e.clone(), false));
+                    dropped.push((agg.to_string(), e.clone(), false));
                 }
                 !gone
             });
         }
         for (agg, q) in self.parked.iter_mut() {
             q.retain(|e| {
-                let gone = e.exchange == exchange && e.offset < before;
+                let gone = &*e.exchange == exchange && e.offset < before;
                 if gone {
-                    dropped.push((agg.clone(), e.clone(), true));
+                    dropped.push((agg.to_string(), e.clone(), true));
                 }
                 !gone
             });
@@ -1325,7 +1366,7 @@ impl QueueEngine {
             if e.from_dlq {
                 self.persist(QueueStateChange::DlqEntryDone {
                     aggregate_id: agg,
-                    exchange: e.exchange,
+                    exchange: e.exchange.to_string(),
                     offset: e.offset,
                 });
             } else {
@@ -1361,7 +1402,7 @@ impl QueueEngine {
             .values()
             .chain(self.parked.values())
             .flat_map(|q| q.iter())
-            .filter(|e| e.exchange == exchange)
+            .filter(|e| &*e.exchange == exchange)
             .map(|e| e.offset);
         let dlq = self
             .dlq_entries
@@ -1376,16 +1417,16 @@ impl QueueEngine {
     /// first), optionally for one aggregate, paged.
     pub fn pending(&self, aggregate: Option<&str>, skip: usize, limit: usize) -> super::inspect::PendingPage {
         use super::inspect::*;
-        let mut keys: Vec<&String> = match aggregate {
+        let mut keys: Vec<&Arc<str>> = match aggregate {
             Some(a) => self
                 .subqueues
                 .keys()
                 .chain(self.parked.keys())
-                .filter(|k| k.as_str() == a)
+                .filter(|k| &***k == a)
                 .take(1)
                 .collect(),
             None => {
-                let mut k: Vec<&String> = self.subqueues.keys().chain(self.parked.keys()).collect();
+                let mut k: Vec<&Arc<str>> = self.subqueues.keys().chain(self.parked.keys()).collect();
                 k.sort();
                 k.dedup();
                 k
@@ -1395,14 +1436,14 @@ impl QueueEngine {
         let mut total = 0u64;
         let mut entries = Vec::new();
         for a in keys {
-            let live = self.subqueues.get(a).into_iter().flat_map(|q| q.iter()).map(|e| (e, false));
-            let parked = self.parked.get(a).into_iter().flat_map(|q| q.iter()).map(|e| (e, true));
+            let live = self.subqueues.get(&**a).into_iter().flat_map(|q| q.iter()).map(|e| (e, false));
+            let parked = self.parked.get(&**a).into_iter().flat_map(|q| q.iter()).map(|e| (e, true));
             for (pos, (e, is_parked)) in live.chain(parked).enumerate() {
                 if total as usize >= skip && entries.len() < limit {
                     entries.push(PendingView {
-                        exchange: e.exchange.clone(),
+                        exchange: e.exchange.to_string(),
                         offset: e.offset,
-                        aggregate_id: e.aggregate_id.clone(),
+                        aggregate_id: e.aggregate_id.to_string(),
                         version: e.version,
                         retry_count: e.retry_count,
                         redelivered: e.redelivered,

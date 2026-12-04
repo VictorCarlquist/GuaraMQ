@@ -87,7 +87,7 @@ fn core_to_amqp_error(e: &CoreError) -> AmqpErr {
         }
         CoreError::VersionConflict { .. } => custom("guaramq:version-conflict"),
         CoreError::MissingAggregateId(_) => custom("guaramq:missing-aggregate-id"),
-        CoreError::DiskFull => amqp_error(AmqpError::ResourceLimitExceeded, &e.to_string()),
+        CoreError::DiskFull | CoreError::MemoryHigh => amqp_error(AmqpError::ResourceLimitExceeded, &e.to_string()),
         CoreError::Internal(_) | CoreError::NotLeader(_) => {
             amqp_error(AmqpError::InternalError, &e.to_string())
         }
