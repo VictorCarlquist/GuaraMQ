@@ -169,7 +169,7 @@ docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </sp
 <li><strong>No network filesystems</strong> (NFS, EFS, SMB): fsync on them is slow, and their locking and consistency are not what a log expects.</li>
 <li><strong>One broker per directory.</strong> Two brokers on the same data directory corrupt it, and nothing stops you from doing it.</li>
 <li><strong>Leave room</strong>: above 85% disk usage (<code>--disk-circuit-breaker-pct</code>) publishes are refused until there is space again. Alert on <code>broker_disk_usage_pct</code> (see <a href="monitoring.html">Monitoring</a>).</li>
-<li><strong>Set a memory limit</strong>: pending queue pointers live in RAM. With a container memory limit, publishes are refused at 80% of it instead of the broker being OOM-killed (see <a href="queues.html#memory">Memory</a>).</li>
+<li><strong>Set a memory limit</strong>: each queue keeps up to <code>--queue-resident-limit</code> pending pointers in RAM (the rest is read back from the log). With a container memory limit, publishes are refused at 80% of it instead of the broker being OOM-killed (see <a href="queues.html#memory">Memory</a>).</li>
 </ul>
 <h2 id="backups">Backups<a class="anchor" href="#backups" title="Permanent link">#</a></h2>
 <p>A copy of the volume taken while the broker runs is not a consistent backup. Use the broker's own <a href="backup.html">backup</a> (incremental, with point-in-time restore) to a separate directory or volume, or snapshot the volume with the broker stopped.</p></article>

@@ -20,7 +20,8 @@ use crate::storage::traits::{
     EventLogStore, QueueDef, QueueRecoveredState, QueueStateChange, QueueStateStore,
 };
 use dlq::{DeadLetterJob, DlqPolicy, ExchangeResolver};
-use engine::{DispatchMode, Effect, QueueConfig, QueueEngine, QueueStats};
+use engine::{DispatchMode, Effect, PageRequest, QueueConfig, QueueEngine, QueueStats};
+use std::collections::HashMap;
 use in_flight::FencingTokens;
 use metrics::QueueMetrics;
 use std::sync::Arc;
@@ -108,6 +109,27 @@ impl QueueEntry {
 
 pub enum QueueMsg {
     Enqueue(QueueEntry),
+    /// A binding to this queue was created; sent by the exchange before the
+    /// first event it routes, so paging always knows every filter.
+    Bound {
+        exchange: String,
+        filter: BindingFilter,
+    },
+    /// A binding was removed; it routed events up to `last_offset`.
+    Unbound {
+        exchange: String,
+        binding_key: String,
+        arguments: crate::core::value::HeaderMap,
+        last_offset: u64,
+    },
+    /// Result of reading part of the backlog back from the log: the
+    /// matching pointers in `[from, next)`, or an error (`gone` = the
+    /// exchange no longer exists).
+    Paged {
+        exchange: String,
+        from: u64,
+        result: Result<(Vec<QueueEntry>, u64), bool>,
+    },
     Replay {
         exchange: String,
         from: u64,
@@ -208,7 +230,13 @@ pub struct QueueDefaults {
     pub max_retries: u32,
     pub ack_timeout_ms: u64,
     pub default_prefetch: u16,
+    /// Pending pointers a queue keeps in RAM; the rest of the backlog is
+    /// read back from the log as consumers drain it (0 = no limit).
+    pub resident_limit: usize,
 }
+
+/// Default of `--queue-resident-limit`.
+pub const DEFAULT_RESIDENT_LIMIT: usize = 100_000;
 
 impl Default for QueueDefaults {
     fn default() -> Self {
@@ -216,6 +244,7 @@ impl Default for QueueDefaults {
             max_retries: 5,
             ack_timeout_ms: 30_000,
             default_prefetch: 1000,
+            resident_limit: DEFAULT_RESIDENT_LIMIT,
         }
     }
 }
@@ -254,6 +283,7 @@ pub fn queue_config(def: &QueueDef, d: &QueueDefaults) -> Result<QueueConfig, Co
         dlq_policy,
         default_prefetch: d.default_prefetch,
         dispatch_mode,
+        resident_limit: d.resident_limit,
     })
 }
 
@@ -281,18 +311,42 @@ pub fn channel() -> (QueueSender, QueueReceiver) {
     mpsc::unbounded_channel()
 }
 
+/// What the boot scan of the log found for a queue.
+#[derive(Default)]
+pub struct InitialBacklog {
+    /// Pending pointers loaded into RAM (at most the resident limit).
+    pub entries: Vec<QueueEntry>,
+    /// Exchanges whose backlog continues in the log past what was loaded.
+    pub paged_out: Vec<PagedOut>,
+    /// Binding filters per exchange (paging reads the log through them).
+    pub filters: HashMap<String, Vec<BindingFilter>>,
+}
+
+/// Part of an exchange's backlog left in the log: pending events in
+/// `[from, until]`, `count` of them not yet acknowledged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PagedOut {
+    pub exchange: String,
+    pub from: u64,
+    pub until: u64,
+    pub count: u64,
+}
+
 /// Starts the actor with the recovered state and the pending pointers
 /// obtained by scanning the log.
 pub fn spawn(
     cfg: QueueConfig,
     recovered: QueueRecoveredState,
-    initial: Vec<QueueEntry>,
+    initial: InitialBacklog,
     rt: &QueueRuntime,
     (tx, rx): (QueueSender, QueueReceiver),
 ) -> SpawnedQueue {
     let metrics = Arc::new(QueueMetrics::default());
     let mut engine = QueueEngine::new(cfg.clone(), rt.tokens.clone(), recovered);
-    for e in initial {
+    for p in initial.paged_out {
+        engine.restore_paged_out(p);
+    }
+    for e in initial.entries {
         engine.enqueue_internal(e);
     }
     engine.finish_recovery();
@@ -314,6 +368,8 @@ pub fn spawn(
         sweeper_interval: rt.sweeper_interval,
         replay_throttle: rt.replay_throttle.clone(),
         shutdown: None,
+        filters: initial.filters,
+        purge_replies: Vec::new(),
     };
     tokio::spawn(actor.run(rx));
     SpawnedQueue { tx, metrics }
@@ -332,6 +388,11 @@ struct QueueActor {
     sweeper_interval: Duration,
     replay_throttle: Arc<crate::storage::IoThrottle>,
     shutdown: Option<oneshot::Sender<u32>>,
+    /// Binding filters per exchange, kept up to date by `Bound`/`Unbound`.
+    filters: HashMap<String, Vec<BindingFilter>>,
+    /// `queue.purge` replies held until the purged part of the backlog that
+    /// is still in the log has been acknowledged too.
+    purge_replies: Vec<(oneshot::Sender<u32>, u32)>,
 }
 
 impl QueueActor {
@@ -362,6 +423,15 @@ impl QueueActor {
             }
             self.engine.maybe_checkpoint(ticked);
             self.flush(post).await;
+            if self.shutdown.is_none() {
+                self.page_backlog();
+            }
+            if !self.purge_replies.is_empty() && !self.engine.discarding() {
+                // Their acknowledgements were persisted by the flush above.
+                for (reply, n) in self.purge_replies.drain(..) {
+                    let _ = reply.send(n);
+                }
+            }
             self.engine.publish_metrics(&self.metrics, ticked);
             if let Some(reply) = self.shutdown.take() {
                 let _ = reply.send(self.engine.stats().messages_ready);
@@ -377,6 +447,37 @@ impl QueueActor {
             QueueMsg::Enqueue(e) => {
                 self.metrics.enqueued_total.fetch_add(1, Ordering::Relaxed);
                 self.engine.enqueue(e)
+            }
+            QueueMsg::Bound { exchange, filter } => {
+                self.filters.entry(exchange).or_default().push(filter);
+            }
+            QueueMsg::Unbound {
+                exchange,
+                binding_key,
+                arguments,
+                last_offset,
+            } => {
+                if let Some(list) = self.filters.get_mut(&exchange)
+                    && let Some(f) = list.iter_mut().find(|f| {
+                        f.end_offset == u64::MAX
+                            && f.binding_key == binding_key
+                            && f.arguments == arguments
+                    })
+                {
+                    f.end_offset = last_offset;
+                }
+                self.prune_filters(&exchange);
+            }
+            QueueMsg::Paged {
+                exchange,
+                from,
+                result,
+            } => {
+                match result {
+                    Ok((entries, next)) => self.engine.paged(&exchange, from, entries, next),
+                    Err(gone) => self.engine.page_failed(&exchange, gone, Instant::now()),
+                }
+                self.prune_filters(&exchange);
             }
             QueueMsg::Replay {
                 exchange,
@@ -453,9 +554,13 @@ impl QueueActor {
             }
             QueueMsg::Purge { reply } => {
                 let n = self.engine.purge();
-                post.push(Box::new(move || {
-                    let _ = reply.send(n);
-                }));
+                if self.engine.discarding() {
+                    self.purge_replies.push((reply, n));
+                } else {
+                    post.push(Box::new(move || {
+                        let _ = reply.send(n);
+                    }));
+                }
             }
             QueueMsg::Stats { reply } => {
                 let _ = reply.send(self.engine.stats());
@@ -512,6 +617,33 @@ impl QueueActor {
                 }
                 let (tx, _) = oneshot::channel();
                 self.shutdown = Some(tx);
+            }
+        }
+    }
+
+    /// Starts a log read for each part of the backlog the engine wants back.
+    fn page_backlog(&mut self) {
+        for req in self.engine.page_requests(Instant::now()) {
+            let filters = self.filters.get(&req.exchange).cloned().unwrap_or_default();
+            tokio::spawn(page_task(
+                self.events.clone(),
+                self.self_tx.clone(),
+                req,
+                filters,
+            ));
+        }
+    }
+
+    /// Filters of removed bindings are only needed while part of the
+    /// exchange's backlog is still in the log.
+    fn prune_filters(&mut self, exchange: &str) {
+        if self.engine.is_paged_out(exchange) {
+            return;
+        }
+        if let Some(list) = self.filters.get_mut(exchange) {
+            list.retain(|f| f.end_offset == u64::MAX);
+            if list.is_empty() {
+                self.filters.remove(exchange);
             }
         }
     }
@@ -664,6 +796,69 @@ async fn replay_task(
         exchange,
         entries: vec![],
         done: true,
+    });
+}
+
+/// Reads part of a queue's backlog back from the log: up to `want`
+/// pointers matching the queue's bindings, from `from` to `until`.
+async fn page_task(
+    events: Arc<dyn EventLogStore>,
+    back: QueueSender,
+    req: PageRequest,
+    filters: Vec<BindingFilter>,
+) {
+    use crate::storage::traits::StorageError;
+    let shared: Arc<str> = Arc::from(req.exchange.as_str());
+    let mut cursor = req.from;
+    let mut out = Vec::new();
+    let result = 'read: loop {
+        if cursor > req.until || out.len() >= req.want {
+            break Ok(());
+        }
+        let page = match events.read_from(&req.exchange, cursor, REPLAY_PAGE).await {
+            Ok(p) => p,
+            Err(StorageError::DataLoss { from, to }) => {
+                tracing::error!(exchange = %req.exchange, from, to, "lost log range skipped while paging a queue backlog");
+                cursor = to + 1;
+                continue;
+            }
+            Err(StorageError::ExchangeNotFound(_)) => break Err(true),
+            Err(e) => {
+                tracing::error!(exchange = %req.exchange, cursor, error = %e, "failed to page a queue backlog from the log; retrying");
+                break Err(false);
+            }
+        };
+        if page.is_empty() {
+            // Nothing left in the log (retention may have removed it).
+            cursor = req.until + 1;
+            break Ok(());
+        }
+        for e in page {
+            if e.global_offset > req.until {
+                cursor = req.until + 1;
+                break 'read Ok(());
+            }
+            cursor = e.global_offset + 1;
+            if filters
+                .iter()
+                .any(|f| f.matches(e.global_offset, &e.routing_key, &e.properties.headers))
+            {
+                out.push(QueueEntry::for_event(
+                    &shared,
+                    e.global_offset,
+                    e.aggregate_id.as_deref(),
+                    e.version,
+                ));
+                if out.len() >= req.want {
+                    break 'read Ok(());
+                }
+            }
+        }
+    };
+    let _ = back.send(QueueMsg::Paged {
+        exchange: req.exchange,
+        from: req.from,
+        result: result.map(|()| (out, cursor)),
     });
 }
 

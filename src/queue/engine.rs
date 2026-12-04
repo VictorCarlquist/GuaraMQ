@@ -5,6 +5,16 @@
 //!
 //! Core guarantee: two consumers never process events of the same
 //! `AggregateId` at the same time, and per-aggregate ordering is strict.
+//!
+//! # Paging
+//!
+//! At most `resident_limit` pending pointers stay in RAM. Past it, the
+//! queue stops loading an exchange's events at some offset `from` and only
+//! remembers the range (`LogBacklog`); as consumers drain the queue, the
+//! actor reads that range back from the log ([`QueueEngine::page_requests`],
+//! [`QueueEngine::paged`]). While an exchange has a range in the log, RAM
+//! never holds its pointers at or past `from`, so per-aggregate order holds:
+//! an aggregate's later events always have higher offsets.
 
 use super::QueueEntry;
 use std::sync::Arc;
@@ -23,6 +33,10 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 const CHECKPOINT_EVERY: usize = 1000;
+/// Pointers read per page while acknowledging a purged range.
+const DISCARD_PAGE: usize = 4096;
+/// Wait before reading the log again after a failed page.
+const PAGE_RETRY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub struct QueueConfig {
@@ -35,6 +49,37 @@ pub struct QueueConfig {
     /// Limit used when the consumer declares `prefetch_count = 0`.
     pub default_prefetch: u16,
     pub dispatch_mode: DispatchMode,
+    /// Pending pointers kept in RAM before the backlog is left in the log
+    /// (0 = no limit).
+    pub resident_limit: usize,
+}
+
+/// Pending events of one exchange left in the log: `[from, until]`.
+#[derive(Debug)]
+struct LogBacklog {
+    /// First offset not loaded into RAM.
+    from: u64,
+    /// Highest offset that may still be pending in the log.
+    until: u64,
+    /// Unacknowledged events in the range (exact when counted at boot or
+    /// while dropping live pointers; reset when the range is done).
+    count: u64,
+    /// A read of the range is in progress.
+    paging: bool,
+    retry_at: Option<Instant>,
+    /// `queue.purge`: events up to this offset are acknowledged as they
+    /// are read instead of delivered.
+    discard_until: Option<u64>,
+}
+
+/// A read of a queue's backlog from the log (see [`QueueEngine::paged`]).
+#[derive(Debug, PartialEq)]
+pub struct PageRequest {
+    pub exchange: String,
+    pub from: u64,
+    pub until: u64,
+    /// Matching pointers wanted.
+    pub want: usize,
 }
 
 /// `x-dispatch-mode`.
@@ -118,6 +163,8 @@ pub struct QueueEngine {
     ring: Vec<(u64, ConsumerId)>,
     ring_dirty: bool,
     high_seen: HashMap<Arc<str>, u64>,
+    /// Exchanges whose backlog continues in the log (see "Paging").
+    in_log: HashMap<Arc<str>, LogBacklog>,
     changes_since_checkpoint: usize,
     effects: Vec<Effect>,
 }
@@ -147,6 +194,7 @@ impl QueueEngine {
             ring: Vec::new(),
             ring_dirty: true,
             high_seen: HashMap::new(),
+            in_log: HashMap::new(),
             changes_since_checkpoint: 0,
             effects: Vec::new(),
         }
@@ -233,15 +281,220 @@ impl QueueEngine {
 
     /// Pointer coming live from the exchange.
     pub fn enqueue(&mut self, entry: QueueEntry) {
+        if self.in_log.contains_key(&*entry.exchange) {
+            self.leave_in_log(entry);
+            return;
+        }
+        let full = self.is_full();
         if let Some((_, buf)) = self.replaying.get_mut(&*entry.exchange) {
-            buf.push(entry);
+            if full {
+                self.leave_in_log(entry);
+            } else {
+                buf.push(entry);
+            }
             return;
         }
         self.enqueue_internal(entry);
     }
 
     /// Replay/recovery pointer (bypasses the replay buffer).
-    pub fn enqueue_internal(&mut self, mut entry: QueueEntry) {
+    pub fn enqueue_internal(&mut self, entry: QueueEntry) {
+        if self.cfg.resident_limit > 0 {
+            let full = self.is_full();
+            if let Some(b) = self.in_log.get_mut(&*entry.exchange) {
+                if entry.offset >= b.from || full {
+                    // A replay can bring offsets below `from`: the range
+                    // grows down so RAM keeps holding only lower offsets.
+                    b.from = b.from.min(entry.offset);
+                    self.leave_in_log(entry);
+                    return;
+                }
+            } else if full {
+                self.leave_in_log(entry);
+                return;
+            }
+        }
+        self.admit(entry);
+    }
+
+    /// Pending pointers held in RAM (ready, in flight, parked, or held
+    /// during a replay).
+    fn resident(&self) -> usize {
+        self.total_entries
+            + self.parked_total
+            + self.replaying.values().map(|(_, b)| b.len()).sum::<usize>()
+    }
+
+    fn is_full(&self) -> bool {
+        self.cfg.resident_limit > 0 && self.resident() >= self.cfg.resident_limit
+    }
+
+    /// Already acknowledged, or already queued.
+    fn is_handled(&self, entry: &QueueEntry) -> bool {
+        entry.offset <= self.cursor(&entry.exchange, &entry.aggregate_id)
+            || self.known.contains(&(entry.exchange.clone(), entry.offset))
+    }
+
+    /// Leaves the pointer in the log: it will be read back by paging.
+    fn leave_in_log(&mut self, entry: QueueEntry) {
+        let hs = self.high_seen.entry(entry.exchange.clone()).or_insert(0);
+        *hs = (*hs).max(entry.offset);
+        if self.is_handled(&entry) {
+            return;
+        }
+        if !self.in_log.contains_key(&*entry.exchange) {
+            // Debug: a queue hovering at the limit starts a range per refill.
+            tracing::debug!(
+                queue = %self.cfg.name,
+                exchange = %entry.exchange,
+                from = entry.offset,
+                resident_limit = self.cfg.resident_limit,
+                "queue backlog past the resident limit: the rest stays in the log"
+            );
+        }
+        let b = self.in_log.entry(entry.exchange.clone()).or_insert(LogBacklog {
+            from: entry.offset,
+            until: entry.offset,
+            count: 0,
+            paging: false,
+            retry_at: None,
+            discard_until: None,
+        });
+        b.from = b.from.min(entry.offset);
+        b.until = b.until.max(entry.offset);
+        b.count += 1;
+    }
+
+    /// Boot: part of the backlog the log scan did not load.
+    pub fn restore_paged_out(&mut self, p: super::PagedOut) {
+        let exchange: Arc<str> = Arc::from(p.exchange.as_str());
+        let hs = self.high_seen.entry(exchange.clone()).or_insert(0);
+        *hs = (*hs).max(p.until);
+        self.in_log.insert(
+            exchange,
+            LogBacklog {
+                from: p.from,
+                until: p.until,
+                count: p.count,
+                paging: false,
+                retry_at: None,
+                discard_until: None,
+            },
+        );
+    }
+
+    /// Whether part of this exchange's backlog is still in the log.
+    pub fn is_paged_out(&self, exchange: &str) -> bool {
+        self.in_log.contains_key(exchange)
+    }
+
+    /// A purge is still acknowledging events it has to read from the log.
+    pub fn discarding(&self) -> bool {
+        self.in_log.values().any(|b| b.discard_until.is_some())
+    }
+
+    fn paged_out_count(&self) -> u64 {
+        self.in_log.values().map(|b| b.count).sum()
+    }
+
+    /// Log reads to start now: when RAM falls below half the limit (or a
+    /// purge is pending), for every range not already being read.
+    pub fn page_requests(&mut self, now: Instant) -> Vec<PageRequest> {
+        if self.in_log.is_empty() {
+            return Vec::new();
+        }
+        let limit = self.cfg.resident_limit;
+        let resident = self.resident();
+        let refill = limit == 0 || resident <= limit / 2;
+        let idle = |b: &LogBacklog| !b.paging && b.retry_at.is_none_or(|t| t <= now);
+        let eligible = self
+            .in_log
+            .values()
+            .filter(|b| idle(b) && (refill || b.discard_until.is_some()))
+            .count();
+        if eligible == 0 {
+            return Vec::new();
+        }
+        let room = if limit == 0 { DISCARD_PAGE } else { limit.saturating_sub(resident) };
+        let share = (room / eligible).max(1);
+        let mut out = Vec::new();
+        for (exchange, b) in self.in_log.iter_mut() {
+            if !idle(b) || !(refill || b.discard_until.is_some()) {
+                continue;
+            }
+            let want = if b.discard_until.is_some() { share.max(DISCARD_PAGE) } else { share };
+            b.paging = true;
+            b.retry_at = None;
+            out.push(PageRequest {
+                exchange: exchange.to_string(),
+                from: b.from,
+                until: b.until,
+                want,
+            });
+        }
+        out
+    }
+
+    /// Pointers read back from the log: every match in `[from, next)`.
+    /// Ignored when the range changed while it was being read (a replay
+    /// lowered `from`, retention cut it): it is read again.
+    pub fn paged(&mut self, exchange: &str, from: u64, entries: Vec<QueueEntry>, next: u64) {
+        let Some(b) = self.in_log.get_mut(exchange) else {
+            return;
+        };
+        b.paging = false;
+        if b.from != from {
+            return;
+        }
+        let discard = b.discard_until;
+        b.from = next;
+        if discard.is_some_and(|d| next > d) {
+            b.discard_until = None;
+        }
+        if b.from > b.until {
+            self.in_log.remove(exchange);
+        }
+        let mut kept = 0u64;
+        for e in entries {
+            if self.is_handled(&e) {
+                continue;
+            }
+            if discard.is_some_and(|d| e.offset <= d) {
+                self.discard_entry(e);
+            } else {
+                kept += 1;
+                self.admit(e);
+            }
+        }
+        if let Some(b) = self.in_log.get_mut(exchange) {
+            b.count = b.count.saturating_sub(kept);
+        }
+    }
+
+    /// The read failed: retried after [`PAGE_RETRY`]; when the exchange no
+    /// longer exists its events are gone and the range is dropped.
+    pub fn page_failed(&mut self, exchange: &str, gone: bool, now: Instant) {
+        if gone {
+            self.in_log.remove(exchange);
+        } else if let Some(b) = self.in_log.get_mut(exchange) {
+            b.paging = false;
+            b.retry_at = Some(now + PAGE_RETRY);
+        }
+    }
+
+    /// Purged event read from the log: acknowledged without delivery.
+    /// Quarantined aggregates keep their rule (new events go to the DLQ).
+    fn discard_entry(&mut self, entry: QueueEntry) {
+        if self.state_of(&entry.aggregate_id) == AggregateQueueState::Quarantined {
+            self.admit(entry);
+        } else {
+            self.advance_cursor(&entry.exchange, &entry.aggregate_id, entry.offset);
+        }
+    }
+
+    /// Puts the pointer in its sub-queue (or parks / dead-letters it,
+    /// depending on the aggregate's state).
+    fn admit(&mut self, mut entry: QueueEntry) {
         let hs = self.high_seen.entry(entry.exchange.clone()).or_insert(0);
         *hs = (*hs).max(entry.offset);
         if entry.offset <= self.cursor(&entry.exchange, &entry.aggregate_id) {
@@ -1054,7 +1307,14 @@ impl QueueEngine {
         }
         self.ready.retain(|a| self.subqueues.contains_key(a));
         self.in_ready.retain(|a| self.subqueues.contains_key(a));
-        n as u32
+        // The part still in the log is acknowledged as paging reads it
+        // (see `discarding`); events published after the purge are kept.
+        let mut in_log = 0u64;
+        for b in self.in_log.values_mut() {
+            in_log += std::mem::take(&mut b.count);
+            b.discard_until = Some(b.until);
+        }
+        (n as u64 + in_log).min(u32::MAX as u64) as u32
     }
 
     // ------------------------------------------------------------------
@@ -1081,16 +1341,24 @@ impl QueueEngine {
             let l = low.entry(e.exchange.clone()).or_insert(u64::MAX);
             *l = (*l).min(e.offset);
         }
-        let exchanges: Vec<(String, u64)> = self
+        let mut exchanges: Vec<(String, u64)> = self
             .high_seen
             .iter()
             .map(|(k, v)| (k.to_string(), *v))
             .collect();
+        for (ex, b) in &self.in_log {
+            if !self.high_seen.contains_key(ex) {
+                exchanges.push((ex.to_string(), b.until));
+            }
+        }
         for (ex, high) in exchanges {
             if self.replaying.contains_key(&ex) {
                 continue;
             }
-            let cp = low.get(ex.as_str()).copied().unwrap_or(high + 1);
+            let mut cp = low.get(ex.as_str()).copied().unwrap_or(high + 1);
+            if let Some(b) = self.in_log.get(ex.as_str()) {
+                cp = cp.min(b.from);
+            }
             if cp > self.checkpoints.get(&ex).copied().unwrap_or(0) {
                 self.checkpoints.insert(ex.clone(), cp);
                 crate::storage::traits::prune_lane_cursors(&mut self.ack_cursors, &ex, cp);
@@ -1104,7 +1372,10 @@ impl QueueEngine {
 
     pub fn stats(&self) -> QueueStats {
         QueueStats {
-            messages_ready: (self.total_entries - self.in_flight.len() + self.parked_total) as u32,
+            messages_ready: (self.total_entries as u64 - self.in_flight.len() as u64
+                + self.parked_total as u64
+                + self.paged_out_count())
+            .min(u32::MAX as u64) as u32,
             consumers: self.active_consumers() as u32,
         }
     }
@@ -1116,7 +1387,11 @@ impl QueueEngine {
             .filter(|s| **s == AggregateQueueState::Quarantined)
             .count();
         let draining = self.states.len() - quarantined;
-        let active = self.subqueues.len() as u64;
+        // Events still in the log may each be a distinct aggregate: count
+        // them so autoscaling sees the backlog (an upper bound).
+        let paged_out = self.paged_out_count();
+        m.paged_out.store(paged_out, Ordering::Relaxed);
+        let active = self.subqueues.len() as u64 + paged_out;
         let prev = m.active_aggregates.swap(active, Ordering::Relaxed);
         if (prev == 0) != (active == 0) {
             m.changed.notify_waiters();
@@ -1141,7 +1416,7 @@ impl QueueEngine {
 
     /// Whether the queue holds no ready or parked messages.
     pub fn is_empty(&self) -> bool {
-        self.total_entries == 0 && self.parked_total == 0
+        self.total_entries == 0 && self.parked_total == 0 && self.in_log.is_empty()
     }
 }
 
@@ -1278,6 +1553,7 @@ impl QueueEngine {
                 oldest_pending_offset: None,
                 high_seen: 0,
                 checkpoint: 0,
+                paged_out: 0,
             });
             b.pending += 1;
             b.oldest_pending_offset = Some(b.oldest_pending_offset.map_or(e.offset, |o| o.min(e.offset)));
@@ -1291,8 +1567,17 @@ impl QueueEngine {
                     oldest_pending_offset: None,
                     high_seen: 0,
                     checkpoint: 0,
+                    paged_out: 0,
                 })
                 .high_seen = *hs;
+        }
+        for (x, b) in &self.in_log {
+            if let Some(v) = backlog.get_mut(x) {
+                v.pending += b.count;
+                v.paged_out = b.count;
+                v.oldest_pending_offset =
+                    Some(v.oldest_pending_offset.map_or(b.from, |o| o.min(b.from)));
+            }
         }
         for (x, cp) in &self.checkpoints {
             if let Some(b) = backlog.get_mut(x.as_str()) {
@@ -1304,7 +1589,7 @@ impl QueueEngine {
 
         QueueInspection {
             queue: self.cfg.name.clone(),
-            pending: (self.total_entries + self.parked_total) as u64,
+            pending: (self.total_entries + self.parked_total) as u64 + self.paged_out_count(),
             in_flight_count: self.in_flight.len() as u64,
             aggregates_with_work,
             quarantined_count: self
@@ -1384,6 +1669,16 @@ impl QueueEngine {
             });
         }
         self.dlq_entries.retain(|_, l| !l.is_empty());
+        if let Some(b) = self.in_log.get_mut(exchange)
+            && b.from < before
+        {
+            // Retention deleted the start of the range: nothing to read
+            // there (the count is corrected when the range is done).
+            b.from = before;
+            if b.from > b.until {
+                self.in_log.remove(exchange);
+            }
+        }
         for (agg, offset) in &gone_dlq {
             self.persist(QueueStateChange::DlqEntryDone {
                 aggregate_id: agg.clone(),
@@ -1410,7 +1705,9 @@ impl QueueEngine {
             .flat_map(|l| l.iter())
             .filter(|e| e.exchange == exchange)
             .map(|e| e.offset);
-        queued.chain(dlq).min()
+        // Events left in the log are still needed: retention must keep them.
+        let in_log = self.in_log.get(exchange).map(|b| b.from);
+        queued.chain(dlq).chain(in_log).min()
     }
 
     /// Pending pointers in queue order (aggregate by aggregate, oldest
@@ -1478,6 +1775,7 @@ mod tests {
             dlq_policy: policy,
             default_prefetch: 100,
             dispatch_mode: DispatchMode::Dynamic,
+            resident_limit: 0,
         }
     }
 
@@ -1879,5 +2177,159 @@ mod tests {
                 assert_eq!(owner[agg], *cid, "non-migrated aggregates keep their owner");
             }
         }
+    }
+
+    fn limited(limit: usize) -> QueueEngine {
+        let mut c = cfg(DlqPolicy::CascadeAggregate, 3);
+        c.resident_limit = limit;
+        QueueEngine::new(c, FencingTokens::new(1), QueueRecoveredState::default())
+    }
+
+    /// Answers the engine's page requests from `log` like `page_task`.
+    fn serve_pages(e: &mut QueueEngine, log: &[QueueEntry]) -> usize {
+        let reqs = e.page_requests(Instant::now());
+        let n = reqs.len();
+        for r in reqs {
+            let mut out = Vec::new();
+            let mut next = r.until + 1;
+            for x in log.iter().filter(|x| x.offset >= r.from && x.offset <= r.until) {
+                out.push(x.clone());
+                if out.len() >= r.want {
+                    next = x.offset + 1;
+                    break;
+                }
+            }
+            e.paged(&r.exchange, r.from, out, next);
+        }
+        n
+    }
+
+    #[test]
+    fn backlog_past_the_limit_is_paged_back_in_order() {
+        let mut e = limited(4);
+        let log: Vec<QueueEntry> = (1..=40u64)
+            .map(|o| ev(["a", "b", "c"][(o % 3) as usize], o, o))
+            .collect();
+        for x in &log {
+            e.enqueue(x.clone());
+        }
+        assert_eq!(e.resident(), 4);
+        assert!(e.is_paged_out("ex"));
+        assert_eq!(e.stats().messages_ready, 40);
+        assert!(e.page_requests(Instant::now()).is_empty(), "RAM is not low yet");
+
+        let _rx = consumer(&mut e, 1, 10);
+        let mut seen: HashMap<String, Vec<u64>> = HashMap::new();
+        for _ in 0..200 {
+            let delivered = run(&mut e);
+            for (_, agg, offset, token) in &delivered {
+                seen.entry(agg.clone()).or_default().push(*offset);
+                assert!(e.ack(*token));
+            }
+            e.take_effects();
+            assert!(e.resident() <= 4, "resident {} over the limit", e.resident());
+            if serve_pages(&mut e, &log) == 0 && delivered.is_empty() {
+                break;
+            }
+        }
+        let total: usize = seen.values().map(|v| v.len()).sum();
+        assert_eq!(total, 40, "every event delivered exactly once");
+        for (agg, offsets) in &seen {
+            let mut sorted = offsets.clone();
+            sorted.sort();
+            assert_eq!(offsets, &sorted, "aggregate {agg} out of order");
+        }
+        assert!(!e.is_paged_out("ex"));
+        assert!(e.is_empty());
+    }
+
+    #[test]
+    fn checkpoint_and_retention_stop_at_the_log_range() {
+        let mut e = limited(2);
+        for o in 1..=5 {
+            e.enqueue(ev(&format!("a{o}"), o, 1));
+        }
+        assert_eq!(e.oldest_referenced("ex"), Some(1));
+        let _rx = consumer(&mut e, 1, 10);
+        for (_, _, _, token) in run(&mut e) {
+            e.ack(token);
+        }
+        e.take_effects();
+        e.maybe_checkpoint(true);
+        let (persisted, _) = effects_of(&mut e);
+        // RAM is empty and the highest offset seen is 5, but 3..=5 are
+        // still in the log: the next boot must scan them.
+        assert!(persisted.contains(&QueueStateChange::Checkpoint {
+            exchange: "ex".into(),
+            offset: 3
+        }));
+        assert_eq!(e.oldest_referenced("ex"), Some(3));
+    }
+
+    #[test]
+    fn stale_page_is_ignored_when_the_range_moved() {
+        let mut e = limited(1);
+        for o in 1..=3 {
+            e.enqueue(ev(&format!("a{o}"), o, 1));
+        }
+        let _rx = consumer(&mut e, 1, 10);
+        for (_, _, _, token) in run(&mut e) {
+            e.ack(token);
+        }
+        let reqs = e.page_requests(Instant::now());
+        assert_eq!(reqs, vec![PageRequest { exchange: "ex".into(), from: 2, until: 3, want: 1 }]);
+        // Retention removed offset 2 while it was being read.
+        e.drop_below("ex", 3);
+        e.paged("ex", 2, vec![ev("a2", 2, 1)], 3);
+        assert_eq!(e.resident(), 0, "stale page not admitted");
+        let reqs = e.page_requests(Instant::now());
+        assert_eq!(reqs[0].from, 3);
+    }
+
+    #[test]
+    fn purge_acknowledges_the_part_in_the_log() {
+        let mut e = limited(2);
+        let mut log: Vec<QueueEntry> = (1..=5).map(|o| ev(&format!("a{o}"), o, 1)).collect();
+        for x in &log {
+            e.enqueue(x.clone());
+        }
+        assert_eq!(e.purge(), 5);
+        assert!(e.discarding());
+        assert_eq!(e.stats().messages_ready, 0);
+        // Published after the purge: kept.
+        log.push(ev("late", 6, 1));
+        e.enqueue(log[5].clone());
+        e.take_effects();
+        serve_pages(&mut e, &log);
+        assert!(!e.discarding());
+        let (persisted, _) = effects_of(&mut e);
+        for o in 3..=5 {
+            assert!(persisted.contains(&QueueStateChange::Ack {
+                exchange: "ex".into(),
+                aggregate_id: format!("a{o}"),
+                offset: o
+            }));
+        }
+        assert_eq!(e.stats().messages_ready, 1);
+        assert!(!e.is_paged_out("ex"));
+    }
+
+    #[test]
+    fn boot_restores_the_part_left_in_the_log() {
+        let mut e = limited(10);
+        e.restore_paged_out(super::super::PagedOut {
+            exchange: "ex".into(),
+            from: 10,
+            until: 20,
+            count: 5,
+        });
+        assert_eq!(e.stats().messages_ready, 5);
+        // A live event past the range stays in the log behind it.
+        e.enqueue(ev("a", 21, 1));
+        assert_eq!(e.resident(), 0);
+        assert_eq!(e.stats().messages_ready, 6);
+        let reqs = e.page_requests(Instant::now());
+        assert_eq!(reqs[0].from, 10);
+        assert_eq!(reqs[0].until, 21);
     }
 }

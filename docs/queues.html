@@ -93,8 +93,16 @@
 
 <p>The queue gets every matching event from offset 1 on, in order, and then keeps up with new ones. Replays read the log in the background; <code>--replay-io-limit-mbps</code> keeps them from hurting live traffic.</p>
 <h2 id="memory">Memory<a class="anchor" href="#memory" title="Permanent link">#</a></h2>
-<p>The payloads stay in the log, but every pending event costs its queue a pointer in RAM: a few hundred bytes each. A queue nobody consumes keeps growing, and so does the broker.</p>
-<p>To turn that into an error instead of an OOM kill, publishes are refused while the broker's memory (anonymous RSS: heap, not file pages) is above <code>--memory-high-watermark</code>:</p>
+<p>The payloads stay in the log. A queue keeps a pointer in RAM for each pending event, a few hundred bytes each, but only up to <code>--queue-resident-limit</code> pointers (100000 by default):</p>
+<ul>
+<li>Past the limit, the rest of the backlog stays in the log. The queue only remembers where it starts.</li>
+<li>As consumers drain the queue below half the limit, it reads the next part back from the log, through its bindings.</li>
+<li>Order per aggregate is the same as without the limit, and so are restarts: a restart loads at most the limit and counts the rest.</li>
+<li><code>queue.purge</code> covers the part in the log too, and answers once it is all acknowledged.</li>
+<li><code>broker_queue_messages_ready</code> counts the whole backlog; <code>broker_queue_paged_out</code> counts the part still in the log. While part of the backlog is in the log, <code>broker_queue_active_aggregates</code> counts each of those events as a possible aggregate, so autoscaling sees the backlog.</li>
+</ul>
+<p><code>0</code> removes the limit: every pending pointer stays in RAM.</p>
+<p>The limit is per queue, so many queues with large backlogs still add up. As a last line of defense, publishes are refused while the broker's memory (anonymous RSS: heap, not file pages) is above <code>--memory-high-watermark</code>:</p>
 <ul>
 <li>By default the watermark is 80% of the container's cgroup memory limit. Without a limit it is off; set it in bytes, or <code>0</code> to turn it off.</li>
 <li>Refused publishes get <code>MEMORY_HIGH</code>: a <code>basic.nack</code> with confirms, a channel close (406) without them, and <code>amqp:resource-limit-exceeded</code> on AMQP 1.0.</li>

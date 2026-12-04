@@ -259,26 +259,28 @@ impl ExchangeActor {
                 reply,
             } => {
                 self.router.bind(&queue, &binding_key, &arguments);
-                let start = match replay_from {
-                    Some(r) => {
-                        let from = r.max(1);
-                        if from <= self.head {
-                            let _ = queue_tx.send(QueueMsg::Replay {
-                                exchange: self.name.clone(),
-                                from,
-                                to: self.head,
-                                filter: BindingFilter {
-                                    kind: self.kind,
-                                    binding_key: binding_key.clone(),
-                                    arguments: arguments.clone(),
-                                    start_offset: from,
-                                },
-                            });
-                        }
-                        from
-                    }
-                    None => self.head + 1,
+                let start = replay_from.map_or(self.head + 1, |r| r.max(1));
+                let filter = BindingFilter {
+                    kind: self.kind,
+                    binding_key,
+                    arguments,
+                    start_offset: start,
+                    end_offset: u64::MAX,
                 };
+                // The queue learns the filter before any event routed by it
+                // (same channel, FIFO): it needs it to page its backlog.
+                let _ = queue_tx.send(QueueMsg::Bound {
+                    exchange: self.name.clone(),
+                    filter: filter.clone(),
+                });
+                if start <= self.head {
+                    let _ = queue_tx.send(QueueMsg::Replay {
+                        exchange: self.name.clone(),
+                        from: start,
+                        to: self.head,
+                        filter,
+                    });
+                }
                 self.queues.insert(queue, queue_tx);
                 let _ = reply.send(start);
             }
@@ -289,6 +291,15 @@ impl ExchangeActor {
                 reply,
             } => {
                 let removed = self.router.unbind(&queue, &binding_key, &arguments);
+                if removed && let Some(tx) = self.queues.get(&queue) {
+                    // Events up to the head were routed by this binding.
+                    let _ = tx.send(QueueMsg::Unbound {
+                        exchange: self.name.clone(),
+                        binding_key: binding_key.clone(),
+                        arguments: arguments.clone(),
+                        last_offset: self.head,
+                    });
+                }
                 if !self.router.is_bound(&queue) {
                     self.queues.remove(&queue);
                 }

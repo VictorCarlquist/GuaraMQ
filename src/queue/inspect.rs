@@ -75,6 +75,10 @@ pub struct ExchangeBacklog {
     /// Highest offset this queue has received from the exchange.
     pub high_seen: u64,
     pub checkpoint: u64,
+    /// Pending events left in the log past the resident limit (included
+    /// in `pending`).
+    #[serde(default)]
+    pub paged_out: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -156,6 +156,7 @@ fn settings(cfg: &Config) -> BrokerSettings {
             max_retries: cfg.default_max_retries,
             ack_timeout_ms: cfg.default_ack_timeout_ms,
             default_prefetch: cfg.default_prefetch,
+            resident_limit: cfg.queue_resident_limit,
         },
         sweeper_interval: Duration::from_millis(cfg.sweeper_interval_ms.max(10)),
         node_id: cfg.node_id.clone(),

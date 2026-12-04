@@ -493,12 +493,20 @@ impl Broker {
         for q in &snap.queues {
             let cfg = queue::queue_config(q, &settings.queue_defaults)?;
             let recovered = queue_state.load_recovered_state(&q.name).await?;
-            let initial = scan_pending(&*events, &snap, q, &recovered).await?;
+            let initial = scan_pending(
+                &*events,
+                &snap,
+                q,
+                &recovered,
+                settings.queue_defaults.resident_limit,
+            )
+            .await?;
             tracing::info!(
                 queue = %q.name,
-                pending = initial.len(),
+                loaded = initial.entries.len(),
+                in_log = initial.paged_out.iter().map(|p| p.count).sum::<u64>(),
                 quarantined = recovered.aggregate_states.len(),
-                "fila recuperada"
+                "queue recovered"
             );
             let ch = channels.remove(&q.name).unwrap();
             let spawned = queue::spawn(cfg, recovered, initial, &runtime, ch);
@@ -1277,7 +1285,7 @@ impl Broker {
         let spawned = queue::spawn(
             cfg,
             QueueRecoveredState::default(),
-            vec![],
+            queue::InitialBacklog::default(),
             &self.inner.runtime,
             ch,
         );
@@ -1840,14 +1848,16 @@ impl Broker {
 }
 
 /// Scans the logs of the exchanges bound to the queue, starting at the
-/// checkpoint, and returns the pointers not yet acknowledged (the engine
-/// drops those already covered by the ACK cursors).
+/// checkpoint. Loads up to `limit` pending pointers (0 = all; the engine
+/// drops those already covered by the ACK cursors); past it, only counts
+/// what is left, which the queue reads back from the log as it drains.
 async fn scan_pending(
     events: &dyn EventLogStore,
     snap: &TopologySnapshot,
     q: &QueueDef,
     recovered: &QueueRecoveredState,
-) -> Result<Vec<QueueEntry>, CoreError> {
+    limit: usize,
+) -> Result<queue::InitialBacklog, CoreError> {
     let mut by_exchange: HashMap<String, Vec<BindingFilter>> = HashMap::new();
     for b in snap.bindings.iter().filter(|b| b.queue == q.name) {
         let Some(e) = snap.exchanges.iter().find(|e| e.name == b.exchange) else {
@@ -1861,17 +1871,19 @@ async fn scan_pending(
                 binding_key: b.binding_key.clone(),
                 arguments: b.arguments.clone(),
                 start_offset: b.start_offset,
+                end_offset: u64::MAX,
             });
     }
-    let mut out = Vec::new();
-    for (exchange, filters) in by_exchange {
+    let mut out = queue::InitialBacklog::default();
+    for (exchange, filters) in &by_exchange {
         let min_start = filters.iter().map(|f| f.start_offset).min().unwrap_or(1);
-        let checkpoint = recovered.checkpoints.get(&exchange).copied().unwrap_or(0);
-        let head = events.latest_global_offset(&exchange).await?;
+        let checkpoint = recovered.checkpoints.get(exchange).copied().unwrap_or(0);
+        let head = events.latest_global_offset(exchange).await?;
         let mut cursor = min_start.max(checkpoint).max(1);
         let shared: Arc<str> = Arc::from(exchange.as_str());
+        let mut in_log: Option<queue::PagedOut> = None;
         while cursor <= head {
-            let page = match events.read_from(&exchange, cursor, SCAN_PAGE).await {
+            let page = match events.read_from(exchange, cursor, SCAN_PAGE).await {
                 Ok(p) => p,
                 // A lost log range must not keep the broker from starting:
                 // its events cannot be delivered; the rest of the log can.
@@ -1887,20 +1899,45 @@ async fn scan_pending(
             }
             for e in page {
                 cursor = e.global_offset + 1;
-                if filters
+                if !filters
                     .iter()
                     .any(|f| f.matches(e.global_offset, &e.routing_key, &e.properties.headers))
                 {
-                    out.push(QueueEntry::for_event(
+                    continue;
+                }
+                if in_log.is_none() && (limit == 0 || out.entries.len() < limit) {
+                    out.entries.push(QueueEntry::for_event(
                         &shared,
                         e.global_offset,
                         e.aggregate_id.as_deref(),
                         e.version,
                     ));
+                    continue;
+                }
+                // Past the limit: count what is still unacknowledged.
+                let p = in_log.get_or_insert_with(|| queue::PagedOut {
+                    exchange: exchange.clone(),
+                    from: e.global_offset,
+                    until: head,
+                    count: 0,
+                });
+                let agg = match e.aggregate_id.as_deref() {
+                    Some(a) => a.to_string(),
+                    None => queue::lane_key(exchange, e.global_offset),
+                };
+                let acked = recovered
+                    .ack_cursors
+                    .get(&(exchange.clone(), agg))
+                    .is_some_and(|&c| e.global_offset <= c);
+                if !acked {
+                    p.count += 1;
                 }
             }
         }
+        // A range with nothing left unacknowledged needs no reading.
+        out.paged_out.extend(in_log.filter(|p| p.count > 0));
     }
+    out.filters = by_exchange;
     Ok(out)
 }
 

@@ -221,7 +221,7 @@ async fn metrics(State(b): State<Broker>) -> Response {
     let queues = b.all_queue_metrics();
     let mut out = String::new();
     type Gauge = (&'static str, &'static str, fn(&QueueMetricsSnapshot) -> u64);
-    let gauges: [Gauge; 9] = [
+    let gauges: [Gauge; 10] = [
         (
             "broker_queue_active_aggregates",
             "Agregados com trabalho pendente ou em voo (fora da quarentena)",
@@ -241,6 +241,11 @@ async fn metrics(State(b): State<Broker>) -> Response {
         ("broker_queue_messages_ready", "Mensagens prontas", |m| {
             m.messages_ready
         }),
+        (
+            "broker_queue_paged_out",
+            "Pending events left in the log past --queue-resident-limit",
+            |m| m.paged_out,
+        ),
         ("broker_queue_consumers", "Consumidores ativos", |m| {
             m.consumers
         }),
