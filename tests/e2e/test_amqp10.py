@@ -116,11 +116,12 @@ def test_publish_pika_consume_amqp10_with_outcomes(broker):
     r = c.create_receiver("/queues/q.x", credit=10)
     got = {}
     first_epoch = None
+    epoch = broker.boot_epoch()
     deadline = time.time() + 10
     while not (got.get("a1-retry") and got.get("a2") and got.get("b1")) and time.time() < deadline:
         msg = r.receive(timeout=5)
         body = bytes(msg.body)
-        assert msg.properties["x-lock-epoch"] >> 32 == 1
+        assert msg.properties["x-lock-epoch"] >> 32 == epoch
         if body == b"a1" and "a1" not in got:
             assert msg.group_id == "a" and msg.group_sequence == 1
             assert msg.subject == "pedido.pago"

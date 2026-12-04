@@ -87,6 +87,12 @@ class BrokerProcess:
         self.kill()
         return self.start()
 
+    def boot_epoch(self) -> int:
+        """Leader epoch of the running broker (single node): the upper half of
+        `x-lock-epoch`. Read it instead of assuming 1: `start()` boots again
+        on a port collision, and every boot increments it."""
+        return int((Path(self.data_dir) / "cluster" / "local_epoch.meta").read_text())
+
     def log(self) -> str:
         try:
             return self.log_path.read_text(errors="replace")[-8000:]

@@ -62,7 +62,9 @@ def test_same_scenario_on_every_connector(make_broker, mode):
     ch.cancel()
     assert seen[:2] == [b"a1", b"a2"]
     time.sleep(0.4)
+    before = b.boot_epoch()
     b.restart()
+    assert b.boot_epoch() > before
     conn = b.connect()
     ch = conn.channel()
     ch.confirm_delivery()
@@ -70,7 +72,7 @@ def test_same_scenario_on_every_connector(make_broker, mode):
     publish(ch, "pedidos.log", "k", b"p2", agg="poison", expected=1)  # quarantined => DLQ
     msgs = drain(ch, "q", 3)
     assert [x for _, _, x in msgs] == [b"a3", b"a4", b"a5"]
-    assert all(p.headers["x-lock-epoch"] >> 32 == 2 for _, p, _ in msgs)
+    assert all(p.headers["x-lock-epoch"] >> 32 == b.boot_epoch() for _, p, _ in msgs)
     dlq = drain(ch, "dlq", 2)
     assert [x for _, _, x in dlq] == [b"p1", b"p2"]
     _, m = b.http("/keda/queues/q")
