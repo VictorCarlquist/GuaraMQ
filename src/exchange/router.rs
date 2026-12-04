@@ -401,18 +401,21 @@ pub fn binding_matches(
     }
 }
 
-/// Binding filter with the first covered offset.
+/// Binding filter with the offsets it covers: from its creation
+/// (`start_offset`) to its removal (`end_offset`, `u64::MAX` while bound).
 #[derive(Clone, Debug)]
 pub struct BindingFilter {
     pub kind: ExchangeKind,
     pub binding_key: String,
     pub arguments: HeaderMap,
     pub start_offset: u64,
+    pub end_offset: u64,
 }
 
 impl BindingFilter {
     pub fn matches(&self, offset: u64, routing_key: &str, headers: &HeaderMap) -> bool {
         offset >= self.start_offset
+            && offset <= self.end_offset
             && binding_matches(
                 self.kind,
                 &self.binding_key,
@@ -471,10 +474,13 @@ mod tests {
             binding_key: "k".into(),
             arguments: h(),
             start_offset: 10,
+            end_offset: 20,
         };
         assert!(!f.matches(9, "k", &h()));
         assert!(f.matches(10, "k", &h()));
         assert!(!f.matches(11, "x", &h()));
+        assert!(f.matches(20, "k", &h()));
+        assert!(!f.matches(21, "k", &h()));
     }
 
     #[test]

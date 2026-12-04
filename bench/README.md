@@ -33,3 +33,14 @@ Release build, `fs_log`, RssAnon growth:
 
 The first column includes the per-event cost of the exchange itself (active segment index),
 which the extra queues do not repeat.
+
+With `--queue-resident-limit` (100000 by default) a queue keeps at most that many pointers in RAM
+and reads the rest back from the log. One queue, one aggregate per event, RssAnon growth minus the
+same run with no queue bound (the exchange's own cost):
+
+| Pending | No limit | Limit 100000 |
+|---|---|---|
+| 100k | 25.7 MiB | 24.1 MiB |
+| 400k | 90.7 MiB | 24.7 MiB |
+
+`queue_memory.py <binary> <events> 0` measures the exchange alone.

@@ -214,6 +214,7 @@ mod tests {
             dead_lettered_total: 0,
             enqueued_total: enq,
             redelivered_total: 0,
+            paged_out: 0,
         }
     }
 

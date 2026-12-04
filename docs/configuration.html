@@ -125,6 +125,10 @@
 <td>Refuse publishes above this disk usage; 101 turns it off</td>
 </tr>
 <tr>
+<td><code>--queue-resident-limit</code> (100000)</td>
+<td>Pending pointers per queue kept in RAM; the rest of the backlog is read back from the log. 0 = no limit (see <a href="queues.html#memory">Memory</a>)</td>
+</tr>
+<tr>
 <td><code>--memory-high-watermark</code> (80% of the cgroup limit)</td>
 <td>Refuse publishes above this memory, in bytes; 0 turns it off (see <a href="queues.html#memory">Memory</a>)</td>
 </tr>

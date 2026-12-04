@@ -51,9 +51,17 @@ The queue gets every matching event from offset 1 on, in order, and then keeps u
 
 ## Memory
 
-The payloads stay in the log, but every pending event costs its queue a pointer in RAM: a few hundred bytes each. A queue nobody consumes keeps growing, and so does the broker.
+The payloads stay in the log. A queue keeps a pointer in RAM for each pending event, a few hundred bytes each, but only up to `--queue-resident-limit` pointers (100000 by default):
 
-To turn that into an error instead of an OOM kill, publishes are refused while the broker's memory (anonymous RSS: heap, not file pages) is above `--memory-high-watermark`:
+- Past the limit, the rest of the backlog stays in the log. The queue only remembers where it starts.
+- As consumers drain the queue below half the limit, it reads the next part back from the log, through its bindings.
+- Order per aggregate is the same as without the limit, and so are restarts: a restart loads at most the limit and counts the rest.
+- `queue.purge` covers the part in the log too, and answers once it is all acknowledged.
+- `broker_queue_messages_ready` counts the whole backlog; `broker_queue_paged_out` counts the part still in the log. While part of the backlog is in the log, `broker_queue_active_aggregates` counts each of those events as a possible aggregate, so autoscaling sees the backlog.
+
+`0` removes the limit: every pending pointer stays in RAM.
+
+The limit is per queue, so many queues with large backlogs still add up. As a last line of defense, publishes are refused while the broker's memory (anonymous RSS: heap, not file pages) is above `--memory-high-watermark`:
 
 - By default the watermark is 80% of the container's cgroup memory limit. Without a limit it is off; set it in bytes, or `0` to turn it off.
 - Refused publishes get `MEMORY_HIGH`: a `basic.nack` with confirms, a channel close (406) without them, and `amqp:resource-limit-exceeded` on AMQP 1.0.

@@ -7,6 +7,7 @@ Scrape `http://<broker>:8080/metrics`. The ones worth a dashboard:
 | Metric | What |
 |---|---|
 | `broker_queue_messages_ready` | Events waiting to be delivered |
+| `broker_queue_paged_out` | Part of them left in the log past `--queue-resident-limit` (see [Memory](queues.html#memory)) |
 | `broker_queue_in_flight` | Events delivered and not acked yet |
 | `broker_queue_active_aggregates` | Aggregates with pending or in-flight work |
 | `broker_queue_consumers` | Consumers per queue |

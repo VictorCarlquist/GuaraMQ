@@ -24,6 +24,9 @@ pub struct QueueMetrics {
     pub enqueued_total: AtomicU64,
     /// Deliveries flagged as redelivered.
     pub redelivered_total: AtomicU64,
+    /// Pending events left in the log past the resident limit (included in
+    /// `messages_ready`).
+    pub paged_out: AtomicU64,
     /// Woken when the queue toggles between idle and active (KEDA push).
     pub changed: tokio::sync::Notify,
 }
@@ -46,6 +49,8 @@ pub struct QueueMetricsSnapshot {
     pub enqueued_total: u64,
     #[serde(default)]
     pub redelivered_total: u64,
+    #[serde(default)]
+    pub paged_out: u64,
 }
 
 impl QueueMetrics {
@@ -66,6 +71,7 @@ impl QueueMetrics {
             dead_lettered_total: l(&self.dead_lettered_total),
             enqueued_total: l(&self.enqueued_total),
             redelivered_total: l(&self.redelivered_total),
+            paged_out: l(&self.paged_out),
         }
     }
 }

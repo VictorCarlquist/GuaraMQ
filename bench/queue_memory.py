@@ -69,8 +69,8 @@ try:
     rss1, anon1 = mem(proc.pid)
     pending = n * fanout
     print(f"events={n} queues={fanout} pending={pending} "
-          f"rss_delta={(rss1 - rss0) / 2**20:.1f} MiB per_pending={(rss1 - rss0) / pending:.0f} B "
-          f"anon_delta={(anon1 - anon0) / 2**20:.1f} MiB per_pending_anon={(anon1 - anon0) / pending:.0f} B")
+          f"rss_delta={(rss1 - rss0) / 2**20:.1f} MiB per_pending={(rss1 - rss0) / max(pending, 1):.0f} B "
+          f"anon_delta={(anon1 - anon0) / 2**20:.1f} MiB per_pending_anon={(anon1 - anon0) / max(pending, 1):.0f} B")
     conn.close()
 finally:
     proc.kill()
