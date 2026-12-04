@@ -167,6 +167,19 @@ fn settings(cfg: &Config) -> BrokerSettings {
     }
 }
 
+/// Memory circuit breaker, shared by every storage mode.
+fn start_memory_guard(cfg: &Config) {
+    use guaramq::storage::memory;
+    let watermark = memory::resolve(cfg.memory_high_watermark);
+    memory::configure(watermark);
+    if watermark > 0 {
+        memory::spawn_monitor(Duration::from_secs(1));
+        tracing::info!(watermark_bytes = watermark, "memory circuit breaker armed");
+    } else {
+        tracing::info!("memory circuit breaker off (no --memory-high-watermark and no cgroup limit)");
+    }
+}
+
 /// SIGINT or SIGTERM (Kubernetes graceful shutdown).
 async fn shutdown_signal() {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -179,6 +192,7 @@ async fn shutdown_signal() {
 
 async fn run(mut cfg: Config) -> Result<(), String> {
     let sec = security(&mut cfg)?;
+    start_memory_guard(&cfg);
     if cfg.storage_backend == "postgres" {
         return run_cluster(cfg, sec).await;
     }

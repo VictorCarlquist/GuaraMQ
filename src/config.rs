@@ -28,6 +28,9 @@ pub struct Config {
     pub max_open_segments: usize,
     pub max_batch_raw_bytes: u32,
     pub disk_circuit_breaker_pct: u8,
+    /// RSS above which publishes are refused; `None` = 80% of the cgroup
+    /// memory limit (off without a limit), `Some(0)` = off.
+    pub memory_high_watermark: Option<u64>,
     pub default_max_retries: u32,
     pub default_ack_timeout_ms: u64,
     pub default_prefetch: u16,
@@ -139,6 +142,7 @@ impl Default for Config {
             max_open_segments: 128,
             max_batch_raw_bytes: 16 * 1024 * 1024,
             disk_circuit_breaker_pct: 85,
+            memory_high_watermark: None,
             default_max_retries: 5,
             default_ack_timeout_ms: 30_000,
             default_prefetch: 1000,
@@ -215,6 +219,7 @@ Opções (ou variáveis GUARAMQ_<NOME>, ex.: GUARAMQ_DATA_DIR):
   --max-open-segments <n>           Pool LRU por exchange (128)
   --max-batch-raw-bytes <bytes>     Teto de RawSize (16777216)
   --disk-circuit-breaker-pct <pct>  Circuit breaker de disco (85; 101 desliga)
+  --memory-high-watermark <bytes>   Recusa publicações acima deste RSS (80% do limite do cgroup; 0 desliga)
   --default-max-retries <n>         x-max-retries padrão (5)
   --default-ack-timeout-ms <ms>     x-ack-timeout-ms padrão (30000)
   --default-prefetch <n>            Limite p/ prefetch_count=0 (1000)
@@ -326,6 +331,7 @@ impl Config {
                 "max-open-segments" => c.max_open_segments = num!(usize),
                 "max-batch-raw-bytes" => c.max_batch_raw_bytes = num!(u32),
                 "disk-circuit-breaker-pct" => c.disk_circuit_breaker_pct = num!(u8),
+                "memory-high-watermark" => c.memory_high_watermark = Some(num!(u64)),
                 "default-max-retries" => c.default_max_retries = num!(u32),
                 "default-ack-timeout-ms" => c.default_ack_timeout_ms = num!(u64),
                 "default-prefetch" => c.default_prefetch = num!(u16),

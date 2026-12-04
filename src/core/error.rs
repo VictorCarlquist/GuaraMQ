@@ -30,6 +30,9 @@ pub enum CoreError {
     MissingAggregateId(String),
     #[error("DISK_FULL - circuit breaker de disco acionado; publicações bloqueadas")]
     DiskFull,
+    /// Process memory is above `--memory-high-watermark`.
+    #[error("MEMORY_HIGH - memory circuit breaker tripped; publishes refused until consumers drain the queues")]
+    MemoryHigh,
     #[error(
         "NO_ACK_NOT_ALLOWED - auto_ack/no_ack=true não é permitido em filas ordenadas por AggregateId"
     )]

@@ -49,6 +49,18 @@ ch.queue_bind("audit", "orders", "order.paid", arguments={"x-replay-from": 1})
 
 The queue gets every matching event from offset 1 on, in order, and then keeps up with new ones. Replays read the log in the background; `--replay-io-limit-mbps` keeps them from hurting live traffic.
 
+## Memory
+
+The payloads stay in the log, but every pending event costs its queue a pointer in RAM: a few hundred bytes each. A queue nobody consumes keeps growing, and so does the broker.
+
+To turn that into an error instead of an OOM kill, publishes are refused while the broker's memory (anonymous RSS: heap, not file pages) is above `--memory-high-watermark`:
+
+- By default the watermark is 80% of the container's cgroup memory limit. Without a limit it is off; set it in bytes, or `0` to turn it off.
+- Refused publishes get `MEMORY_HIGH`: a `basic.nack` with confirms, a channel close (406) without them, and `amqp:resource-limit-exceeded` on AMQP 1.0.
+- Consumers keep being served. Once they drain the queues and memory falls below 90% of the watermark, publishes are accepted again.
+
+Watch `broker_memory_anon_rss_bytes` and alert on `broker_memory_circuit_breaker_tripped` (see [Monitoring](monitoring.html)).
+
 ## Queue arguments
 
 | Argument | Default | What it does |

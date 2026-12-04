@@ -43,11 +43,15 @@ pub struct AckDesc {
     pub from_dlq: bool,
 }
 
+/// Event pointer in a queue. Every pending event of every queue is one of
+/// these in RAM, so the names are shared (`Arc<str>`): an exchange creates
+/// one per event and every target queue, sub-queue key and index points to
+/// the same strings instead of copying them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct QueueEntry {
-    pub exchange: String,
+    pub exchange: Arc<str>,
     pub offset: u64,
-    pub aggregate_id: String,
+    pub aggregate_id: Arc<str>,
     pub version: u64,
     pub retry_count: u32,
     pub redelivered: bool,
@@ -73,22 +77,27 @@ impl QueueEntry {
     /// Pointer for a stored event; events without `AggregateId` go to the
     /// lock-free lane.
     pub fn for_event(
-        exchange: &str,
+        exchange: &Arc<str>,
         offset: u64,
         aggregate_id: Option<&str>,
         version: Option<u64>,
     ) -> Self {
         match aggregate_id {
-            Some(a) => Self::new(exchange, offset, a, version.unwrap_or(0)),
-            None => Self::new(exchange, offset, &lane_key(exchange, offset), 0),
+            Some(a) => Self::new(exchange.clone(), offset, a, version.unwrap_or(0)),
+            None => Self::new(exchange.clone(), offset, lane_key(exchange, offset), 0),
         }
     }
 
-    pub fn new(exchange: &str, offset: u64, aggregate_id: &str, version: u64) -> Self {
+    pub fn new(
+        exchange: impl Into<Arc<str>>,
+        offset: u64,
+        aggregate_id: impl Into<Arc<str>>,
+        version: u64,
+    ) -> Self {
         Self {
-            exchange: exchange.to_string(),
+            exchange: exchange.into(),
             offset,
-            aggregate_id: aggregate_id.to_string(),
+            aggregate_id: aggregate_id.into(),
             version,
             retry_count: 0,
             redelivered: false,
@@ -602,6 +611,7 @@ async fn replay_task(
     to: u64,
     filter: BindingFilter,
 ) {
+    let shared: Arc<str> = Arc::from(exchange.as_str());
     let mut cursor = from;
     while cursor <= to {
         let page = match events.read_from(&exchange, cursor, REPLAY_PAGE).await {
@@ -631,7 +641,7 @@ async fn replay_task(
             cursor = e.global_offset + 1;
             if filter.matches(e.global_offset, &e.routing_key, &e.properties.headers) {
                 entries.push(QueueEntry::for_event(
-                    &exchange,
+                    &shared,
                     e.global_offset,
                     e.aggregate_id.as_deref(),
                     e.version,

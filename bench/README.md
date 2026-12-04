@@ -16,3 +16,20 @@ deployment; after the load the harness checks that every confirmed message is re
 | `results-24p.json` | 24 Pika producers (shows the client bottleneck) |
 
 Interpretation: [`ARCHITECTURE.md` §11](../ARCHITECTURE.md#11-benchmarks).
+
+## Queue memory
+
+```bash
+.venv/bin/python bench/queue_memory.py target/release/guaramq 100000 4
+```
+
+Memory per pending pointer, with no consumers (one aggregate per event, 4 queues = 400k pointers).
+Release build, `fs_log`, RssAnon growth:
+
+| Version | 1 queue | 4 queues |
+|---|---|---|
+| Before shared names (#39) | 1008 B | 760 B |
+| Shared `Arc<str>` names | 570 B | 297 B |
+
+The first column includes the per-event cost of the exchange itself (active segment index),
+which the extra queues do not repeat.

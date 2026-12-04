@@ -92,6 +92,15 @@
 </code></pre></div>
 
 <p>The queue gets every matching event from offset 1 on, in order, and then keeps up with new ones. Replays read the log in the background; <code>--replay-io-limit-mbps</code> keeps them from hurting live traffic.</p>
+<h2 id="memory">Memory<a class="anchor" href="#memory" title="Permanent link">#</a></h2>
+<p>The payloads stay in the log, but every pending event costs its queue a pointer in RAM: a few hundred bytes each. A queue nobody consumes keeps growing, and so does the broker.</p>
+<p>To turn that into an error instead of an OOM kill, publishes are refused while the broker's memory (anonymous RSS: heap, not file pages) is above <code>--memory-high-watermark</code>:</p>
+<ul>
+<li>By default the watermark is 80% of the container's cgroup memory limit. Without a limit it is off; set it in bytes, or <code>0</code> to turn it off.</li>
+<li>Refused publishes get <code>MEMORY_HIGH</code>: a <code>basic.nack</code> with confirms, a channel close (406) without them, and <code>amqp:resource-limit-exceeded</code> on AMQP 1.0.</li>
+<li>Consumers keep being served. Once they drain the queues and memory falls below 90% of the watermark, publishes are accepted again.</li>
+</ul>
+<p>Watch <code>broker_memory_anon_rss_bytes</code> and alert on <code>broker_memory_circuit_breaker_tripped</code> (see <a href="monitoring.html">Monitoring</a>).</p>
 <h2 id="queue-arguments">Queue arguments<a class="anchor" href="#queue-arguments" title="Permanent link">#</a></h2>
 <table>
 <thead>
@@ -139,7 +148,7 @@
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/queues.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="exchanges.html"><span>Previous</span>Exchanges are logs</a><a class="next" href="delivery.html"><span>Next</span>Delivery and acknowledgements</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#one-sub-queue-per-aggregate">One sub-queue per aggregate</a></li><li><a href="#dispatch-modes">Dispatch modes</a></li><li><a href="#events-without-an-aggregate">Events without an aggregate</a></li><li><a href="#replaying-history">Replaying history</a></li><li><a href="#queue-arguments">Queue arguments</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#one-sub-queue-per-aggregate">One sub-queue per aggregate</a></li><li><a href="#dispatch-modes">Dispatch modes</a></li><li><a href="#events-without-an-aggregate">Events without an aggregate</a></li><li><a href="#replaying-history">Replaying history</a></li><li><a href="#memory">Memory</a></li><li><a href="#queue-arguments">Queue arguments</a></li></ul></aside>
 </div>
 <footer class="foot">GuaraMQ is open source. Found something wrong? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Open an issue</a> ;)</footer>
 

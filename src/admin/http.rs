@@ -297,6 +297,16 @@ async fn metrics(State(b): State<Broker>) -> Response {
         "broker_disk_circuit_breaker_tripped {}",
         disk.is_tripped() as u8
     );
+    let _ = writeln!(out, "# TYPE broker_memory_anon_rss_bytes gauge");
+    let _ = writeln!(out, "broker_memory_anon_rss_bytes {}", crate::storage::memory::rss_bytes());
+    let _ = writeln!(out, "# TYPE broker_memory_high_watermark_bytes gauge");
+    let _ = writeln!(out, "broker_memory_high_watermark_bytes {}", crate::storage::memory::watermark());
+    let _ = writeln!(out, "# TYPE broker_memory_circuit_breaker_tripped gauge");
+    let _ = writeln!(
+        out,
+        "broker_memory_circuit_breaker_tripped {}",
+        crate::storage::memory::is_tripped() as u8
+    );
     let _ = writeln!(out, "# TYPE broker_leader_epoch gauge");
     let _ = writeln!(out, "broker_leader_epoch {}", b.leader_epoch());
     ([("content-type", "text/plain; version=0.0.4")], out).into_response()

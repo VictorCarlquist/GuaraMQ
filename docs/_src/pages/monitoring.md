@@ -18,11 +18,12 @@ Scrape `http://<broker>:8080/metrics`. The ones worth a dashboard:
 | `broker_exchange_lost_ranges` | Missing log ranges (see [Log integrity](integrity.html)) |
 | `broker_exchange_writes_blocked` | Exchanges refusing writes until an operator decides |
 | `broker_disk_usage_pct`, `broker_disk_circuit_breaker_tripped` | Disk |
+| `broker_memory_anon_rss_bytes`, `broker_memory_high_watermark_bytes`, `broker_memory_circuit_breaker_tripped` | Memory (see [Memory](queues.html#memory)) |
 | `broker_leader_epoch` | Current leadership epoch |
 | `broker_raft_group_leader`, `broker_raft_group_term`, `broker_raft_groups_led` | Raft groups |
 | `broker_router_forwarded_total`, `broker_router_resubscribed_total` | Multi-Raft routing |
 
-Alert on `broker_queue_quarantined_aggregates > 0` and on `broker_exchange_writes_blocked > 0`: both mean someone is waiting.
+Alert on `broker_queue_quarantined_aggregates > 0` and on `broker_exchange_writes_blocked > 0`: both mean someone is waiting. Alert on `broker_disk_circuit_breaker_tripped` and `broker_memory_circuit_breaker_tripped` too: while either is 1, publishes are refused.
 
 ## KEDA
 

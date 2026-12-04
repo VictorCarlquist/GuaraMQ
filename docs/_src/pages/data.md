@@ -145,6 +145,7 @@ What matters here:
 - **No network filesystems** (NFS, EFS, SMB): fsync on them is slow, and their locking and consistency are not what a log expects.
 - **One broker per directory.** Two brokers on the same data directory corrupt it, and nothing stops you from doing it.
 - **Leave room**: above 85% disk usage (`--disk-circuit-breaker-pct`) publishes are refused until there is space again. Alert on `broker_disk_usage_pct` (see [Monitoring](monitoring.html)).
+- **Set a memory limit**: pending queue pointers live in RAM. With a container memory limit, publishes are refused at 80% of it instead of the broker being OOM-killed (see [Memory](queues.html#memory)).
 
 ## Backups
 
