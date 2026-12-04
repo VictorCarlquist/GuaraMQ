@@ -217,6 +217,29 @@ def test_chart_series_are_sampled_server_side(broker):
     assert "q" in latest["queues"] and "pedidos.log" in latest["exchanges"]
 
 
+def test_default_exchange_detail_apis(broker):
+    """The console's detail page of the default exchange (#35): its empty name
+    leaves an empty path segment, so the chart series has its own route."""
+    conn = broker.connect()
+    ch = conn.channel()
+    ch.queue_declare("dq", durable=True)
+    ch.confirm_delivery()
+    for v in range(3):
+        publish(ch, "", "dq", b'{"n": 1}', agg="d1", expected=v)
+    conn.close()
+    assert len(get(broker, "/admin/exchanges//events?limit=10")["events"]) == 3
+    get(broker, "/admin/exchanges//storage")
+    deadline = time.time() + 20
+    series = []
+    while time.time() < deadline:
+        series = get(broker, "/admin/stats/exchanges/")["series"]
+        if series:
+            break
+        time.sleep(1)
+    assert series, "two samples (5 s apart) produce the first point"
+    assert series[-1]["head"] == 3
+
+
 def test_headers_exchange_bindings_and_routing_are_visible(broker):
     conn = broker.connect()
     ch = conn.channel()

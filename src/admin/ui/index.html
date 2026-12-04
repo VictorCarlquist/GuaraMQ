@@ -206,11 +206,11 @@ let refreshTimer = null;
 let current = null;
 function route() {
   const h = location.hash.slice(1) || "/";
-  const parts = h.split("/").filter(Boolean).map(decodeURIComponent);
-  const section = !parts.length ? "home" : parts[0] === "x" || parts[0] === "exchanges" ? "exchanges" : parts[0] === "q" || parts[0] === "queues" ? "queues" : parts[0];
+  const parts = h.replace(/^\//, "").split("/").map(decodeURIComponent);
+  const section = !parts[0] ? "home" : parts[0] === "x" || parts[0] === "exchanges" ? "exchanges" : parts[0] === "q" || parts[0] === "queues" ? "queues" : parts[0];
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("on", a.dataset.nav === section));
   closeDrawer();
-  if (parts[0] === "x" && parts[1]) current = exchangeView(parts[1], parts[2] === "e" ? Number(parts[3]) : null, Number(parts[4] || 0));
+  if (parts[0] === "x" && parts.length > 1) current = exchangeView(parts[1], parts[2] === "e" ? Number(parts[3]) : null, Number(parts[4] || 0));
   else if (parts[0] === "q" && parts[1]) current = queueView(parts[1], parts[2]);
   else if (parts[0] === "cluster") current = clusterView();
   else if (parts[0] === "groups") current = groupsView();
@@ -614,7 +614,8 @@ async function showEvent(exchange, partition, offset, tr) {
   if (ta) ta.onclick = (ev) => {
     ev.preventDefault();
     closeDrawer();
-    if (!location.hash.startsWith(`#/x/${enc(exchange)}`)) location.hash = `#/x/${enc(exchange)}`;
+    const page = `#/x/${enc(exchange)}`;
+    if (location.hash !== page && !location.hash.startsWith(`${page}/`)) location.hash = page;
     setTimeout(() => { const a = $("#agg"); if (a) { a.value = e.aggregate_id; $("#fromVersion").value = ""; $("#go").onclick(); } }, 150);
   };
 }
