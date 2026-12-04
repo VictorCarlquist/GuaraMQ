@@ -32,7 +32,17 @@ ch.exchange_declare("orders", "direct", durable=True,
 
 `0` turns it off. In front of the index there is an in-memory cache per exchange (`--idempotency-cache-capacity`, 100000 ids by default).
 
-!!! note
-    On the PostgreSQL connector, reusing a message id on the same aggregate after the window is a conflict (a `UNIQUE` constraint), not a new event.
+## One id, one event
+
+A message id names one event. Reusing it on the same aggregate for a *new* event (another `x-expected-version`, or no version after the window) is a producer bug, and the broker refuses it with a nack (`PRECONDITION_FAILED`, "x-message-id ... already used by version N of aggregate ..."). Only that publish fails; the others of the same group commit are written normally.
+
+How long the broker can catch a reuse depends on the connector:
+
+| Connector | Reuse refused |
+|---|---|
+| PostgreSQL | Always (a `UNIQUE (exchange, aggregate_id, message_id)` constraint) |
+| fs_log, embedded_kv, hybrid | While the id is in the in-memory cache or, for publishes without `x-expected-version`, in the window. After that it is written as a new event |
+
+Use a fresh id (a UUID) for every new event, and the same id only to retry it.
 
 Next: [exchange types and routing](routing.html).

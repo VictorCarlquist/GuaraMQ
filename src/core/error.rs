@@ -59,7 +59,9 @@ impl From<StorageError> for CoreError {
             },
             StorageError::DiskFull => CoreError::DiskFull,
             StorageError::NotLeader => CoreError::NotLeader(e_not_leader()),
-            StorageError::Unsupported(m) => CoreError::PreconditionFailed(m),
+            StorageError::Unsupported(m) | StorageError::MessageIdReused(m) => {
+                CoreError::PreconditionFailed(m)
+            }
             e @ (StorageError::DataLoss { .. } | StorageError::WritesBlocked(_)) => {
                 CoreError::PreconditionFailed(e.to_string())
             }

@@ -139,6 +139,11 @@ fn db_err(e: sqlx::Error) -> StorageError {
     if let sqlx::Error::Database(d) = &e
         && d.code().as_deref() == Some("23505")
     {
+        if d.constraint() == Some("events_message_id") {
+            return StorageError::MessageIdReused(
+                "x-message-id already used by another event of this aggregate".into(),
+            );
+        }
         return StorageError::VersionConflict {
             aggregate_id: d.constraint().unwrap_or("unique").to_string(),
             expected: 0,
