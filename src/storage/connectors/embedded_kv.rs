@@ -9,7 +9,6 @@
 //! It is also the state backend of the `hybrid` connector (fs_log events +
 //! KV queue state/topology).
 
-use crate::queue::LANE_PREFIX;
 use crate::storage::traits::{
     AggregateQueueState, AggregateSnapshot, AppendReceipt, DlqEntry, EventLogStore,
     ExchangeStorageOptions, MessageHit, MessageKey, NewEvent, QueueRecoveredState, QueueStateChange, QueueStateStore,
@@ -948,14 +947,13 @@ impl QueueStateStore for KvQueueState {
                                     .unwrap_or(0)
                                     .max(*offset);
                                 checkpoints.insert(key, cp).map_err(kv_err)?;
+                                // Cursors below the checkpoint are never needed
+                                // again (see `prune_cursors`). Keys of this
+                                // queue and exchange sort between these bounds.
                                 let ex = exchange.as_str();
+                                let past = format!("{ex}\0");
                                 cursors
-                                    .retain(|(qq, e, a), off| {
-                                        !(qq == q
-                                            && e == ex
-                                            && a.starts_with(LANE_PREFIX)
-                                            && off < cp)
-                                    })
+                                    .retain_in((q, ex, "")..(q, past.as_str(), ""), |_, off| off >= cp)
                                     .map_err(kv_err)?;
                             }
                         }
@@ -1233,8 +1231,18 @@ mod tests {
                     },
                     QueueStateChange::Ack {
                         exchange: "e".into(),
-                        aggregate_id: format!("{LANE_PREFIX}e:3"),
+                        aggregate_id: format!("{}e:3", crate::queue::LANE_PREFIX),
                         offset: 3,
+                    },
+                    QueueStateChange::Ack {
+                        exchange: "e".into(),
+                        aggregate_id: "z".into(),
+                        offset: 8,
+                    },
+                    QueueStateChange::Ack {
+                        exchange: "e2".into(),
+                        aggregate_id: "y".into(),
+                        offset: 1,
                     },
                     QueueStateChange::Checkpoint {
                         exchange: "e".into(),
@@ -1269,7 +1277,11 @@ mod tests {
             .load_recovered_state("q")
             .await
             .unwrap();
-        assert_eq!(st.ack_cursors.len(), 1);
+        // Below the checkpoint of `e` (5): "a"@4 and the lane are pruned;
+        // "z"@8 and the other exchange's cursor stay.
+        assert_eq!(st.ack_cursors.len(), 2);
+        assert_eq!(st.ack_cursors[&("e".to_string(), "z".to_string())], 8);
+        assert_eq!(st.ack_cursors[&("e2".to_string(), "y".to_string())], 1);
         assert_eq!(st.retries.len(), 1);
         assert_eq!(st.aggregate_states["b"], AggregateQueueState::DrainingDLQ);
         assert!(st.dlq_entries["b"][0].copied);

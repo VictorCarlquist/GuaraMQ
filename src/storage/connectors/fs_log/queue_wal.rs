@@ -74,6 +74,8 @@ impl QueueWal {
             applied += changes.len();
             pos += 8 + len;
         }
+        // Snapshots written before #47 still hold every cursor.
+        state.prune_below_checkpoints();
         let file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -298,6 +300,39 @@ mod tests {
         let s = FsQueueStateStore::new(d.path(), 10).unwrap();
         let st = s.load_recovered_state("q").await.unwrap();
         assert_eq!(st.ack_cursors[&("ex".to_string(), "a".to_string())], 25);
+    }
+
+    #[tokio::test]
+    async fn cursors_below_the_checkpoint_are_pruned() {
+        let d = tempfile::tempdir().unwrap();
+        let checkpoint = |offset| QueueStateChange::Checkpoint {
+            exchange: "ex".into(),
+            offset,
+        };
+        {
+            let s = FsQueueStateStore::new(d.path(), 1000).unwrap();
+            s.apply("q", vec![ack("a", 3), ack("b", 9), checkpoint(5)]).await.unwrap();
+        }
+        let s = FsQueueStateStore::new(d.path(), 1000).unwrap();
+        let st = s.load_recovered_state("q").await.unwrap();
+        assert_eq!(st.ack_cursors.len(), 1);
+        assert_eq!(st.ack_cursors[&("ex".to_string(), "b".to_string())], 9);
+    }
+
+    #[tokio::test]
+    async fn snapshot_from_before_pruning_is_pruned_on_load() {
+        let d = tempfile::tempdir().unwrap();
+        let mut old = QueueRecoveredState::default();
+        for i in 0..100u64 {
+            old.ack_cursors.insert(("ex".into(), format!("a{i}")), i + 1);
+        }
+        old.checkpoints.insert("ex".into(), 90);
+        let snaps = d.path().join("q").join("snapshots");
+        fs::create_dir_all(&snaps).unwrap();
+        fs::write(snaps.join(SNAPSHOT_FILE), postcard::to_stdvec(&old).unwrap()).unwrap();
+        let s = FsQueueStateStore::new(d.path(), 1000).unwrap();
+        let st = s.load_recovered_state("q").await.unwrap();
+        assert_eq!(st.ack_cursors.len(), 11, "offsets 90..=100 stay");
     }
 
     #[tokio::test]

@@ -20,7 +20,6 @@
 
 use crate::core::message::MessageProperties;
 use crate::core::value::{FieldValue, HeaderMap};
-use crate::queue::LANE_PREFIX;
 use crate::storage::traits::{
     AggregateQueueState, AggregateSnapshot, AppendReceipt, DlqEntry, EventLogStore,
     ExchangeStorageOptions, MessageHit, MessageKey, NewEvent, QueueRecoveredState, QueueStateChange, QueueStateStore,
@@ -903,15 +902,15 @@ impl QueueStateStore for PostgresQueueState {
                     .execute(&mut *tx)
                     .await
                     .map_err(db_err)?;
-                    // Lock-free lane cursors below the checkpoint are never needed again.
+                    // Cursors below the checkpoint are never needed again
+                    // (see `prune_cursors`).
                     sqlx::query(
                         "DELETE FROM queue_cursors WHERE queue_name = $1 AND exchange_name = $2 \
-                         AND starts_with(aggregate_id, $3) AND last_ack_offset < \
+                         AND last_ack_offset < \
                          (SELECT global_offset FROM queue_checkpoints WHERE queue_name = $1 AND exchange_name = $2)",
                     )
                     .bind(queue)
                     .bind(exchange)
-                    .bind(LANE_PREFIX)
                 }
             };
             q.execute(&mut *tx).await.map_err(db_err)?;
@@ -922,7 +921,13 @@ impl QueueStateStore for PostgresQueueState {
     async fn load_recovered_state(&self, queue: &str) -> Result<QueueRecoveredState, StorageError> {
         let pool = &self.db.hot;
         let mut st = QueueRecoveredState::default();
-        for r in sqlx::query("SELECT exchange_name, aggregate_id, last_ack_offset FROM queue_cursors WHERE queue_name = $1")
+        // Cursors below the checkpoint are not needed (rows written before
+        // every checkpoint pruned them stay until the next one).
+        for r in sqlx::query(
+            "SELECT c.exchange_name, c.aggregate_id, c.last_ack_offset FROM queue_cursors c \
+             LEFT JOIN queue_checkpoints k ON k.queue_name = c.queue_name AND k.exchange_name = c.exchange_name \
+             WHERE c.queue_name = $1 AND c.last_ack_offset >= COALESCE(k.global_offset, 0)",
+        )
             .bind(queue)
             .fetch_all(pool)
             .await
@@ -1205,8 +1210,13 @@ mod tests {
                 },
                 QueueStateChange::Ack {
                     exchange: "e".into(),
-                    aggregate_id: format!("{LANE_PREFIX}e:4"),
+                    aggregate_id: format!("{}e:4", crate::queue::LANE_PREFIX),
                     offset: 4,
+                },
+                QueueStateChange::Ack {
+                    exchange: "e".into(),
+                    aggregate_id: "z".into(),
+                    offset: 8,
                 },
                 QueueStateChange::Checkpoint {
                     exchange: "e".into(),
@@ -1220,9 +1230,9 @@ mod tests {
         assert_eq!(
             st.ack_cursors.len(),
             1,
-            "lane cursor below checkpoint is pruned"
+            "cursors below the checkpoint (aggregate and lane) are pruned"
         );
-        assert_eq!(st.ack_cursors[&("e".to_string(), "a".to_string())], 5);
+        assert_eq!(st.ack_cursors[&("e".to_string(), "z".to_string())], 8);
         assert_eq!(st.retries[&("e".to_string(), 9)], 2);
         assert_eq!(st.aggregate_states["b"], AggregateQueueState::Quarantined);
         assert!(st.dlq_entries["b"][0].copied);

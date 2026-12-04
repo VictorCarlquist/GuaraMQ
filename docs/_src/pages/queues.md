@@ -49,6 +49,8 @@ ch.queue_bind("audit", "orders", "order.paid", arguments={"x-replay-from": 1})
 
 The queue gets every matching event from offset 1 on, in order, and then keeps up with new ones. Replays read the log in the background; `--replay-io-limit-mbps` keeps them from hurting live traffic.
 
+On a queue that already consumed part of that history, the replay delivers it again: a queue does not remember every event it acknowledged, only what it still has pending.
+
 ## Memory
 
 The payloads stay in the log. A queue keeps a pointer in RAM for each pending event, a few hundred bytes each, but only up to `--queue-resident-limit` pointers (100000 by default):
@@ -59,7 +61,7 @@ The payloads stay in the log. A queue keeps a pointer in RAM for each pending ev
 - `queue.purge` covers the part in the log too, and answers once it is all acknowledged.
 - `broker_queue_messages_ready` counts the whole backlog; `broker_queue_paged_out` counts the part still in the log. While part of the backlog is in the log, `broker_queue_active_aggregates` counts each of those events as a possible aggregate, so autoscaling sees the backlog.
 
-`0` removes the limit: every pending pointer stays in RAM.
+`0` removes the limit: every pending pointer stays in RAM. Acknowledged events cost nothing once the queue moves past them, however many aggregates it has consumed.
 
 The limit is per queue, so many queues with large backlogs still add up. As a last line of defense, publishes are refused while the broker's memory (anonymous RSS: heap, not file pages) is above `--memory-high-watermark`:
 

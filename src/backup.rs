@@ -980,9 +980,9 @@ mod tests {
         assert_eq!(rr.heads, vec![("orders".to_string(), 20)]);
         assert_eq!(d.events.latest_global_offset("orders").await.unwrap(), 20);
         let st = d.queues.load_recovered_state("q").await.unwrap();
-        assert_eq!(st.ack_cursors.get(&("orders".into(), "a2".into())), Some(&20));
-        assert_eq!(st.ack_cursors.get(&("orders".into(), "a1".into())), Some(&9));
-        assert!(!st.ack_cursors.contains_key(&("orders".into(), crate::queue::lane_key("orders", 44))));
+        // Cursors are clamped to the cut (see `clamp_cursors_to_the_cut`),
+        // so all of them end below the restored checkpoint (21): pruned.
+        assert!(st.ack_cursors.is_empty(), "{:?}", st.ack_cursors);
         assert!(st.retries.contains_key(&("orders".into(), 3)) && !st.retries.contains_key(&("orders".into(), 30)));
         assert_eq!(st.checkpoints.get("orders"), Some(&21));
         let topo = d.topology.load().await.unwrap();
@@ -991,6 +991,26 @@ mod tests {
         let v = d.events.latest_version("orders", "a0").await.unwrap().unwrap();
         let r = d.events.append("orders", vec![ev("a0", v + 1, "k")]).await.unwrap();
         assert_eq!(r[0].global_offset, 21);
+    }
+
+    #[test]
+    fn clamp_cursors_to_the_cut() {
+        let mut st = QueueRecoveredState::default();
+        let lane = |o| crate::queue::lane_key("orders", o);
+        st.ack_cursors.insert(("orders".into(), "a2".into()), 45);
+        st.ack_cursors.insert(("orders".into(), "a1".into()), 9);
+        st.ack_cursors.insert(("orders".into(), lane(44)), 44);
+        st.ack_cursors.insert(("orders".into(), lane(10)), 10);
+        st.ack_cursors.insert(("gone".into(), "x".into()), 3);
+        st.checkpoints.insert("orders".into(), 35);
+        let st = clamp_state(st, &HashMap::from([("orders".to_string(), 20)]));
+        let c = |agg: &str| st.ack_cursors.get(&("orders".to_string(), agg.to_string())).copied();
+        assert_eq!(c("a2"), Some(20), "past the cut: every restored event was acked");
+        assert_eq!(c("a1"), Some(9));
+        assert_eq!(c(&lane(44)), None, "lane past the cut");
+        assert_eq!(c(&lane(10)), Some(10));
+        assert!(!st.ack_cursors.contains_key(&("gone".to_string(), "x".to_string())));
+        assert_eq!(st.checkpoints["orders"], 21);
     }
 
     #[tokio::test]
