@@ -74,7 +74,7 @@
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span><span class="s2">&quot;localhost:8080/admin/exchanges/accounts/aggregates/acc-7?from_version=1&amp;limit=100&quot;</span>
 </code></pre></div>
 
-<p>Aggregates can also have a snapshot (<code>PUT /admin/exchanges/{x}/aggregates/{id}/snapshot</code>): reading returns the latest snapshot plus the events after it. Snapshots are a cache: you can always rebuild them from the events.</p>
+<p>Aggregates can also have a snapshot (<code>PUT /admin/exchanges/{x}/aggregates/{id}/snapshot</code>): reading returns the latest snapshot plus the events after it. Snapshots are a cache: you can always rebuild them from the events. Request and response formats: <a href="admin-api.html#aggregate-snapshots">aggregate snapshots</a>.</p>
 <h2 id="storage-options-per-exchange">Storage options per exchange<a class="anchor" href="#storage-options-per-exchange" title="Permanent link">#</a></h2>
 <p>These are exchange arguments (set them on <code>exchange.declare</code>):</p>
 <table>

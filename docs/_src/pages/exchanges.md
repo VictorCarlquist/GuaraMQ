@@ -39,7 +39,7 @@ The broker keeps an index of the events of each aggregate, so you can rebuild on
 curl "localhost:8080/admin/exchanges/accounts/aggregates/acc-7?from_version=1&limit=100"
 ```
 
-Aggregates can also have a snapshot (`PUT /admin/exchanges/{x}/aggregates/{id}/snapshot`): reading returns the latest snapshot plus the events after it. Snapshots are a cache: you can always rebuild them from the events.
+Aggregates can also have a snapshot (`PUT /admin/exchanges/{x}/aggregates/{id}/snapshot`): reading returns the latest snapshot plus the events after it. Snapshots are a cache: you can always rebuild them from the events. Request and response formats: [aggregate snapshots](admin-api.html#aggregate-snapshots).
 
 ## Storage options per exchange
 

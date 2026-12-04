@@ -37,6 +37,54 @@ curl -u admin:secret localhost:8080/admin/overview
 | `GET /admin/exchanges/{x}/storage` | Log integrity: state and lost ranges |
 | `POST /admin/exchanges/{x}/storage/accept-loss` | Acknowledge lost ranges ([Log integrity](integrity.html)) |
 
+### Aggregate snapshots
+
+A snapshot is the state of an aggregate at a version, computed by your application. The broker only stores it, so reads can start from it instead of from the first event.
+
+Save one:
+
+```bash
+curl -X PUT localhost:8080/admin/exchanges/accounts/aggregates/acc-7/snapshot \
+  -H 'Content-Type: application/json' \
+  -d '{"version": 120, "payload": {"balance": 4200, "status": "active"}}'
+```
+
+```json
+{"exchange": "accounts", "aggregate_id": "acc-7", "version": 120}
+```
+
+- `version` (required): the version of the last event the snapshot includes. It must be between 1 and the aggregate's current version; otherwise the answer is `400`. An unknown exchange is `404`.
+- `payload` (required):
+    - any JSON value (object, array, number...) is stored as JSON, and `content_type` defaults to `application/json`;
+    - a JSON string is stored as its UTF-8 bytes, with the `content_type` you give (for example `text/plain`, or XML). Binary is not decoded: send base64 in a string if you need it, and decode it yourself.
+- `content_type` (optional): see above.
+- A new snapshot replaces the previous one of the aggregate.
+
+Read the aggregate:
+
+```bash
+curl localhost:8080/admin/exchanges/accounts/aggregates/acc-7
+```
+
+```json
+{
+  "exchange": "accounts",
+  "aggregate_id": "acc-7",
+  "snapshot": {"version": 120, "content_type": "application/json",
+               "payload": {"balance": 4200, "status": "active"}},
+  "events": [
+    {"global_offset": 9812, "version": 121, "routing_key": "account.debited",
+     "timestamp_ms": 1764720000000, "message_id": "m-121",
+     "content_type": "application/json", "payload": {"amount": 200}}
+  ]
+}
+```
+
+- Without `from_version`, the answer has the latest snapshot (or `null`) and the events after it.
+- With `from_version`, the snapshot is skipped (`null`) and events start at that version, so `from_version=1` rebuilds from the beginning.
+- `limit`: events per call, 1000 by default, 100000 at most. Ask again with `from_version` = last version + 1 to read the rest.
+- Payloads are shown as JSON when the content type is JSON, as a string when they are UTF-8 text, and as `{"hex": "..."}` otherwise.
+
 ## Queues
 
 | Route | What |
