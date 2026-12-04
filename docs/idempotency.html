@@ -84,15 +84,33 @@
 </code></pre></div>
 
 <p><code>0</code> turns it off. In front of the index there is an in-memory cache per exchange (<code>--idempotency-cache-capacity</code>, 100000 ids by default).</p>
-<div class="admonition note">
-<p class="admonition-title">Note</p>
-<p>On the PostgreSQL connector, reusing a message id on the same aggregate after the window is a conflict (a <code>UNIQUE</code> constraint), not a new event.</p>
-</div>
+<h2 id="one-id-one-event">One id, one event<a class="anchor" href="#one-id-one-event" title="Permanent link">#</a></h2>
+<p>A message id names one event. Reusing it on the same aggregate for a <em>new</em> event (another <code>x-expected-version</code>, or no version after the window) is a producer bug, and the broker refuses it with a nack (<code>PRECONDITION_FAILED</code>, "x-message-id ... already used by version N of aggregate ..."). Only that publish fails; the others of the same group commit are written normally.</p>
+<p>How long the broker can catch a reuse depends on the connector:</p>
+<table>
+<thead>
+<tr>
+<th>Connector</th>
+<th>Reuse refused</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PostgreSQL</td>
+<td>Always (a <code>UNIQUE (exchange, aggregate_id, message_id)</code> constraint)</td>
+</tr>
+<tr>
+<td>fs_log, embedded_kv, hybrid</td>
+<td>While the id is in the in-memory cache or, for publishes without <code>x-expected-version</code>, in the window. After that it is written as a new event</td>
+</tr>
+</tbody>
+</table>
+<p>Use a fresh id (a UUID) for every new event, and the same id only to retry it.</p>
 <p>Next: <a href="routing.html">exchange types and routing</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/idempotency.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="dead-letters.html"><span>Previous</span>Dead letters and redrive</a><a class="next" href="routing.html"><span>Next</span>Exchange types and routing</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#how-a-retry-is-recognized">How a retry is recognized</a></li><li><a href="#the-window">The window</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#how-a-retry-is-recognized">How a retry is recognized</a></li><li><a href="#the-window">The window</a></li><li><a href="#one-id-one-event">One id, one event</a></li></ul></aside>
 </div>
 <footer class="foot">GuaraMQ is open source. Found something wrong? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Open an issue</a> ;)</footer>
 

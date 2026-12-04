@@ -40,6 +40,10 @@ pub enum StorageError {
     WritesBlocked(String),
     #[error("serialização: {0}")]
     Codec(String),
+    /// An aggregate-scoped `x-message-id` already names another event of the
+    /// aggregate (the PostgreSQL `UNIQUE (exchange, aggregate_id, message_id)`).
+    #[error("{0}")]
+    MessageIdReused(String),
 }
 
 impl From<std::io::Error> for StorageError {

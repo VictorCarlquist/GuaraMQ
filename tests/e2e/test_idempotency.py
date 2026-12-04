@@ -6,6 +6,7 @@ persistent index — across restarts, SIGKILL and Raft failover.
 """
 
 import signal
+import threading
 import time
 import uuid
 
@@ -68,9 +69,9 @@ def test_aggregate_retry_survives_cache_eviction_and_sigkill(make_broker, mode):
 def test_expected_version_retry_is_recognized_after_the_window(make_broker, mode):
     """With x-expected-version the retry is checked against the aggregate's
     `expected + 1` event, so it is recognized even after the message-id
-    index forgot it. Without it, the window decides: a new event, or a Nack
-    on Postgres, whose spec-mandated UNIQUE constraint forbids reusing the
-    id on the aggregate."""
+    index forgot it. Without it, once the window expired it is no longer a
+    retry: a reuse of the id, refused while the broker remembers the id and,
+    on Postgres, forever (spec-mandated UNIQUE constraint)."""
     args, ex_args = backend_args(mode)
     b = make_broker(*args, *TINY_CACHE)
     conn = b.connect()
@@ -89,14 +90,20 @@ def test_expected_version_retry_is_recognized_after_the_window(make_broker, mode
     publish(ch, "pedidos.log", "k", b"p1-v1", agg="p1", expected=0, msg_id=mid)  # idempotent ACK
     with pytest.raises(NackError):  # a different producer is still a real conflict
         publish(ch, "pedidos.log", "k", b"other", agg="p1", expected=0, msg_id=str(uuid.uuid4()))
-    # No version and the window expired: no longer recognized as a retry.
+    # No version and the window expired: not a retry. The idempotent ACK
+    # above put the id back in the cache, so every connector refuses it.
+    with pytest.raises(NackError):
+        publish(ch, "pedidos.log", "k", b"p1-v1", agg="p1", msg_id=mid)
+    publish(ch, "pedidos.log", "k", b"filler2", agg="f", msg_id=str(uuid.uuid4()))  # evict it
+    # Forgotten by the cache and outside the window: only the Postgres
+    # constraint still knows it; the other connectors write a new event.
     if mode == "postgres-single":
         with pytest.raises(NackError):
             publish(ch, "pedidos.log", "k", b"p1-v1", agg="p1", msg_id=mid)
-        expected = ["filler", "p1-v1"]
+        expected = ["filler", "filler2", "p1-v1"]
     else:
         publish(ch, "pedidos.log", "k", b"p1-v1", agg="p1", msg_id=mid)
-        expected = ["filler", "p1-v1", "p1-v1"]
+        expected = ["filler", "filler2", "p1-v1", "p1-v1"]
     ch = conn.channel()
     got = bodies(ch, "q")
     assert got == sorted(expected), got
@@ -136,6 +143,87 @@ def test_aggregate_less_retry_deduplicated_within_window(make_broker, mode):
     assert bodies(ch, "q.lane") == sorted(["L1", "n0", "n1", "n2", "anon", "anon"])
     assert bodies(ch, "q.short") == ["S1", "S1"]
     conn.close()
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_message_id_reused_for_a_new_transition_is_refused(make_broker, mode):
+    """Same id, same aggregate, another expected version: not a retry. Every
+    connector refuses it while the broker remembers the id (PostgreSQL also
+    has the UNIQUE constraint), instead of fs_log writing it."""
+    args, ex_args = backend_args(mode)
+    b = make_broker(*args)
+    conn = b.connect()
+    ch = conn.channel()
+    declare(ch, ex_args)
+    ch.confirm_delivery()
+    mid = str(uuid.uuid4())
+    publish(ch, "pedidos.log", "k", b"v1", agg="p1", expected=0, msg_id=mid)
+    with pytest.raises(NackError):
+        publish(ch, "pedidos.log", "k", b"v2", agg="p1", expected=1, msg_id=mid)
+    publish(ch, "pedidos.log", "k", b"v1", agg="p1", expected=0, msg_id=mid)  # a real retry
+    publish(ch, "pedidos.log", "k", b"v2", agg="p1", expected=1, msg_id=str(uuid.uuid4()))
+    conn.close()
+    status, agg = b.http("/admin/exchanges/pedidos.log/aggregates/p1")
+    assert status == 200 and [e["payload"] for e in agg["events"]] == ["v1", "v2"], agg
+
+
+@pytest.mark.skipif("postgres-single" not in MODES, reason="needs PostgreSQL")
+def test_postgres_reuse_fails_only_its_own_publish(make_broker):
+    """A reuse the broker no longer remembers (window expired, cache
+    evicted) reaches the UNIQUE constraint, which refuses the whole group
+    commit. Only that publish may fail, not the concurrent ones."""
+    args, ex_args = backend_args("postgres-single")
+    b = make_broker(*args, *TINY_CACHE)
+    conn = b.connect()
+    ch = conn.channel()
+    declare(ch, ex_args, extra={"x-idempotency-window-ms": 500})
+    ch.confirm_delivery()
+    mid = str(uuid.uuid4())
+    publish(ch, "pedidos.log", "k", b"p1-v1", agg="p1", expected=0, msg_id=mid)
+    publish(ch, "pedidos.log", "k", b"filler", agg="f", msg_id=str(uuid.uuid4()))  # evict the LRU
+    conn.close()
+    time.sleep(1)
+
+    start = threading.Barrier(9)
+    failures, reused = [], []
+
+    def others(n):
+        c = b.connect()
+        cch = c.channel()
+        cch.confirm_delivery()
+        start.wait()
+        for i in range(30):
+            try:
+                publish(cch, "pedidos.log", "k", b"ok", agg=f"w{n}-{i}", msg_id=str(uuid.uuid4()))
+            except NackError as e:
+                failures.append(e)
+        c.close()
+
+    def offender():
+        c = b.connect()
+        cch = c.channel()
+        cch.confirm_delivery()
+        start.wait()
+        for _ in range(10):
+            try:
+                publish(cch, "pedidos.log", "k", b"reuse", agg="p1", msg_id=mid)
+                reused.append("accepted")
+            except NackError:
+                reused.append("refused")
+                cch = c.channel()
+                cch.confirm_delivery()
+        c.close()
+
+    threads = [threading.Thread(target=others, args=(n,)) for n in range(8)]
+    threads.append(threading.Thread(target=offender))
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert not failures, f"{len(failures)} innocent publishes were nacked"
+    assert reused == ["refused"] * 10, reused
+    _, agg = b.http("/admin/exchanges/pedidos.log/aggregates/p1")
+    assert len(agg["events"]) == 1, agg
 
 
 def test_same_message_id_twice_in_one_batch(make_broker):

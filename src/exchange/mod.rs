@@ -17,7 +17,7 @@ use crate::core::value::{HeaderMap, arg_bool, arg_u64};
 use crate::queue::{QueueEntry, QueueMsg, QueueSender};
 use crate::storage::DiskGuard;
 use crate::storage::traits::{
-    DEFAULT_IDEMPOTENCY_WINDOW_MS, EventLogStore, ExchangeDef, MessageKey, NewEvent,
+    DEFAULT_IDEMPOTENCY_WINDOW_MS, EventLogStore, ExchangeDef, MessageKey, NewEvent, StorageError,
 };
 use idempotency::{IdempotencyCache, RecordedWrite, is_retry};
 use router::{BindingFilter, ExchangeRouter, QueueId};
@@ -416,18 +416,30 @@ impl ExchangeActor {
                         followers.push((idx, reply));
                         continue;
                     }
+                    if let Some(agg) = &k.aggregate_id {
+                        let _ = reply.send(Err(message_id_reused(&k.message_id, agg, lead.version)));
+                        continue;
+                    }
                 }
                 let known = self.idem.get(k).or_else(|| persisted.get(k).copied());
-                if let Some(w) = known
-                    && is_retry(k, &w, req.expected_version, window, ts)
-                {
-                    let _ = reply.send(Ok(PublishReceipt {
-                        global_offset: w.global_offset,
-                        version: w.version,
-                        routed: true,
-                        duplicate: true,
-                    }));
-                    continue;
+                if let Some(w) = known {
+                    if is_retry(k, &w, req.expected_version, window, ts) {
+                        let _ = reply.send(Ok(PublishReceipt {
+                            global_offset: w.global_offset,
+                            version: w.version,
+                            routed: true,
+                            duplicate: true,
+                        }));
+                        continue;
+                    }
+                    // Not a retry: a new transition reusing the id of another
+                    // event of the aggregate. Refused on every connector while
+                    // the broker remembers the id (PostgreSQL also enforces it
+                    // forever with a UNIQUE constraint).
+                    if let Some(agg) = &k.aggregate_id {
+                        let _ = reply.send(Err(message_id_reused(&k.message_id, agg, w.version)));
+                        continue;
+                    }
                 }
             }
             let version = if let Some(v) = req.dead_letter_copy_version {
@@ -554,6 +566,33 @@ impl ExchangeActor {
                     }));
                 }
             }
+            Err(StorageError::MessageIdReused(_)) if accepted.len() > 1 => {
+                // One event of the batch reused a message id the checks above
+                // did not know (older than the cache and the window). The
+                // connector refused the whole batch; publish its requests one
+                // by one so only the offending one fails.
+                for agg in reserved {
+                    self.guard.invalidate(&agg);
+                }
+                let mut waiting: HashMap<usize, Vec<PublishReply>> = HashMap::new();
+                for (idx, reply) in followers {
+                    waiting.entry(idx).or_default().push(reply);
+                }
+                for (idx, a) in accepted.into_iter().enumerate() {
+                    let (tx, rx) = oneshot::channel();
+                    Box::pin(self.publish_batch(vec![(a.req, tx)])).await;
+                    let out = rx
+                        .await
+                        .unwrap_or_else(|_| Err(CoreError::Internal("publish dropped".into())));
+                    for reply in waiting.remove(&idx).unwrap_or_default() {
+                        let _ = reply.send(out.clone().map(|r| PublishReceipt {
+                            duplicate: true,
+                            ..r
+                        }));
+                    }
+                    let _ = a.reply.send(out);
+                }
+            }
             Err(e) => {
                 tracing::error!(exchange = %self.name, error = %e, "falha ao persistir lote");
                 for agg in reserved {
@@ -569,4 +608,12 @@ impl ExchangeActor {
             }
         }
     }
+}
+
+fn message_id_reused(message_id: &str, aggregate_id: &str, version: Option<u64>) -> CoreError {
+    let by = version.map_or_else(|| "another event".to_string(), |v| format!("version {v}"));
+    CoreError::PreconditionFailed(format!(
+        "x-message-id '{message_id}' already used by {by} of aggregate '{aggregate_id}': \
+         a retry must repeat its x-expected-version, a new event needs a new id"
+    ))
 }
