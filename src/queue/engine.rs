@@ -170,7 +170,8 @@ pub struct QueueEngine {
 }
 
 impl QueueEngine {
-    pub fn new(cfg: QueueConfig, tokens: FencingTokens, recovered: QueueRecoveredState) -> Self {
+    pub fn new(cfg: QueueConfig, tokens: FencingTokens, mut recovered: QueueRecoveredState) -> Self {
+        recovered.prune_below_checkpoints();
         Self {
             cfg,
             tokens,
@@ -1361,7 +1362,7 @@ impl QueueEngine {
             }
             if cp > self.checkpoints.get(&ex).copied().unwrap_or(0) {
                 self.checkpoints.insert(ex.clone(), cp);
-                crate::storage::traits::prune_lane_cursors(&mut self.ack_cursors, &ex, cp);
+                crate::storage::traits::prune_cursors(&mut self.ack_cursors, &ex, cp);
                 self.persist(QueueStateChange::Checkpoint {
                     exchange: ex,
                     offset: cp,
@@ -2331,5 +2332,42 @@ mod tests {
         let reqs = e.page_requests(Instant::now());
         assert_eq!(reqs[0].from, 10);
         assert_eq!(reqs[0].until, 21);
+    }
+
+    #[test]
+    fn ack_cursors_below_the_checkpoint_are_pruned() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _rx = consumer(&mut e, 1, 10);
+        for (agg, off) in [("a", 1), ("b", 2), ("c", 3)] {
+            e.enqueue(ev(agg, off, 1));
+        }
+        for (_, agg, _, token) in run(&mut e) {
+            if agg != "b" {
+                assert!(e.ack(token));
+            }
+        }
+        e.maybe_checkpoint(true);
+        // "b"@2 is pending: checkpoint 2. "a"@1 is below it, "c"@3 is not.
+        assert_eq!(e.ack_cursors.len(), 1);
+        assert!(e.ack_cursors.contains_key(&("ex".to_string(), "c".to_string())));
+        // Above the checkpoint the cursor still deduplicates.
+        e.enqueue(ev("c", 3, 1));
+        assert_eq!(e.resident(), 1, "only b is pending");
+
+        let token = e.in_flight.iter().next().map(|(_, l)| l.token).unwrap();
+        assert!(e.ack(token));
+        e.maybe_checkpoint(true);
+        assert!(e.ack_cursors.is_empty(), "nothing pending: every cursor is below");
+    }
+
+    #[test]
+    fn recovered_cursors_below_the_checkpoint_are_dropped() {
+        let mut rec = QueueRecoveredState::default();
+        rec.ack_cursors.insert(("ex".into(), "old".into()), 4);
+        rec.ack_cursors.insert(("ex".into(), "new".into()), 12);
+        rec.checkpoints.insert("ex".into(), 10);
+        let e = QueueEngine::new(cfg(DlqPolicy::CascadeAggregate, 3), FencingTokens::new(1), rec);
+        assert_eq!(e.ack_cursors.len(), 1);
+        assert!(e.ack_cursors.contains_key(&("ex".to_string(), "new".to_string())));
     }
 }

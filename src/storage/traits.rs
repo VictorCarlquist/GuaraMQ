@@ -604,22 +604,31 @@ impl QueueRecoveredState {
                 let cur = self.checkpoints.entry(exchange.clone()).or_insert(0);
                 *cur = (*cur).max(*offset);
                 let cp = *cur;
-                prune_lane_cursors(&mut self.ack_cursors, exchange, cp);
+                prune_cursors(&mut self.ack_cursors, exchange, cp);
             }
         }
     }
+
+    /// Drops the ACK cursors below their exchange's checkpoint (state
+    /// written before cursors were pruned on every checkpoint).
+    pub fn prune_below_checkpoints(&mut self) {
+        let checkpoints = &self.checkpoints;
+        self.ack_cursors.retain(|(ex, _), off| {
+            checkpoints.get(ex).is_none_or(|&cp| *off >= cp)
+        });
+    }
 }
 
-/// Lock-free lane cursors are one entry per message; everything below the
-/// checkpoint is never rescanned, so those entries can be dropped.
-pub fn prune_lane_cursors(
-    cursors: &mut HashMap<(String, String), u64>,
-    exchange: &str,
-    checkpoint: u64,
-) {
-    cursors.retain(|(ex, agg), off| {
-        !(ex == exchange && agg.starts_with(crate::queue::LANE_PREFIX) && *off < checkpoint)
-    });
+/// Drops the ACK cursors of `exchange` below its checkpoint.
+///
+/// A cursor only filters pointers at or below its offset, and nothing that
+/// feeds a queue brings offsets below the checkpoint again: the boot scan
+/// starts at it, paging starts above it and live events are newer. Those
+/// cursors would never drop anything, and keeping them costs one entry per
+/// aggregate ever consumed (#47). A replay (`x-replay-from`) below the
+/// checkpoint therefore delivers every matching event, as documented.
+pub fn prune_cursors(cursors: &mut HashMap<(String, String), u64>, exchange: &str, checkpoint: u64) {
+    cursors.retain(|(ex, _), off| !(ex == exchange && *off < checkpoint));
 }
 
 #[async_trait]

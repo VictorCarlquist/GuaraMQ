@@ -92,6 +92,7 @@
 </code></pre></div>
 
 <p>The queue gets every matching event from offset 1 on, in order, and then keeps up with new ones. Replays read the log in the background; <code>--replay-io-limit-mbps</code> keeps them from hurting live traffic.</p>
+<p>On a queue that already consumed part of that history, the replay delivers it again: a queue does not remember every event it acknowledged, only what it still has pending.</p>
 <h2 id="memory">Memory<a class="anchor" href="#memory" title="Permanent link">#</a></h2>
 <p>The payloads stay in the log. A queue keeps a pointer in RAM for each pending event, a few hundred bytes each, but only up to <code>--queue-resident-limit</code> pointers (100000 by default):</p>
 <ul>
@@ -101,7 +102,7 @@
 <li><code>queue.purge</code> covers the part in the log too, and answers once it is all acknowledged.</li>
 <li><code>broker_queue_messages_ready</code> counts the whole backlog; <code>broker_queue_paged_out</code> counts the part still in the log. While part of the backlog is in the log, <code>broker_queue_active_aggregates</code> counts each of those events as a possible aggregate, so autoscaling sees the backlog.</li>
 </ul>
-<p><code>0</code> removes the limit: every pending pointer stays in RAM.</p>
+<p><code>0</code> removes the limit: every pending pointer stays in RAM. Acknowledged events cost nothing once the queue moves past them, however many aggregates it has consumed.</p>
 <p>The limit is per queue, so many queues with large backlogs still add up. As a last line of defense, publishes are refused while the broker's memory (anonymous RSS: heap, not file pages) is above <code>--memory-high-watermark</code>:</p>
 <ul>
 <li>By default the watermark is 80% of the container's cgroup memory limit. Without a limit it is off; set it in bytes, or <code>0</code> to turn it off.</li>
