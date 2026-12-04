@@ -98,6 +98,7 @@ pub fn router(backend: Backend) -> Router {
         .route("/admin/stats/latest", get(stats_latest))
         .route("/admin/stats/queues/{q}", get(stats_queue))
         .route("/admin/stats/exchanges/{x}", get(stats_exchange))
+        .route("/admin/stats/exchanges/", get(stats_default_exchange))
         .route("/", get(|| async { Redirect::temporary("/ui") }))
         .route("/ui", get(|| async { Html(UI) }))
         .route("/admin/overview", get(overview))
@@ -129,6 +130,10 @@ async fn stats_queue(State(s): StatsState, Path(q): Path<String>) -> Response {
 
 async fn stats_exchange(State(s): StatsState, Path(x): Path<String>) -> Response {
     series(s.exchange(&x).unwrap_or_default())
+}
+
+async fn stats_default_exchange(State(s): StatsState) -> Response {
+    series(s.exchange("").unwrap_or_default())
 }
 
 fn err(e: CoreError) -> Response {
