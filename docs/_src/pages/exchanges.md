@@ -12,6 +12,14 @@ In RabbitMQ an exchange is a router: it decides where a message goes and forgets
 
 So when your `basic.publish` is confirmed, the event is durable. Not "in memory, flushed later". On disk, or committed by the cluster quorum.
 
+## Declaring
+
+Every exchange is durable. Since it holds the events that queues point to, it is never dropped on restart or when its last binding goes away: `durable=false` and `auto_delete=true` are accepted (many clients send them by default) and ignored. Remove an exchange with `exchange.delete`.
+
+Declaring an exchange that exists is a no-op when it matches, and fails with `PRECONDITION_FAILED` (406, "inequivalent ...") when the type or an argument differs, for example a different `x-partitions` or `x-storage-backend`, or one missing. Integers and booleans compare by value, whatever encoding the client uses.
+
+The arguments you can change at runtime with `PATCH /admin/exchanges/{x}/config` (codecs, `x-segment-max-bytes`, `x-retention-*`) are the exception: a redeclaration with another value keeps the current one and logs a warning, so an application that redeclares its exchanges at start keeps working after an operator tuned them. To change them, use the `PATCH`.
+
 ## Offsets
 
 Every event gets a `global_offset`: 1, 2, 3, ... per exchange. It never changes and it is never reused, not even after [retention](retention.html) deletes old events. Deliveries carry it in the `x-global-offset` header, and you can use it to:

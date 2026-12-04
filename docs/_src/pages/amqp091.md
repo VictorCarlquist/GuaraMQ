@@ -17,7 +17,7 @@ conn = pika.Connection(params)
 
 | Area | Supported |
 |---|---|
-| Exchanges | `direct`, `fanout`, `topic`, `headers`; declare, delete, passive declare |
+| Exchanges | `direct`, `fanout`, `topic`, `headers`; declare, delete, passive declare. Always durable: `durable=false` and `auto-delete` are ignored ([why](exchanges.html#declaring)) |
 | Queues | declare (durable, exclusive, auto-delete, server-named), bind, unbind, purge, delete |
 | Publishing | `basic.publish`, `mandatory` + `basic.return`, publisher confirms (`confirm.select`) |
 | Consuming | `basic.consume`, `basic.qos`, `basic.ack`, `basic.nack`, `basic.reject`, `basic.recover`, `basic.cancel` |

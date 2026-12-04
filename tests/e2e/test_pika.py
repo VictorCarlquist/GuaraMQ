@@ -231,6 +231,60 @@ def test_redeclare_with_other_type_fails(broker):
     conn.close()
 
 
+def test_redeclare_with_other_arguments_fails(broker):
+    conn = broker.connect()
+    ch = conn.channel()
+    args = {"x-partitions": 2, "x-require-aggregate-id": False}
+    ch.exchange_declare("ex.args", "direct", durable=True, arguments=args)
+    ch.exchange_declare("ex.args", "direct", durable=True, arguments=args)  # idempotent
+    # durable / auto_delete are not compared: every exchange is durable.
+    ch.exchange_declare("ex.args", "direct", durable=False, auto_delete=True, arguments=args)
+    for other in ({"x-partitions": 4, "x-require-aggregate-id": False},
+                  {"x-partitions": 2},
+                  {**args, "x-storage-backend": "embedded_kv"}):
+        with pytest.raises(ChannelClosedByBroker) as e:
+            ch.exchange_declare("ex.args", "direct", durable=True, arguments=other)
+        assert e.value.reply_code == 406
+        assert "inequivalent args" in e.value.reply_text
+        ch = conn.channel()
+    conn.close()
+
+
+def test_redeclare_keeps_runtime_arguments(broker):
+    """Arguments that PATCH /config may change are not compared: an
+    application redeclaring with its original values still starts."""
+    conn = broker.connect()
+    ch = conn.channel()
+    ch.exchange_declare("ex.rt", "direct", durable=True, arguments={"x-retention-ms": 60000})
+    status, _ = broker.http("/admin/exchanges/ex.rt/config", "PATCH", {"x-retention-ms": 120000})
+    assert status == 200
+    ch.exchange_declare("ex.rt", "direct", durable=True, arguments={"x-retention-ms": 60000})
+    ch.exchange_declare("ex.rt", "direct", durable=True)
+    conn.close()
+    _, ov = broker.http("/admin/overview")
+    x = next(e for e in ov["exchanges"] if e["name"] == "ex.rt")
+    assert "120000" in x["arguments"], x
+
+
+def test_non_durable_exchange_survives_restart(broker):
+    conn = broker.connect()
+    ch = conn.channel()
+    ch.exchange_declare("ex.nd", "fanout", durable=False, auto_delete=True)
+    ch.queue_declare("q.nd", durable=True)
+    ch.queue_bind("q.nd", "ex.nd")
+    ch.confirm_delivery()
+    publish(ch, "ex.nd", "", b"kept", agg="a")
+    ch.queue_unbind("q.nd", "ex.nd")  # auto_delete would drop it here
+    conn.close()
+    broker.restart()
+    conn = broker.connect()
+    ch = conn.channel()
+    ch.exchange_declare("ex.nd", "fanout", passive=True)
+    _, view = broker.http("/admin/exchanges/ex.nd/events?from=1&limit=10")
+    assert view["head"] == 1, view
+    conn.close()
+
+
 def test_passive_declares(broker):
     conn = broker.connect()
     ch = conn.channel()

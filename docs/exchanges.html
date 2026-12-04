@@ -55,6 +55,10 @@
 <li>Only then the publisher gets the confirm.</li>
 </ol>
 <p>So when your <code>basic.publish</code> is confirmed, the event is durable. Not "in memory, flushed later". On disk, or committed by the cluster quorum.</p>
+<h2 id="declaring">Declaring<a class="anchor" href="#declaring" title="Permanent link">#</a></h2>
+<p>Every exchange is durable. Since it holds the events that queues point to, it is never dropped on restart or when its last binding goes away: <code>durable=false</code> and <code>auto_delete=true</code> are accepted (many clients send them by default) and ignored. Remove an exchange with <code>exchange.delete</code>.</p>
+<p>Declaring an exchange that exists is a no-op when it matches, and fails with <code>PRECONDITION_FAILED</code> (406, "inequivalent ...") when the type or an argument differs, for example a different <code>x-partitions</code> or <code>x-storage-backend</code>, or one missing. Integers and booleans compare by value, whatever encoding the client uses.</p>
+<p>The arguments you can change at runtime with <code>PATCH /admin/exchanges/{x}/config</code> (codecs, <code>x-segment-max-bytes</code>, <code>x-retention-*</code>) are the exception: a redeclaration with another value keeps the current one and logs a warning, so an application that redeclares its exchanges at start keeps working after an operator tuned them. To change them, use the <code>PATCH</code>.</p>
 <h2 id="offsets">Offsets<a class="anchor" href="#offsets" title="Permanent link">#</a></h2>
 <p>Every event gets a <code>global_offset</code>: 1, 2, 3, ... per exchange. It never changes and it is never reused, not even after <a href="retention.html">retention</a> deletes old events. Deliveries carry it in the <code>x-global-offset</code> header, and you can use it to:</p>
 <ul>
@@ -116,7 +120,7 @@
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/exchanges.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="architecture.html"><span>Previous</span>Architecture (interactive)</a><a class="next" href="queues.html"><span>Next</span>Queues and aggregates</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#what-happens-on-publish">What happens on publish</a></li><li><a href="#offsets">Offsets</a></li><li><a href="#versions">Versions</a></li><li><a href="#reading-an-aggregate">Reading an aggregate</a></li><li><a href="#storage-options-per-exchange">Storage options per exchange</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#what-happens-on-publish">What happens on publish</a></li><li><a href="#declaring">Declaring</a></li><li><a href="#offsets">Offsets</a></li><li><a href="#versions">Versions</a></li><li><a href="#reading-an-aggregate">Reading an aggregate</a></li><li><a href="#storage-options-per-exchange">Storage options per exchange</a></li></ul></aside>
 </div>
 <footer class="foot">GuaraMQ is open source. Found something wrong? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Open an issue</a> ;)</footer>
 
