@@ -210,6 +210,53 @@ pub struct Broker {
     inner: Arc<Inner>,
 }
 
+/// Exchange arguments that `PATCH /admin/exchanges/{x}/config` may change at
+/// runtime. A redeclaration keeps their current value instead of refusing,
+/// so an application that redeclares with its original arguments still starts
+/// after an operator tuned them.
+const RUNTIME_EXCHANGE_ARGS: [&str; 8] = [
+    "x-compression-codec",
+    "x-compression-min-batch-bytes",
+    "x-cold-compression-codec",
+    "x-cold-compression-level",
+    "x-segment-max-bytes",
+    "x-retention-ms",
+    "x-retention-bytes",
+    "x-retention-force",
+];
+
+/// Argument equality across client encodings: `4` sent as a short or as a
+/// long, or `"true"` vs `true`, mean the same thing.
+fn same_arg(a: &FieldValue, b: &FieldValue) -> bool {
+    if a == b {
+        return true;
+    }
+    // Numbers first: `as_bool` reads any non-zero integer as true, so 2 and
+    // 4 must never reach it.
+    if let (Some(x), Some(y)) = (a.as_u64(), b.as_u64()) {
+        return x == y;
+    }
+    if let (Some(x), Some(y)) = (a.as_bool(), b.as_bool()) {
+        return x == y;
+    }
+    a.as_string().is_some_and(|x| b.as_string() == Some(x))
+}
+
+/// Names of the arguments that differ between `current` and `requested`,
+/// limited to those accepted by `filter`.
+fn differing_args(current: &HeaderMap, requested: &HeaderMap, filter: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut keys: Vec<&String> = current.keys().chain(requested.keys()).filter(|k| filter(k)).collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .filter(|k| match (current.get(*k), requested.get(*k)) {
+            (Some(a), Some(b)) => !same_arg(a, b),
+            _ => true,
+        })
+        .cloned()
+        .collect()
+}
+
 fn strip_control_args(args: &HeaderMap) -> HeaderMap {
     args.iter()
         .filter(|(k, _)| k.as_str() != "x-replay-from")
@@ -867,11 +914,39 @@ impl Broker {
         self.ensure_leader()?;
         let mut snap = self.inner.topology.lock().await;
         if let Some(existing) = snap.exchanges.iter().find(|e| e.name == spec.name) {
-            if !passive && existing.kind != spec.kind {
+            if passive {
+                return Ok(());
+            }
+            if existing.kind != spec.kind {
                 return Err(CoreError::PreconditionFailed(format!(
-                    "inequivalent arg 'type' for exchange '{}': recebido '{}' mas o atual é '{}'",
+                    "inequivalent arg 'type' for exchange '{}': received '{}' but current is '{}'",
                     spec.name, spec.kind, existing.kind
                 )));
+            }
+            // `durable` and `auto_delete` are not compared: every exchange is
+            // a durable log (see the creation below).
+            let fixed = differing_args(&existing.arguments, &spec.arguments, |k| {
+                !RUNTIME_EXCHANGE_ARGS.contains(&k)
+            });
+            if !fixed.is_empty() {
+                return Err(CoreError::PreconditionFailed(format!(
+                    "inequivalent args for exchange '{}': {}",
+                    spec.name,
+                    fixed.join(", ")
+                )));
+            }
+            // Runtime arguments: only those the client sent; leaving one
+            // out means "whatever it is now".
+            let tuned = differing_args(&existing.arguments, &spec.arguments, |k| {
+                RUNTIME_EXCHANGE_ARGS.contains(&k) && spec.arguments.contains_key(k)
+            });
+            if !tuned.is_empty() {
+                tracing::warn!(
+                    exchange = %spec.name,
+                    args = %tuned.join(", "),
+                    "redeclared with different runtime arguments: current values kept \
+                     (change them with PATCH /admin/exchanges/{{name}}/config)"
+                );
             }
             return Ok(());
         }
@@ -910,11 +985,24 @@ impl Broker {
                 spec.kind
             )));
         }
+        // An exchange is a log that durable queues point into: dropping it on
+        // restart (durable=false) or with its last binding (auto_delete)
+        // would delete events still referenced. Every exchange is stored as
+        // durable; the flags are accepted, since most clients send
+        // durable=false by default, and recorded as what actually happens.
+        if !spec.durable || spec.auto_delete {
+            tracing::debug!(
+                exchange = %spec.name,
+                durable = spec.durable,
+                auto_delete = spec.auto_delete,
+                "exchanges are always durable; durable=false / auto_delete ignored"
+            );
+        }
         let def = ExchangeDef {
             name: spec.name.clone(),
             kind: spec.kind,
-            durable: spec.durable,
-            auto_delete: spec.auto_delete,
+            durable: true,
+            auto_delete: false,
             internal: spec.internal,
             arguments: spec.arguments,
         };
@@ -1035,17 +1123,10 @@ impl Broker {
     ) -> Result<ExchangeDef, CoreError> {
         self.ensure_leader()?;
         refuse_partition_name(name)?;
-        const ALLOWED: [&str; 8] = [
-            "x-compression-codec",
-            "x-compression-min-batch-bytes",
-            "x-cold-compression-codec",
-            "x-cold-compression-level",
-            "x-segment-max-bytes",
-            "x-retention-ms",
-            "x-retention-bytes",
-            "x-retention-force",
-        ];
-        if let Some(k) = changes.keys().find(|k| !ALLOWED.contains(&k.as_str())) {
+        if let Some(k) = changes
+            .keys()
+            .find(|k| !RUNTIME_EXCHANGE_ARGS.contains(&k.as_str()))
+        {
             return Err(CoreError::PreconditionFailed(format!(
                 "argumento não configurável em runtime: {k}"
             )));
@@ -1841,6 +1922,20 @@ mod tests {
     use super::*;
     use crate::cluster::local::LocalCoordinator;
     use crate::storage::connectors::fs_log::{FsLogConfig, FsLogStore, FsQueueStateStore, FsTopologyStore};
+
+    #[test]
+    fn argument_equality_ignores_the_encoding_only() {
+        use FieldValue::*;
+        assert!(same_arg(&I16(4), &I64(4)));
+        assert!(same_arg(&I32(4), &LongStr(b"4".to_vec())));
+        assert!(same_arg(&Bool(true), &LongStr(b"true".to_vec())));
+        assert!(!same_arg(&I32(2), &I32(4)), "non-zero integers are not all 'true'");
+        assert!(!same_arg(&LongStr(b"fs_log".to_vec()), &LongStr(b"embedded_kv".to_vec())));
+        let current: HeaderMap = [("x-partitions".to_string(), I32(2))].into();
+        let missing = HeaderMap::new();
+        assert_eq!(differing_args(&current, &missing, |_| true), vec!["x-partitions"]);
+        assert!(differing_args(&current, &current, |_| true).is_empty());
+    }
 
     async fn start_broker(dir: &std::path::Path) -> Broker {
         Broker::start(
