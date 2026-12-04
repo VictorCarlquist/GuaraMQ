@@ -134,18 +134,23 @@
 </tr>
 <tr>
 <td><code>x-compression-codec</code></td>
-<td>—</td>
-<td><code>none</code>, <code>lz4</code>, <code>zstd</code></td>
+<td><code>none</code></td>
+<td><code>none</code>, <code>lz4</code>, <code>zstd</code> for new batches (<a href="storage.html#compression">Compression</a>)</td>
 </tr>
 <tr>
 <td><code>x-compression-min-batch-bytes</code></td>
-<td>—</td>
+<td>4096</td>
 <td>Smaller batches are not compressed</td>
 </tr>
 <tr>
-<td><code>x-cold-compression-codec</code>, <code>x-cold-compression-level</code></td>
-<td>—</td>
-<td>Background recompression of closed segments</td>
+<td><code>x-cold-compression-codec</code></td>
+<td><code>none</code></td>
+<td><code>none</code>, <code>lz4</code>, <code>zstd</code>: background recompression of closed segments, before they go to S3</td>
+</tr>
+<tr>
+<td><code>x-cold-compression-level</code></td>
+<td>3</td>
+<td>Zstd level, 1 to 19</td>
 </tr>
 <tr>
 <td><code>x-retention-ms</code></td>

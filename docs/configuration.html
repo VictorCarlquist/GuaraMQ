@@ -138,7 +138,7 @@
 </tr>
 <tr>
 <td><code>--cold-compaction-interval-ms</code> (30000)</td>
-<td>Background Zstd recompression rounds; 0 turns it off</td>
+<td>Interval of the background round that recompresses closed segments (exchanges with <code>x-cold-compression-codec</code>), uploads them to S3 and evicts copies read back from S3. At most 4 segments per round. 0 turns the round off, uploads to S3 included (see <a href="storage.html#s3-tiering">S3 tiering</a>)</td>
 </tr>
 <tr>
 <td><code>--replay-io-limit-mbps</code> (0)</td>
@@ -154,7 +154,7 @@
 </tr>
 <tr>
 <td><code>--s3-endpoint</code>, <code>--s3-bucket</code>, <code>--s3-region</code>, <code>--s3-access-key</code>, <code>--s3-secret-key</code></td>
-<td>S3 tiering of closed segments</td>
+<td>S3 tiering of closed segments, uploaded as they are on disk (uncompressed unless the exchange sets a codec)</td>
 </tr>
 <tr>
 <td><code>--tiering-keep-local-segments</code> (4)</td>

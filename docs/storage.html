@@ -91,10 +91,124 @@
 <h2 id="fs_log">fs_log<a class="anchor" href="#fs_log" title="Permanent link">#</a></h2>
 <p>Each exchange gets a directory of segment files (64 MiB by default, <code>x-segment-max-bytes</code>). Writes are batched with CRC32 checksums and an offset index, and every closed segment gets a small summary file used at boot and for <a href="integrity.html">integrity checks</a>.</p>
 <ul>
-<li><strong>Compression</strong>: <code>x-compression-codec</code> (<code>none</code>, <code>lz4</code>, <code>zstd</code>) for new batches; tiny batches skip compression automatically (<code>x-compression-min-batch-bytes</code>). <code>x-cold-compression-codec</code> recompresses closed segments in the background.</li>
-<li><strong>S3 tiering</strong>: with <code>--s3-endpoint</code> and friends, closed segments go to S3 (checksum verified) and only the newest <code>--tiering-keep-local-segments</code> stay on local disk. Reads of old segments come back from S3 transparently.</li>
+<li><strong>Compression</strong>: off by default. <code>x-compression-codec</code> compresses batches as they are written, <code>x-cold-compression-codec</code> recompresses closed segments in the background. See <a href="#compression">Compression</a>.</li>
+<li><strong>S3 tiering</strong>: with <code>--s3-endpoint</code> and friends, closed segments go to S3 (checksum verified) and only the newest <code>--tiering-keep-local-segments</code> stay on local disk. Segments go up as they are on disk: uncompressed unless a codec is set. See <a href="#s3-tiering">S3 tiering</a>.</li>
 <li><strong>Crash safety</strong>: a torn write at the end of the active segment is truncated at boot; nothing confirmed is lost.</li>
 </ul>
+<h3 id="where-a-segment-lives">Where a segment lives<a class="anchor" href="#where-a-segment-lives" title="Permanent link">#</a></h3>
+<p>A <a href="https://c4model.com/">C4</a> component view of one exchange on <code>fs_log</code>: what writes, compresses, uploads and reads its segments. Click a box to read about it, use the switches to compare the defaults with a cold codec or without S3, and press <strong>Play</strong> for the dynamic view: the life of one segment, step by step.</p>
+<div class="arch" id="segments"><noscript>This diagram needs JavaScript. The same steps are described in <a href="#compression">Compression</a> and <a href="#s3-tiering">S3 tiering</a> below.</noscript></div>
+<script src="assets/segments.js"></script>
+
+<p>In short: publishes are written in batches to the active segment, which closes at <code>x-segment-max-bytes</code>. Everything after that happens in the background round (<code>--cold-compaction-interval-ms</code>, 30 s by default): recompression needs <code>x-cold-compression-codec</code>, and uploads, downloads and eviction need S3.</p>
+<h3 id="compression">Compression<a class="anchor" href="#compression" title="Permanent link">#</a></h3>
+<p>Both codecs are <code>none</code> by default: batches are written, and uploaded to S3, as they were published (plus a small frame with offsets and a CRC32). There are two codecs, applied at different moments:</p>
+<table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>When</th>
+<th>What it compresses</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>x-compression-codec</code> (hot)</td>
+<td>When the batch is written</td>
+<td>The whole batch, if it has at least <code>x-compression-min-batch-bytes</code></td>
+<td><code>none</code>, 4096 bytes</td>
+</tr>
+<tr>
+<td><code>x-cold-compression-codec</code> (cold)</td>
+<td>In the background, after the segment is closed</td>
+<td>Every batch of the closed segment, again</td>
+<td><code>none</code></td>
+</tr>
+<tr>
+<td><code>x-cold-compression-level</code></td>
+<td>Both</td>
+<td>The Zstd level, 1 to 19 (the cold codec uses at least 3)</td>
+<td>3</td>
+</tr>
+</tbody>
+</table>
+<p>Each codec is <code>none</code>, <code>lz4</code> or <code>zstd</code>. Set them on the declare:</p>
+<div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">exchange_declare</span><span class="p">(</span><span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="s2">&quot;direct&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">arguments</span><span class="o">=</span><span class="p">{</span>
+    <span class="s2">&quot;x-compression-codec&quot;</span><span class="p">:</span> <span class="s2">&quot;lz4&quot;</span><span class="p">,</span>        <span class="c1"># cheap, on the publish path</span>
+    <span class="s2">&quot;x-cold-compression-codec&quot;</span><span class="p">:</span> <span class="s2">&quot;zstd&quot;</span><span class="p">,</span>  <span class="c1"># smaller, in the background</span>
+<span class="p">})</span>
+</code></pre></div>
+
+<p><strong>A batch is what the exchange writes in one <code>fsync</code></strong>: up to 512 publishes (group commit). How big it gets depends on your publishers, not on a setting:</p>
+<ul>
+<li>A publisher that waits for each confirm before sending the next one writes one event per batch. Below 4096 bytes, the hot codec skips the batch: compressing a few hundred bytes costs CPU and saves almost nothing.</li>
+<li>Several concurrent publishers, or one that keeps publishing and handles confirms asynchronously, fill the batches.</li>
+</ul>
+<p>The cold codec keeps the batches as they are (the offset index points at batches), so it compresses each batch on its own too: it also gains less on small batches.</p>
+<p>Measured with 12,000 JSON order events of about 271 bytes each (bytes stored per event, frames included):</p>
+<table>
+<thead>
+<tr>
+<th>Publisher</th>
+<th>none</th>
+<th>hot <code>lz4</code></th>
+<th>hot <code>zstd</code></th>
+<th>cold <code>zstd</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Waits for every confirm (1 event per batch)</td>
+<td>357 B</td>
+<td>357 B</td>
+<td>357 B</td>
+<td>292 B</td>
+</tr>
+<tr>
+<td>Pipelines publishes (large batches)</td>
+<td>336 B</td>
+<td>97 B</td>
+<td>60 B</td>
+<td>64 B</td>
+</tr>
+</tbody>
+</table>
+<p>So:</p>
+<ul>
+<li>With one-event batches, only the cold codec helps, and only a little.</li>
+<li>With large batches, hot and cold Zstd end up close. The hot codec spends CPU on the publish path, the cold one in the background.</li>
+</ul>
+<p><strong>What <code>x-segment-max-bytes</code> measures.</strong> A segment is closed when its bytes on disk, after the hot codec, would pass <code>x-segment-max-bytes</code>. With a hot codec, a segment still closes at about 64 MiB, just with more events in it. Only the cold codec makes a closed segment smaller, and with it the object on S3 and any copy read back from S3.</p>
+<p><strong>Changing codecs.</strong> Every batch records its own codec, so codecs can change at runtime (<code>PATCH /admin/exchanges/{x}/config</code>) and old batches stay readable:</p>
+<div class="hl"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>PATCH<span class="w"> </span>localhost:8080/admin/exchanges/orders/config<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s1">&#39;Content-Type: application/json&#39;</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;x-cold-compression-codec&quot;: &quot;zstd&quot;}&#39;</span>
+</code></pre></div>
+
+<p>A new hot codec applies to new batches. A new cold codec applies to closed segments still on local disk; segments already on S3 stay as they were uploaded.</p>
+<h3 id="s3-tiering">S3 tiering<a class="anchor" href="#s3-tiering" title="Permanent link">#</a></h3>
+<p>Start the broker with <code>--s3-endpoint</code>, <code>--s3-bucket</code>, <code>--s3-access-key</code> and <code>--s3-secret-key</code>. Then each background round, every <code>--cold-compaction-interval-ms</code>:</p>
+<ol>
+<li>Recompresses closed segments with the cold codec, if the exchange has one.</li>
+<li>Uploads the closed segments older than the newest <code>--tiering-keep-local-segments</code> (4): the <code>.log</code>, its <code>.idx</code> and its <code>.sum</code>, each checked by size and CRC32 after the upload. With a cold codec, a segment waits until it is recompressed, so S3 never gets the uncompressed version.</li>
+<li>Writes a <code>.s3</code> marker and only then deletes the local <code>.log</code> and <code>.idx</code>. The <code>.sum</code> stays, so the broker boots without downloading anything.</li>
+<li>Deletes the copies that reads brought back from S3, once they are no longer open.</li>
+</ol>
+<p>After a while, a tiered exchange looks like this on disk:</p>
+<div class="hl"><pre><span></span><code>data/exchanges/orders/segments/
+  00000000000000000001.sum   # summary, kept locally
+  00000000000000000001.s3    # marker: uploaded (&quot;&lt;crc32&gt; &lt;bytes&gt;&quot;)
+  00000000000000000001.cold  # recompressed (cold codec only)
+  ...
+  00000000000000214012.log   # newest closed segments, still local
+  00000000000000214012.idx
+  00000000000000268544.log   # active segment
+</code></pre></div>
+
+<p><strong>Each round processes at most 4 segments per broker</strong> (per Raft group in Multi-Raft), across all exchanges. A recompression and an upload count separately. With the defaults (64 MiB segments, 30 s rounds), uploads keep up with about 8 MiB/s of new log, and about half that with a cold codec, since each segment costs two steps. A broker that writes faster piles up closed segments on local disk, so lower <code>--cold-compaction-interval-ms</code> for it.</p>
+<p><strong><code>--cold-compaction-interval-ms 0</code> turns the whole round off</strong>: no recompression, no uploads and no eviction. With S3 configured, segments then stay local.</p>
+<p><strong>Reading tiered history.</strong> A read by offset in a tiered segment downloads the whole segment (<code>.log</code> and <code>.idx</code>, at their size on S3) back to local disk. Queue delivery, <code>x-replay-from</code>, aggregate reads and the console all read this way. The copy stays while the segment is among the <code>--max-open-segments</code> (128) open segments of the exchange, and a later round deletes it. A long read over old history can therefore keep up to 128 segments of that exchange on local disk for a while. Rebuilding summaries and the aggregate index at boot is the exception: it streams a tiered segment through a temporary file deleted right away.</p>
+<p>Retention deletes whole segments, including their copy on S3 (see <a href="retention.html">Retention</a>).</p>
 <h2 id="mixing-backends">Mixing backends<a class="anchor" href="#mixing-backends" title="Permanent link">#</a></h2>
 <p>In single-node mode, each exchange can choose its own backend:</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">exchange_declare</span><span class="p">(</span><span class="s2">&quot;audit&quot;</span><span class="p">,</span> <span class="s2">&quot;direct&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">arguments</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-storage-backend&quot;</span><span class="p">:</span> <span class="s2">&quot;postgres&quot;</span><span class="p">})</span>
@@ -106,7 +220,7 @@
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/storage.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="configuration.html"><span>Previous</span>Configuration</a><a class="next" href="data.html"><span>Next</span>Data directory and volumes</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#fs_log">fs_log</a></li><li><a href="#mixing-backends">Mixing backends</a></li><li><a href="#disk-full">Disk full</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#fs_log">fs_log</a></li><li class="sub"><a href="#where-a-segment-lives">Where a segment lives</a></li><li class="sub"><a href="#compression">Compression</a></li><li class="sub"><a href="#s3-tiering">S3 tiering</a></li><li><a href="#mixing-backends">Mixing backends</a></li><li><a href="#disk-full">Disk full</a></li></ul></aside>
 </div>
 <footer class="foot">GuaraMQ is open source. Found something wrong? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Open an issue</a> ;)</footer>
 
