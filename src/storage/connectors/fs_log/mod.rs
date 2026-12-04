@@ -9,6 +9,7 @@
 //! └── queues/{queue}/wal/queue_state.wal, snapshots/snapshot.bin
 //! ```
 
+pub mod cold_cache;
 pub mod aggregate_idx;
 pub mod master_log;
 pub mod offset_index;

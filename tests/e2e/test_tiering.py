@@ -1,10 +1,12 @@
 """Phase 3 tiered storage on S3 (MinIO): closed segments are uploaded,
-verified (size + CRC32) and only then removed locally; reads hydrate them
-transparently; S3 outages never cause local deletion (section 11.1 stage 2)."""
+verified (size + CRC32) and only then removed locally; reads fetch them back
+transparently without restoring them as local files (#49); S3 outages never
+cause local deletion (section 11.1 stage 2)."""
 
 import glob
 import os
 import socket
+import threading
 import time
 import uuid
 
@@ -39,11 +41,13 @@ def segs(b, ext):
     return sorted(glob.glob(os.path.join(b.data_dir, "exchanges", "tier.log", "segments", f"*.{ext}")))
 
 
-def fill(b, n=200):
+def fill(b, n=200, cold="zstd"):
     conn = b.connect()
     ch = conn.channel()
-    ch.exchange_declare("tier.log", "fanout", durable=True,
-                        arguments={"x-segment-max-bytes": 8192, "x-cold-compression-codec": "zstd"})
+    arguments = {"x-segment-max-bytes": 8192}
+    if cold:
+        arguments["x-cold-compression-codec"] = cold
+    ch.exchange_declare("tier.log", "fanout", durable=True, arguments=arguments)
     ch.confirm_delivery()
     payload = b'{"evento":"PedidoPago","valor":150.00}' * 8
     for v in range(n):
@@ -59,16 +63,44 @@ def still_local(b):
     return [m for m in segs(b, "s3") if os.path.exists(m[:-3] + ".log")]
 
 
-def test_segments_tiered_and_hydrated_on_replay(make_broker):
-    b = make_broker(*args())
-    payload = fill(b)
+def wait_tiered(b, at_least=3):
     deadline = time.time() + 20
-    while time.time() < deadline and (len(segs(b, "s3")) < 3 or still_local(b)):
+    while time.time() < deadline and (len(segs(b, "s3")) < at_least or still_local(b)):
         time.sleep(0.2)
     markers = segs(b, "s3")
-    assert len(markers) >= 3, "old closed segments must be tiered"
+    assert len(markers) >= at_least, "old closed segments must be tiered"
     assert not still_local(b), "local copy removed only after verified upload"
-    # Replay reads tiered segments transparently (hydration from S3).
+    return markers
+
+
+def metrics(b):
+    _, text = b.http("/metrics")
+    return {
+        name: int(value)
+        for name, value in (line.split() for line in text.splitlines() if line.startswith("broker_tiering_"))
+    }
+
+
+def downloads_on_disk(b):
+    """Bytes of the broker's S3 downloads: unlinked temporary files it still
+    holds open (the cold cache), seen through /proc."""
+    fd_dir = f"/proc/{b.proc.pid}/fd"
+    total = 0
+    for fd in os.listdir(fd_dir):
+        path = os.path.join(fd_dir, fd)
+        try:
+            if ".log.download." in os.readlink(path):
+                total += os.stat(path).st_size
+        except OSError:
+            pass  # closed meanwhile
+    return total
+
+
+def test_segments_tiered_and_read_back_on_replay(make_broker):
+    b = make_broker(*args())
+    payload = fill(b)
+    wait_tiered(b)
+    # Replay reads tiered segments transparently (downloads from S3).
     conn = b.connect()
     ch = conn.channel()
     ch.queue_declare("q.tier", durable=True)
@@ -87,6 +119,64 @@ def test_segments_tiered_and_hydrated_on_replay(make_broker):
     status, r = b.http("/admin/exchanges/tier.log/aggregates/t?from_version=1&limit=3")
     assert status == 200 and [e["version"] for e in r["events"]] == [1, 2, 3]
     conn.close()
+    assert not still_local(b), "reads never restore tiered segments as local files"
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
+def test_replay_of_tiered_history_keeps_disk_bounded(make_broker):
+    # One 8 KiB segment fits in the cache: a replay of the whole history must
+    # never hold much more than that on disk, nor write local segment files.
+    cache = 8192
+    b = make_broker(*args(), "--tiering-cache-bytes", str(cache))
+    payload = fill(b, n=300, cold=None)
+    markers = wait_tiered(b, at_least=8)
+
+    peak, local, done = [0], [], threading.Event()
+
+    def sample():
+        while not done.is_set():
+            peak[0] = max(peak[0], downloads_on_disk(b))
+            local.extend(still_local(b))
+            time.sleep(0.005)
+
+    sampler = threading.Thread(target=sample)
+    sampler.start()
+    try:
+        conn = b.connect()
+        ch = conn.channel()
+        ch.queue_declare("q.replay", durable=True)
+        ch.queue_bind("q.replay", "tier.log", "", arguments={"x-replay-from": 0})
+        ch.basic_qos(prefetch_count=50)
+        msgs = drain(ch, "q.replay", 300, timeout=30)
+        conn.close()
+    finally:
+        done.set()
+        sampler.join()
+
+    assert [p.headers["x-event-version"] for _, p, _ in msgs] == list(range(1, 301))
+    assert all(body == payload for _, _, body in msgs)
+    assert not local, f"tiered segments restored as local files: {sorted(set(local))}"
+    m = metrics(b)
+    assert m["broker_tiering_downloads_total"] >= len(markers) - 1
+    assert m["broker_tiering_cache_capacity_bytes"] == cache
+    assert m["broker_tiering_cache_segments"] <= 1
+    # The cached segment, plus the ones readers are going through right now.
+    assert 0 < peak[0] <= cache + 2 * 8192, peak[0]
+
+
+def test_aggregate_reads_of_tiered_history_use_range_requests(make_broker):
+    b = make_broker(*args())
+    fill(b, cold=None)
+    wait_tiered(b)
+    before = metrics(b)
+    for v in (1, 40, 80, 120):
+        status, r = b.http(f"/admin/exchanges/tier.log/aggregates/t?from_version={v}&limit=2")
+        assert status == 200 and [e["version"] for e in r["events"]] == [v, v + 1]
+    m = metrics(b)
+    assert m["broker_tiering_range_reads_total"] > before["broker_tiering_range_reads_total"]
+    assert m["broker_tiering_downloads_total"] == before["broker_tiering_downloads_total"], \
+        "a few point reads fetch their batches, not whole segments"
+    assert not still_local(b)
 
 
 def test_s3_outage_never_deletes_local_segments(make_broker):

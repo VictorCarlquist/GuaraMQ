@@ -117,6 +117,8 @@ pub struct Config {
     pub s3_access_key: String,
     pub s3_secret_key: String,
     pub tiering_keep_local_segments: usize,
+    /// Bytes of tiered segments downloaded back from S3 kept for reuse.
+    pub tiering_cache_bytes: u64,
     /// Interval between cold compaction rounds (0 disables).
     pub cold_compaction_interval_ms: u64,
     /// Capacity (in aggregated frames) of the `WriteHalf` channel.
@@ -174,6 +176,7 @@ impl Default for Config {
             s3_access_key: String::new(),
             s3_secret_key: String::new(),
             tiering_keep_local_segments: 4,
+            tiering_cache_bytes: crate::storage::connectors::fs_log::cold_cache::DEFAULT_CACHE_BYTES,
             storage_backend: "fs_log".into(),
             replay_io_limit_mbps: 0,
             postgres_url: String::new(),
@@ -245,6 +248,7 @@ Opções (ou variáveis GUARAMQ_<NOME>, ex.: GUARAMQ_DATA_DIR):
   --replay-io-limit-mbps <n>        I/O throttling de replays históricos (0 = ilimitado)
   --s3-endpoint http://host:port    Tiering S3 dos segmentos fechados (com --s3-bucket/--s3-region/--s3-access-key/--s3-secret-key)
   --tiering-keep-local-segments <n> Segmentos fechados mantidos localmente (4)
+  --tiering-cache-bytes <bytes>     Segmentos do S3 lidos de volta mantidos para reuso (512 MiB)
   --storage-backend <modo>          fs_log | embedded_kv | hybrid (single-node) ou postgres (cluster HA)
   --postgres-url <url>              PostgreSQL: cluster por lease ou, em single-node, conector por exchange
   --pg-hot-pool / --pg-replay-pool  Pools sqlx segregados (16 / 4)
@@ -363,6 +367,7 @@ impl Config {
                 "s3-access-key" => c.s3_access_key = v.clone(),
                 "s3-secret-key" => c.s3_secret_key = v.clone(),
                 "tiering-keep-local-segments" => c.tiering_keep_local_segments = num!(usize),
+                "tiering-cache-bytes" => c.tiering_cache_bytes = num!(u64),
                 "storage-backend" => c.storage_backend = v.clone(),
                 "replay-io-limit-mbps" => c.replay_io_limit_mbps = num!(u64),
                 "postgres-url" => c.postgres_url = v.clone(),

@@ -31,6 +31,19 @@ pub fn fs_name(name: &str) -> String {
     out
 }
 
+/// Percentage points below `--disk-circuit-breaker-pct` from which disk
+/// usage counts as near the limit (see [`disk_near_limit`]).
+pub const DISK_HEADROOM_PCT: u8 = 5;
+
+static DISK_NEAR_LIMIT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the data volume is within [`DISK_HEADROOM_PCT`] of the disk
+/// circuit breaker (or past it). Caches that live on that volume, such as
+/// the tiered-segment cache, keep only what is in use while this holds.
+pub fn disk_near_limit() -> bool {
+    DISK_NEAR_LIMIT.load(Ordering::Relaxed)
+}
+
 /// Disk *circuit breaker*: blocks new publishes when space or inode usage
 /// of the volume reaches `x-disk-circuit-breaker-pct`.
 #[derive(Debug)]
@@ -76,6 +89,10 @@ impl DiskGuard {
         if let Some(pct) = usage_pct(&self.path) {
             self.last_usage_pct.store(pct, Ordering::Relaxed);
             let trip = pct >= self.threshold_pct;
+            DISK_NEAR_LIMIT.store(
+                pct.saturating_add(DISK_HEADROOM_PCT) >= self.threshold_pct,
+                Ordering::Relaxed,
+            );
             let was = self.tripped.swap(trip, Ordering::Relaxed);
             if trip && !was {
                 tracing::error!(
@@ -142,7 +159,8 @@ mod tests {
 #[derive(Debug)]
 pub struct IoThrottle {
     bytes_per_sec: u64,
-    state: tokio::sync::Mutex<(f64, tokio::time::Instant)>,
+    /// Never held across an await, so both paths can share it.
+    state: std::sync::Mutex<(f64, tokio::time::Instant)>,
 }
 
 impl IoThrottle {
@@ -151,7 +169,7 @@ impl IoThrottle {
         let rate = mbps * 1024 * 1024;
         Arc::new(Self {
             bytes_per_sec: rate,
-            state: tokio::sync::Mutex::new((rate as f64, tokio::time::Instant::now())),
+            state: std::sync::Mutex::new((rate as f64, tokio::time::Instant::now())),
         })
     }
 
@@ -159,21 +177,35 @@ impl IoThrottle {
         Self::new(0)
     }
 
+    /// [`IoThrottle::consume`] for blocking code (segment downloads from S3,
+    /// which run in `spawn_blocking`): sleeps the calling thread.
+    pub fn consume_blocking(&self, bytes: u64) {
+        if self.bytes_per_sec == 0 || bytes == 0 {
+            return;
+        }
+        let wait = self.reserve(bytes, &mut self.state.lock().unwrap());
+        if wait > 0.0 {
+            std::thread::sleep(Duration::from_secs_f64(wait));
+        }
+    }
+
+    /// Takes `bytes` from the bucket; returns how long to wait, in seconds.
+    fn reserve(&self, bytes: u64, st: &mut (f64, tokio::time::Instant)) -> f64 {
+        let rate = self.bytes_per_sec as f64;
+        let now = tokio::time::Instant::now();
+        let elapsed = now.duration_since(st.1).as_secs_f64();
+        st.0 = (st.0 + elapsed * rate).min(rate);
+        st.1 = now;
+        st.0 -= bytes as f64;
+        if st.0 < 0.0 { -st.0 / rate } else { 0.0 }
+    }
+
     /// Waits until `bytes` may be consumed.
     pub async fn consume(&self, bytes: u64) {
         if self.bytes_per_sec == 0 || bytes == 0 {
             return;
         }
-        let rate = self.bytes_per_sec as f64;
-        let wait = {
-            let mut st = self.state.lock().await;
-            let now = tokio::time::Instant::now();
-            let elapsed = now.duration_since(st.1).as_secs_f64();
-            st.0 = (st.0 + elapsed * rate).min(rate);
-            st.1 = now;
-            st.0 -= bytes as f64;
-            if st.0 < 0.0 { -st.0 / rate } else { 0.0 }
-        };
+        let wait = self.reserve(bytes, &mut self.state.lock().unwrap());
         if wait > 0.0 {
             tokio::time::sleep(Duration::from_secs_f64(wait)).await;
         }
@@ -192,6 +224,16 @@ mod throttle_tests {
         t.consume(512 * 1024).await;
         let el = start.elapsed().as_secs_f64();
         assert!((0.45..1.5).contains(&el), "elapsed {el}");
+        let b = IoThrottle::new(1);
+        let s1 = std::time::Instant::now();
+        tokio::task::spawn_blocking(move || {
+            b.consume_blocking(1024 * 1024);
+            b.consume_blocking(512 * 1024);
+        })
+        .await
+        .unwrap();
+        let el = s1.elapsed().as_secs_f64();
+        assert!((0.45..1.5).contains(&el), "blocking elapsed {el}");
         let u = IoThrottle::unlimited();
         let s2 = tokio::time::Instant::now();
         u.consume(u64::MAX / 2).await;

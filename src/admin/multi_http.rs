@@ -206,6 +206,7 @@ async fn metrics(State(n): State<Arc<MultiNode>>) -> Response {
         "# TYPE broker_memory_circuit_breaker_tripped gauge\nbroker_memory_circuit_breaker_tripped {}",
         memory::is_tripped() as u8
     );
+    crate::storage::connectors::fs_log::cold_cache::write_metrics(&mut out);
     ([("content-type", "text/plain; version=0.0.4")], out).into_response()
 }
 
