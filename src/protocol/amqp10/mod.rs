@@ -1085,20 +1085,37 @@ impl Conn {
                 props.headers = app_props_to_headers(&ap.0);
             }
             let p = msg.properties.as_ref();
-            let aggregate_id = p.and_then(|p| p.group_id.clone()).or_else(|| {
-                props
-                    .headers
-                    .get(control::AGGREGATE_ID)
-                    .and_then(|v| v.as_string())
-            });
-            let expected_version =
-                p.and_then(|p| p.group_sequence.map(|v| v as u64))
-                    .or_else(|| {
-                        props
-                            .headers
-                            .get(control::EXPECTED_VERSION)
-                            .and_then(|v| v.as_u64())
-                    });
+            // Same rules as AMQP 0-9-1: a control header that is present but
+            // cannot be interpreted is refused, never dropped. Dropping
+            // x-expected-version would publish without the version check.
+            let header_aggregate = match props.headers.get(control::AGGREGATE_ID) {
+                None | Some(FieldValue::Void) => None,
+                Some(v) => Some(v.as_string().filter(|s| !s.is_empty()).ok_or_else(|| {
+                    CoreError::PreconditionFailed(
+                        "x-aggregate-id must be a non-empty string".into(),
+                    )
+                })?),
+            };
+            let header_expected = match props.headers.get(control::EXPECTED_VERSION) {
+                None | Some(FieldValue::Void) => None,
+                Some(v) => Some(v.as_u64().ok_or_else(|| {
+                    CoreError::PreconditionFailed(
+                        "x-expected-version must be an integer >= 0".into(),
+                    )
+                })?),
+            };
+            let group_id = match p.and_then(|p| p.group_id.clone()) {
+                Some(g) if g.is_empty() => {
+                    return Err(CoreError::PreconditionFailed(
+                        "group-id (AggregateId) must not be empty".into(),
+                    ));
+                }
+                g => g,
+            };
+            let aggregate_id = group_id.or(header_aggregate);
+            let expected_version = p
+                .and_then(|p| p.group_sequence.map(u64::from))
+                .or(header_expected);
             let message_id = props.message_id.clone().or_else(|| {
                 props
                     .headers

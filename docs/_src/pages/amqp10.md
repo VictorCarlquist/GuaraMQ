@@ -23,7 +23,7 @@ conn.close()
 |---|---|
 | Publish to an exchange | Sender link to `/exchanges/{name}` or `/exchanges/{name}/{routing-key}` (also `/queues/{name}`) |
 | Routing key | `subject` |
-| Aggregate / expected version / message id | `group_id` / `group_sequence` / `message_id` |
+| Aggregate / expected version / message id | `group_id` / `group_sequence` / `message_id`, or `application_properties` `x-aggregate-id` / `x-expected-version` / `x-message-id` (the native properties win when both are set) |
 | Business headers | `application_properties` (`x-` keys are control metadata) |
 | Consume | Receiver link from `/queues/{name}` (created when the link is `dynamic`) |
 | Prefetch | `link-credit` (credit 0 pauses deliveries) |
@@ -37,6 +37,7 @@ conn.close()
 - SASL `PLAIN` (or `ANONYMOUS` with the default guest credentials in development mode).
 - The client must send an `idle-time-out` greater than zero (heartbeats).
 - Pre-settled consumer links are refused: GuaraMQ always wants acks.
+- A control property that cannot be read is refused (`Rejected`, `amqp:precondition-failed`), never ignored: `x-expected-version` must be an integer ≥ 0 (a numeric string such as `"5"` is accepted), `x-aggregate-id` and `group_id` a non-empty string. Same rules as on AMQP 0-9-1.
 
 Transactions and stream offsets are AMQP 0-9-1 only, for now.
 

@@ -1352,7 +1352,7 @@ impl Session {
                 None | Some(FieldValue::Void) => None,
                 Some(v) => Some(v.as_string().filter(|s| !s.is_empty()).ok_or_else(|| {
                     CoreError::PreconditionFailed(
-                        "x-aggregate-id deve ser uma string não vazia".into(),
+                        "x-aggregate-id must be a non-empty string".into(),
                     )
                 })?),
             };
@@ -1360,7 +1360,7 @@ impl Session {
                 None | Some(FieldValue::Void) => None,
                 Some(v) => Some(v.as_u64().ok_or_else(|| {
                     CoreError::PreconditionFailed(
-                        "x-expected-version deve ser um inteiro >= 0".into(),
+                        "x-expected-version must be an integer >= 0".into(),
                     )
                 })?),
             };
