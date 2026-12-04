@@ -54,6 +54,49 @@ def test_publish_amqp10_consume_pika(broker):
     pconn.close()
 
 
+@pytest.mark.parametrize("properties", [
+    {"x-expected-version": -1},
+    {"x-expected-version": "abc"},
+    {"x-expected-version": 1.5},
+    {"x-expected-version": True},
+    {"x-aggregate-id": 42},
+    {"x-aggregate-id": ""},
+])
+def test_invalid_control_headers_are_rejected(broker, properties):
+    """Like on AMQP 0-9-1: an unreadable x-expected-version must not turn
+    into a publish without the version check."""
+    pconn = broker.connect()
+    ch = pconn.channel()
+    ch.exchange_declare("ctl.log", "direct", durable=True)
+    ch.queue_declare("ctl.q", durable=True)
+    ch.queue_bind("ctl.q", "ctl.log", "k")
+
+    c = amqp10(broker)
+    s = c.create_sender("/exchanges/ctl.log")
+    s.send(Message(subject="k", group_id="a", body=b"v1"))
+    props = {"x-aggregate-id": "a", **properties}
+    with pytest.raises(SendException):
+        s.send(Message(subject="k", properties=props, body=b"refused"))
+    # Numeric strings stay accepted, as on AMQP 0-9-1.
+    s.send(Message(subject="k", properties={"x-aggregate-id": "a", "x-expected-version": "1"}, body=b"v2"))
+    c.close()
+
+    assert [b for _, _, b in drain(ch, "ctl.q", 2)] == [b"v1", b"v2"]
+    pconn.close()
+
+
+def test_empty_group_id_is_rejected(broker):
+    pconn = broker.connect()
+    ch = pconn.channel()
+    ch.exchange_declare("ctl.log", "direct", durable=True)
+    pconn.close()
+    c = amqp10(broker)
+    s = c.create_sender("/exchanges/ctl.log")
+    with pytest.raises(SendException):
+        s.send(Message(subject="k", group_id="", body=b"x"))
+    c.close()
+
+
 def test_publish_pika_consume_amqp10_with_outcomes(broker):
     pconn = broker.connect()
     ch = pconn.channel()

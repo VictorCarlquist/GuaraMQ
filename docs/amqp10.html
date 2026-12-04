@@ -79,7 +79,7 @@
 </tr>
 <tr>
 <td>Aggregate / expected version / message id</td>
-<td><code>group_id</code> / <code>group_sequence</code> / <code>message_id</code></td>
+<td><code>group_id</code> / <code>group_sequence</code> / <code>message_id</code>, or <code>application_properties</code> <code>x-aggregate-id</code> / <code>x-expected-version</code> / <code>x-message-id</code> (the native properties win when both are set)</td>
 </tr>
 <tr>
 <td>Business headers</td>
@@ -116,6 +116,7 @@
 <li>SASL <code>PLAIN</code> (or <code>ANONYMOUS</code> with the default guest credentials in development mode).</li>
 <li>The client must send an <code>idle-time-out</code> greater than zero (heartbeats).</li>
 <li>Pre-settled consumer links are refused: GuaraMQ always wants acks.</li>
+<li>A control property that cannot be read is refused (<code>Rejected</code>, <code>amqp:precondition-failed</code>), never ignored: <code>x-expected-version</code> must be an integer ≥ 0 (a numeric string such as <code>"5"</code> is accepted), <code>x-aggregate-id</code> and <code>group_id</code> a non-empty string. Same rules as on AMQP 0-9-1.</li>
 </ul>
 <p>Transactions and stream offsets are AMQP 0-9-1 only, for now.</p>
 <p>Next: <a href="consumer-middleware.html">Python consumer middleware</a>.</p></article>
