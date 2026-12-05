@@ -26,8 +26,9 @@ def free_port() -> int:
 
 
 class BrokerProcess:
-    def __init__(self, data_dir: str, extra_args=()):
+    def __init__(self, data_dir: str, extra_args=(), binary=None):
         self.data_dir = data_dir
+        self.binary = Path(binary) if binary else BINARY
         self.amqp_port = free_port()
         self.admin_port = free_port()
         self.grpc_port = free_port()
@@ -54,7 +55,7 @@ class BrokerProcess:
 
     def _start_once(self):
         args = [
-            str(BINARY),
+            str(self.binary),
             "--data-dir", self.data_dir,
             "--amqp-addr", f"127.0.0.1:{self.amqp_port}",
             "--admin-addr", f"127.0.0.1:{self.admin_port}",

@@ -1,7 +1,9 @@
 //! Raft storage adapters over the local connectors (Phase 3):
 //!
 //! - [`RaftLog`]: `RaftLogStorage` on redb (`raft/log.redb`), every append
-//!   committed with fsync before `IOFlushed` is signalled.
+//!   committed with fsync before `IOFlushed` is signalled. Entries are
+//!   binary ([`super::wire`]); JSON entries written by older versions are
+//!   still read.
 //! - [`StoreStateMachine`]: `RaftStateMachine` that applies replicated
 //!   [`Command`]s to this node's own `EventLogStore` / `QueueStateStore` /
 //!   `TopologyStore` (fs_log, embedded_kv...). Application is deterministic and
@@ -131,7 +133,7 @@ impl RaftLogReader<TypeConfig> for RaftLog {
             }
             for item in t.range(start..end).map_err(io_err)? {
                 let (_, v) = item.map_err(io_err)?;
-                out.push(serde_json::from_slice(v.value()).map_err(io_err)?);
+                out.push(super::wire::decode(v.value())?);
             }
             Ok(out)
         })
@@ -153,8 +155,7 @@ impl RaftLogStorage<TypeConfig> for RaftLog {
             let t = tx.open_table(LOG).map_err(io_err)?;
             let last = match t.last().map_err(io_err)? {
                 Some((_, v)) => {
-                    let e: EntryOf<TypeConfig> =
-                        serde_json::from_slice(v.value()).map_err(io_err)?;
+                    let e: EntryOf<TypeConfig> = super::wire::decode(v.value())?;
                     Some(e.log_id())
                 }
                 None => purged,
@@ -203,7 +204,7 @@ impl RaftLogStorage<TypeConfig> for RaftLog {
     {
         let encoded: Vec<(u64, Vec<u8>)> = entries
             .into_iter()
-            .map(|e| Ok((e.index(), serde_json::to_vec(&e).map_err(io_err)?)))
+            .map(|e| Ok((e.index(), super::wire::encode(&e)?)))
             .collect::<io::Result<_>>()?;
         let res = self
             .blocking(move |me| {
@@ -933,5 +934,31 @@ mod tests {
         sm.checkpoints.lock().await.last = Instant::now() - CHECKPOINT_INTERVAL;
         apply(&mut sm, entries(4..=5)).await;
         assert_eq!(applied_index(&sm_dir), Some(5), "a checkpoint is due after the interval");
+    }
+
+    /// A log written by an older node (JSON entries) keeps reading after the
+    /// upgrade, with new binary entries appended after it.
+    #[tokio::test]
+    async fn the_raft_log_reads_legacy_json_entries_next_to_binary_ones() {
+        let d = tempfile::tempdir().unwrap();
+        let mut log = RaftLog::open(d.path()).unwrap();
+        let all: Vec<EntryOf<TypeConfig>> = entries(1..=6).into_iter().map(|(e, _)| e).collect();
+        let tx = log.db.begin_write().unwrap();
+        {
+            let mut t = tx.open_table(LOG).unwrap();
+            for (n, e) in all.iter().enumerate() {
+                let bytes = if n < 3 {
+                    super::super::wire::encode_json(e).unwrap()
+                } else {
+                    super::super::wire::encode(e).unwrap()
+                };
+                assert_eq!(super::super::wire::is_binary(&bytes), n >= 3);
+                t.insert(e.index(), bytes.as_slice()).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        let back = log.try_get_log_entries(1..=6).await.unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), serde_json::to_value(&all).unwrap());
+        assert_eq!(log.get_log_state().await.unwrap().last_log_id.map(|l| l.index()), Some(6));
     }
 }

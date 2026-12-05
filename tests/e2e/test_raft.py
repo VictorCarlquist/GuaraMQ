@@ -31,11 +31,11 @@ def chaos(node, block):
 
 
 class RaftCluster:
-    def __init__(self, n=3, extra=()):
+    def __init__(self, n=3, extra=(), binary=None):
         self.nodes = []
         for i in range(1, n + 1):
             d = tempfile.mkdtemp(prefix=f"guaramq-raft{i}-")
-            node = BrokerProcess(d)
+            node = BrokerProcess(d, binary=binary)
             node.raft_id = i
             node.raft_port = free_port()
             self.nodes.append(node)
