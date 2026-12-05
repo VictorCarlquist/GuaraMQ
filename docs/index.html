@@ -74,16 +74,8 @@
 </div>
 
 <h2 id="the-30-second-version">The 30-second version<a class="anchor" href="#the-30-second-version" title="Permanent link">#</a></h2>
-<pre class="mermaid">flowchart LR
-    P[Publisher] --&gt;|publishes| X[Exchange]
-    X --&gt;|fsync| L[(Log in files&lt;br/&gt;segments on disk)]
-    X --&gt;|pointer: offset| Q1[Queue billing]
-    X --&gt;|pointer: offset| Q2[Queue audit]
-    Q1 --&gt;|delivers| C1[Consumer]
-    Q2 --&gt;|delivers| C2[Consumer]
-    L -.-&gt;|reads the event by offset| C1
-    L -.-&gt;|reads the event by offset| C2
-</pre>
+<div class="arch" id="flow30"><noscript>This animation needs JavaScript. In short: the exchange writes each event once to its log, queues keep only offsets grouped by aggregate, and consumers scale with the number of active aggregates.</noscript></div>
+<script src="assets/flow.js"></script>
 
 <p>The publisher sends the event to the exchange, which writes it to the log (with fsync) and only then confirms. Queues store only the event's offset in the log; at delivery time, the event is read straight from the file. That is why a message routed to 10 queues takes up space only once.</p>
 <p>Ports: <strong>5672</strong> AMQP, <strong>8080</strong> admin, web console, KEDA and Prometheus, <strong>9090</strong> KEDA External Scaler (gRPC).</p></article>
@@ -95,6 +87,6 @@
 <footer class="foot">GuaraMQ is open source. Found something wrong? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Open an issue</a> ;)</footer>
 
 <script src="assets/app.js"></script>
-<script type="module" src="assets/mermaid-init.js"></script>
+
 </body>
 </html>

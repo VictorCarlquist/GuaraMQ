@@ -309,3 +309,47 @@ article img.shot {
 .c4-legend i.external { background: color-mix(in srgb, var(--muted) 16%, var(--bg)); }
 .c4-legend i.boundary { border-style: dashed; background: none; }
 .c4-legend i.read { border: 0; border-top: 2px dashed var(--muted); height: 0; border-radius: 0; vertical-align: 3px; }
+
+/* ---- "The 30-second version" animation (assets/flow.js) ---- */
+.f30 { --agg-A: #257de0; --agg-B: #00b894; --agg-C: #f2a600; --agg-D: #ec4647; }
+:root[data-theme="dark"] .f30 { --agg-A: #338ced; --agg-B: #00a888; --agg-C: #f2a600; --agg-D: #ec4647; }
+.f30 .agg-A { --c: var(--agg-A); } .f30 .agg-B { --c: var(--agg-B); }
+.f30 .agg-C { --c: var(--agg-C); } .f30 .agg-D { --c: var(--agg-D); }
+.f30 .arch-canvas { padding: 0; }
+.f30-box { fill: var(--bg); stroke: var(--line); stroke-width: 1.5; }
+.f30-box.store { fill: var(--code-bg); }
+.f30-box.queue { fill: color-mix(in srgb, var(--note-bg) 70%, var(--bg)); }
+.f30-box.client { fill: color-mix(in srgb, var(--tip-bg) 70%, var(--bg)); }
+.f30-title { font: 600 17px system-ui, sans-serif; fill: var(--fg); }
+.f30-sub, .f30-row { font: 13px system-ui, sans-serif; fill: var(--muted); }
+.f30-row { font: 500 13px ui-monospace, Menlo, monospace; fill: var(--fg); }
+.f30-mono, .f30-off { font: 11px ui-monospace, Menlo, monospace; fill: var(--muted); }
+.f30-cell { fill: var(--panel); stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 3; }
+.f30-rowline { stroke: var(--line); stroke-width: 1; }
+.f30-swatch { fill: var(--c); }
+.f30-edge { stroke: var(--muted); stroke-width: 1.5; opacity: .6; }
+.f30-edge.dash { stroke-dasharray: 5 4; }
+.f30-arrowhead { fill: var(--muted); }
+.f30-edge-label { font: 12px system-ui, sans-serif; fill: var(--muted); paint-order: stroke; stroke: var(--panel); stroke-width: 4px; }
+.f30-chip rect { fill: color-mix(in srgb, var(--c) 24%, var(--panel)); stroke: var(--c); stroke-width: 2; }
+.f30-chip text { font: 700 12px ui-monospace, Menlo, monospace; fill: var(--fg); }
+.f30-chip.ptr rect { fill: var(--panel); }
+.f30-chip.ptr.read rect { fill: color-mix(in srgb, var(--c) 24%, var(--panel)); }
+.f30-pill { stroke-width: 1.5; }
+.f30-pill.ok { fill: var(--tip-bg); stroke: var(--tip); }
+.f30-pill.keda { fill: var(--panel); stroke: var(--brand); }
+.f30-pill-text { font: 600 13px system-ui, sans-serif; fill: var(--tip); }
+.f30-keda-k { font: 12px system-ui, sans-serif; fill: var(--muted); }
+.f30-keda-n { font: 700 15px ui-monospace, Menlo, monospace; fill: var(--accent); }
+.f30-cons { font: 600 13px system-ui, sans-serif; fill: var(--fg); }
+.f30-status { font: 12px system-ui, sans-serif; fill: var(--muted); }
+.f30-status.ok { fill: var(--tip); font-weight: 600; }
+.f30-track { fill: var(--line); }
+.f30-prog { fill: var(--brand); }
+.f30-confirm { font: 700 18px system-ui, sans-serif; fill: var(--tip); }
+.f30-veil { fill: var(--panel); pointer-events: none; }
+.f30-progress { height: 3px; background: var(--line); }
+.f30-progress span { display: block; height: 100%; width: 0; background: var(--brand); }
+.f30-caption { min-height: 64px; }
+.f30-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.f30-story { margin: 0; padding: 12px 16px 12px 36px; border-top: 1px solid var(--line); font-size: 14.5px; }
