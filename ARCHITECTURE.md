@@ -317,6 +317,14 @@ replays the rest of the Raft log, idempotently); the Raft log is never purged pa
 (`build_snapshot` checkpoints first); the aggregate index is never durable ahead of its log (no
 index commit is durable on its own in this mode, only `flush()` after the log's `fsync`).
 
+**Raft log and RPCs are binary (postcard)**, framed by a tag that JSON can never start with
+(`0x00`, then a format version; `cluster/wire.rs`). Readers take both formats, so a log written
+by an older node keeps working, and a rolling upgrade mixes versions safely: a client probes each
+new peer connection with a binary `Ping`; an older peer drops it, and the client speaks JSON to
+that peer for the next 30 s before probing again. The server answers in the request's format.
+Postcard is not self-describing: enum variants are added at the end only, and any other change
+to a replicated type needs a new format version.
+
 ---
 
 ## 8. Multi-Raft
@@ -568,8 +576,11 @@ What the numbers say:
   the Raft log on a quorum plus the application to each replica's own log. That application no
   longer waits for the disk (§7, "Durability is written once"): on disk, Raft went from 18.8k to
   22.7k msg/s with one group and from 22.8k to 28.3k with six, p50 82 → 68 ms and 65 → 47 ms
-  (same machine, both builds interleaved). On tmpfs the gain is 4–7%: there the ceiling is CPU
-  (JSON Raft log and RPCs, §12).
+  (same machine, both builds interleaved). On tmpfs the gain is 4–7%: there the ceiling was CPU.
+- **A binary Raft log and RPCs removed that ceiling** (postcard instead of JSON, §7): on tmpfs one
+  group went from 37k to 84k msg/s and six from 55k to 98k, p50 41 → 19 ms; on disk one group went
+  from 21k to 33k (p50 66 → 46 ms) and six from 32k to 35k, now bound by the disk's `fsync`
+  (~1.6 ms on this laptop's ZFS). Builds interleaved, two rounds each.
 - **Synchronous clients hide all of this.** With 24 Pika producers (one confirm at a time) every
   Raft mode measured ~1,700 msg/s and the single node 7,500 msg/s: the clients were the
   bottleneck (they used ~8 cores; the brokers ~2). Benchmark with pipelined confirms.
@@ -598,8 +609,8 @@ What the numbers say:
   scaler endpoint on every node.
 - **Exclusive queues** do not survive a leader change of their group (as in RabbitMQ when the
   owning node fails).
-- **JSON Raft log and RPCs.** Payloads are compact (base64), but entries are still JSON; a binary
-  log/RPC encoding would cut CPU further.
+- **No downgrade after a binary Raft log.** Once a node writes postcard entries (§7), an older
+  binary cannot read its Raft log; roll back by resyncing that node from the others.
 
 ---
 

@@ -2,7 +2,8 @@
 //! enabled, quorum commit before any publisher confirm, leader election with
 //! randomized timeouts and `x-lock-epoch = raft_term << 32`.
 //!
-//! Transport: length-prefixed JSON frames over TCP (`--raft-addr`), every
+//! Transport: length-prefixed frames over TCP (`--raft-addr`), binary
+//! (postcard) or JSON for peers on an older version (see `cluster::wire`), every
 //! request tagged with its Raft group so one port serves all the groups of
 //! a node (Multi-Raft). The same port accepts a `Chaos` control frame that
 //! blocks traffic to/from given peers — optionally for some groups only —
@@ -23,12 +24,12 @@ use openraft::raft::{
 use openraft::async_runtime::WatchReceiver;
 use openraft::{Config, Raft, SnapshotPolicy};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
@@ -44,7 +45,9 @@ pub struct PeerInfo {
     pub grpc: String,
 }
 
-/// Replicated mutation of the storage traits.
+/// Replicated mutation of the storage traits. Stored in the Raft log in
+/// binary: add variants at the end only, and see [`super::wire`] before
+/// changing any type inside it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Command {
     Noop,
@@ -133,6 +136,7 @@ pub type GuaraRaft = Raft<TypeConfig, StoreStateMachine>;
 
 pub type GroupId = u32;
 
+/// Binary frames encode variant indexes: add variants at the end only.
 #[derive(Serialize, Deserialize)]
 pub(crate) enum RpcRequest {
     Append {
@@ -210,8 +214,12 @@ pub(crate) enum RpcRequest {
     AddMember { group: GroupId, id: NodeId, info: PeerInfo },
     /// Membership of a group as seen by a node that replicates it.
     Members { group: GroupId },
+    /// Sent in the binary format when a connection opens: a peer that
+    /// answers reads binary frames; an older one closes the connection.
+    Ping,
 }
 
+/// Binary frames encode variant indexes: add variants at the end only.
 #[derive(Serialize, Deserialize)]
 pub(crate) enum RpcResponse {
     Append(StreamAppendResult<TypeConfig>),
@@ -291,8 +299,19 @@ pub struct NetClient {
     target: NodeId,
     addr: String,
     blocked: Blocked,
-    conn: Mutex<Option<TcpStream>>,
+    /// Open connection and whether the peer reads binary frames on it.
+    conn: Mutex<Option<(TcpStream, bool)>>,
 }
+
+/// How long a peer that did not read binary frames gets JSON before the
+/// next probe (it may have been upgraded meanwhile).
+const JSON_PEER_RECHECK: Duration = Duration::from_secs(30);
+
+/// Peers (by Raft address) that closed a binary `Ping`, with the time of
+/// the next probe. Process-wide: openraft builds a new client on every
+/// retry, and every group of a node talks to the same peer process.
+static JSON_PEERS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Instant>>> =
+    std::sync::LazyLock::new(Default::default);
 
 impl RaftNetworkFactory<TypeConfig> for Network {
     type Network = NetClient;
@@ -314,28 +333,58 @@ impl RaftNetworkFactory<TypeConfig> for Network {
 struct NetErr(String);
 
 impl NetClient {
+    /// Opens a connection and finds out whether the peer reads binary
+    /// frames: it answers a binary `Ping`, an older version closes the
+    /// connection (then this reconnects and speaks JSON for a while).
+    async fn connect(&self) -> Result<(TcpStream, bool), NetErr> {
+        let open = || async {
+            let s = TcpStream::connect(&self.addr).await.map_err(|e| NetErr(e.to_string()))?;
+            let _ = s.set_nodelay(true);
+            Ok::<_, NetErr>(s)
+        };
+        let json_peer = JSON_PEERS.lock().unwrap().get(&self.addr).is_some_and(|t| Instant::now() < *t);
+        let mut s = open().await?;
+        if json_peer {
+            return Ok((s, false));
+        }
+        let ping = super::wire::encode(&RpcRequest::Ping).map_err(|e| NetErr(e.to_string()))?;
+        let answered = async {
+            write_frame(&mut s, &ping).await?;
+            read_frame(&mut s).await
+        }
+        .await;
+        match answered.map(|b| super::wire::decode::<RpcResponse>(&b)) {
+            Ok(Ok(RpcResponse::Ok)) => {
+                JSON_PEERS.lock().unwrap().remove(&self.addr);
+                Ok((s, true))
+            }
+            _ => {
+                tracing::info!(peer = self.target, "raft peer does not read binary frames: using JSON");
+                JSON_PEERS.lock().unwrap().insert(self.addr.clone(), Instant::now() + JSON_PEER_RECHECK);
+                Ok((open().await?, false))
+            }
+        }
+    }
+
     async fn call(&self, req: &RpcRequest, ttl: Duration) -> Result<RpcResponse, NetErr> {
         if self.blocked.read().unwrap().blocks(self.target, self.group) {
             return Err(NetErr("partitioned (chaos)".into()));
         }
-        let bytes = serde_json::to_vec(req).map_err(|e| NetErr(e.to_string()))?;
         let fut = async {
             let mut guard = self.conn.lock().await;
             if guard.is_none() {
-                let s = TcpStream::connect(&self.addr)
-                    .await
-                    .map_err(|e| NetErr(e.to_string()))?;
-                let _ = s.set_nodelay(true);
-                *guard = Some(s);
+                *guard = Some(self.connect().await?);
             }
-            let s = guard.as_mut().unwrap();
+            let (s, binary) = guard.as_mut().unwrap();
+            let bytes = if *binary { super::wire::encode(req) } else { super::wire::encode_json(req) }
+                .map_err(|e| NetErr(e.to_string()))?;
             let r = async {
                 write_frame(s, &bytes).await?;
                 read_frame(s).await
             }
             .await;
             match r {
-                Ok(b) => serde_json::from_slice(&b).map_err(|e| NetErr(e.to_string())),
+                Ok(b) => super::wire::decode(&b).map_err(|e| NetErr(e.to_string())),
                 Err(e) => {
                     *guard = None;
                     Err(NetErr(e.to_string()))
@@ -516,7 +565,9 @@ pub async fn serve_groups(
                 let Ok(bytes) = read_frame(&mut s).await else {
                     return;
                 };
-                let Ok(req) = serde_json::from_slice::<RpcRequest>(&bytes) else {
+                // Reply in the request's format: peers not upgraded yet send JSON.
+                let binary = super::wire::is_binary(&bytes);
+                let Ok(req) = super::wire::decode::<RpcRequest>(&bytes) else {
                     return;
                 };
                 let (from, group) = match &req {
@@ -525,7 +576,7 @@ pub async fn serve_groups(
                     | RpcRequest::PreVote { from, group, .. }
                     | RpcRequest::Snapshot { from, group, .. }
                     | RpcRequest::TransferLeader { from, group, .. } => (Some(*from), *group),
-                    RpcRequest::Chaos { .. } => (None, 0),
+                    RpcRequest::Chaos { .. } | RpcRequest::Ping => (None, 0),
                     RpcRequest::Join { from, group, .. } | RpcRequest::Leave { from, group } => (Some(*from), *group),
                     RpcRequest::Resync { group }
                     | RpcRequest::LeaderOf { group }
@@ -593,6 +644,7 @@ pub async fn serve_groups(
                 }
                 let raft = groups.read().unwrap().get(&group).cloned();
                 let resp = match (req, raft) {
+                    (RpcRequest::Ping, _) => RpcResponse::Ok,
                     (RpcRequest::Chaos { block, groups: only }, _) => {
                         tracing::warn!(?block, ?only, "CHAOS: raft traffic blocked for peers");
                         *blocked.write().unwrap() = Partition {
@@ -681,7 +733,8 @@ pub async fn serve_groups(
                         unreachable!()
                     }
                 };
-                let Ok(out) = serde_json::to_vec(&resp) else {
+                let out = if binary { super::wire::encode(&resp) } else { super::wire::encode_json(&resp) };
+                let Ok(out) = out else {
                     return;
                 };
                 if write_frame(&mut s, &out).await.is_err() {

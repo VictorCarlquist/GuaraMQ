@@ -31,6 +31,7 @@ curl localhost:8081/admin/cluster        # {"leader_node_id": "1", "leader_epoch
 - **Pre-Vote.** A node that was isolated cannot disturb a healthy leader when it comes back.
 - **Fail-stop on leadership loss.** A leader that loses its term exits (code 75) and comes back as a follower. Let your supervisor restart it.
 - **One fsync per write, in the Raft log.** Each node applies writes to its own exchange logs and queue state without waiting for the disk, and makes them durable in a checkpoint every second. After a crash it replays the Raft log from the last checkpoint, so nothing confirmed is lost.
+- **Binary log and RPCs, upgraded in place.** The Raft log and the messages between nodes are binary. A new node still reads a log written by an older one and talks JSON to peers that have not been upgraded yet, so you can upgrade [one node at a time](releases.html). Downgrading is not possible once a node wrote binary entries; take a [backup](backup.html) first.
 - **Lagging followers catch up by snapshot.** Snapshots carry a manifest (topology, queue states, log heads), never the events. The lagging node pulls only the events it is missing, in chunks, from the others.
 - **Retention is replicated.** Every replica deletes the same range.
 
