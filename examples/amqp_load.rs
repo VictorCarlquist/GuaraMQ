@@ -165,7 +165,9 @@ async fn run_connection(
 
     let mut headers = FieldTable::default();
     headers.insert(ShortString::from("x-aggregate-id"), AMQPValue::LongString(LongString::from(agg)));
-    let props = AMQPProperties::default().with_headers(headers);
+    // Persistent, so brokers that honor delivery_mode (RabbitMQ classic
+    // queues) also write every message to disk before confirming it.
+    let props = AMQPProperties::default().with_headers(headers).with_delivery_mode(2);
     let body = vec![b'x'; payload];
     let chunk = (frame_max as usize).saturating_sub(8).max(1);
     let publish = |out: &mut Vec<u8>| {
