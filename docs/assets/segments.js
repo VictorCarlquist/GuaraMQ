@@ -216,7 +216,8 @@
       setTimeout(finish, ms + 250); // rAF pauses in hidden tabs
       (function frame(now) {
         if (done) return;
-        const t = Math.min(ms, now - t0), i = Math.min(legs.length - 1, Math.floor(t / per));
+        // The first frame's timestamp can precede t0.
+        const t = Math.max(0, Math.min(ms, now - t0)), i = Math.min(legs.length - 1, Math.floor(t / per));
         at(legs[i], Math.min(1, (t - i * per) / per));
         if (t < ms) requestAnimationFrame(frame); else finish();
       })(t0);
