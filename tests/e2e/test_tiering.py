@@ -132,11 +132,14 @@ def test_replay_of_tiered_history_keeps_disk_bounded(make_broker):
     markers = wait_tiered(b, at_least=8)
 
     peak, local, done = [0], [], threading.Event()
+    tiered = set(markers)
 
     def sample():
         while not done.is_set():
             peak[0] = max(peak[0], downloads_on_disk(b))
-            local.extend(still_local(b))
+            # Only segments tiered before the replay: newer ones are being
+            # tiered meanwhile and briefly have both files (see still_local).
+            local.extend(m for m in still_local(b) if m in tiered)
             time.sleep(0.005)
 
     sampler = threading.Thread(target=sample)
