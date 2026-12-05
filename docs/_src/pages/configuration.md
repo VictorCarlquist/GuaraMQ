@@ -35,12 +35,13 @@ The command line wins over the environment. `guaramq --help` prints the full lis
 | `--queue-resident-limit` (100000) | Pending pointers per queue kept in RAM; the rest of the backlog is read back from the log. 0 = no limit (see [Memory](queues.html#memory)) |
 | `--memory-high-watermark` (80% of the cgroup limit) | Refuse publishes above this memory, in bytes; 0 turns it off (see [Memory](queues.html#memory)) |
 | `--wal-snapshot-every` (10000) | Queue state transitions between snapshots |
-| `--cold-compaction-interval-ms` (30000) | Interval of the background round that recompresses closed segments (exchanges with `x-cold-compression-codec`), uploads them to S3 and evicts copies read back from S3. At most 4 segments per round. 0 turns the round off, uploads to S3 included (see [S3 tiering](storage.html#s3-tiering)) |
-| `--replay-io-limit-mbps` (0) | Throttle replays of history; 0 = unlimited |
+| `--cold-compaction-interval-ms` (30000) | Interval of the background round that recompresses closed segments (exchanges with `x-cold-compression-codec`), and uploads them to S3. At most 4 segments per round. 0 turns the round off, uploads to S3 included (see [S3 tiering](storage.html#s3-tiering)) |
+| `--replay-io-limit-mbps` (0) | Throttle replays of history, and S3 downloads of tiered segments for reads; 0 = unlimited (see [Reading tiered history](storage.html#reading-tiered-history)) |
 | `--retention-interval-ms` (30000) | How often [retention](retention.html) runs |
 | `--postgres-url`, `--pg-hot-pool` (16), `--pg-replay-pool` (4) | PostgreSQL connector |
 | `--s3-endpoint`, `--s3-bucket`, `--s3-region`, `--s3-access-key`, `--s3-secret-key` | S3 tiering of closed segments, uploaded as they are on disk (uncompressed unless the exchange sets a codec) |
 | `--tiering-keep-local-segments` (4) | Closed segments kept on local disk |
+| `--tiering-cache-bytes` (512 MiB) | Tiered segments downloaded for reads and kept for the next ones, across all exchanges; least recently used out first, and down to one segment when the disk nears its circuit breaker (see [Reading tiered history](storage.html#reading-tiered-history)) |
 | `--s3-ca-file` | CA to validate `https://` S3 endpoints |
 
 ## Queues

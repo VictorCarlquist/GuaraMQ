@@ -307,6 +307,26 @@ impl S3Client {
         }
     }
 
+    /// Bytes `[start, end)` of an object (HTTP `Range`). A server that
+    /// ignores the header answers 200 with the whole object, which is sliced.
+    pub fn get_range(&self, key: &str, start: u64, end: u64) -> std::io::Result<Option<Vec<u8>>> {
+        if end <= start {
+            return Ok(Some(Vec::new()));
+        }
+        let r = self.request("GET", key, b"", &[("range", format!("bytes={start}-{}", end - 1))])?;
+        let want = (end - start) as usize;
+        match r.status {
+            206 if r.body.len() == want => Ok(Some(r.body)),
+            200 if r.body.len() as u64 >= end => Ok(Some(r.body[start as usize..end as usize].to_vec())),
+            404 => Ok(None),
+            s => Err(std::io::Error::other(format!(
+                "GET {key} bytes {start}-{}: HTTP {s}, {} bytes",
+                end - 1,
+                r.body.len()
+            ))),
+        }
+    }
+
     pub fn get(&self, key: &str) -> std::io::Result<Option<Vec<u8>>> {
         let r = self.request("GET", key, b"", &[])?;
         match r.status {
@@ -445,6 +465,9 @@ mod tests {
         assert_eq!(len, 5);
         assert_eq!(h.get("x-amz-meta-crc32").map(|s| s.as_str()), Some("123"));
         assert_eq!(c.get("a/b c.log").unwrap().unwrap(), b"hello");
+        assert_eq!(c.get_range("a/b c.log", 1, 4).unwrap().unwrap(), b"ell");
+        assert_eq!(c.get_range("a/b c.log", 4, 5).unwrap().unwrap(), b"o");
+        assert!(c.get_range("missing", 0, 1).unwrap().is_none());
         assert!(c.head("missing").unwrap().is_none());
     }
 }

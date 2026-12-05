@@ -169,6 +169,12 @@ fn settings(cfg: &Config) -> BrokerSettings {
 }
 
 /// Memory circuit breaker, shared by every storage mode.
+/// Cache of tiered segments read back from S3 (#49); downloads share the
+/// replay I/O limit.
+fn configure_tiering_cache(cfg: &Config) {
+    guaramq::storage::connectors::fs_log::cold_cache::configure(cfg.tiering_cache_bytes, cfg.replay_io_limit_mbps);
+}
+
 fn start_memory_guard(cfg: &Config) {
     use guaramq::storage::memory;
     let watermark = memory::resolve(cfg.memory_high_watermark);
@@ -194,6 +200,7 @@ async fn shutdown_signal() {
 async fn run(mut cfg: Config) -> Result<(), String> {
     let sec = security(&mut cfg)?;
     start_memory_guard(&cfg);
+    configure_tiering_cache(&cfg);
     if cfg.storage_backend == "postgres" {
         return run_cluster(cfg, sec).await;
     }

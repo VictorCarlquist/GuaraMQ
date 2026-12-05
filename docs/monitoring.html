@@ -108,6 +108,14 @@
 <td>Disk</td>
 </tr>
 <tr>
+<td><code>broker_tiering_cache_bytes</code>, <code>broker_tiering_cache_segments</code>, <code>broker_tiering_cache_capacity_bytes</code></td>
+<td>Tiered segments downloaded and kept for reads, and <code>--tiering-cache-bytes</code> (see <a href="storage.html#reading-tiered-history">Reading tiered history</a>)</td>
+</tr>
+<tr>
+<td><code>broker_tiering_downloads_total</code>, <code>broker_tiering_range_reads_total</code>, <code>broker_tiering_downloaded_bytes_total</code>, <code>broker_tiering_cache_hits_total</code></td>
+<td>Reads of tiered history: whole segments downloaded, range requests, bytes from S3, and reads served by the cache</td>
+</tr>
+<tr>
 <td><code>broker_memory_anon_rss_bytes</code>, <code>broker_memory_high_watermark_bytes</code>, <code>broker_memory_circuit_breaker_tripped</code></td>
 <td>Memory (see <a href="queues.html#memory">Memory</a>)</td>
 </tr>

@@ -314,6 +314,7 @@ async fn metrics(State(b): State<Broker>) -> Response {
     );
     let _ = writeln!(out, "# TYPE broker_leader_epoch gauge");
     let _ = writeln!(out, "broker_leader_epoch {}", b.leader_epoch());
+    crate::storage::connectors::fs_log::cold_cache::write_metrics(&mut out);
     ([("content-type", "text/plain; version=0.0.4")], out).into_response()
 }
 

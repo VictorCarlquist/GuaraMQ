@@ -170,6 +170,37 @@ pub enum BatchRead {
     Torn(String),
 }
 
+/// Positional reads of segment bytes: a whole local file, or a byte range of
+/// a tiered segment fetched from S3 ([`RangeBuf`]).
+pub trait ReadAt {
+    fn read_exact_at(&self, buf: &mut [u8], pos: u64) -> std::io::Result<()>;
+}
+
+impl ReadAt for File {
+    fn read_exact_at(&self, buf: &mut [u8], pos: u64) -> std::io::Result<()> {
+        FileExt::read_exact_at(self, buf, pos)
+    }
+}
+
+/// Bytes `[start, start + bytes.len())` of a segment, addressed by their
+/// position in the segment.
+pub struct RangeBuf {
+    pub start: u64,
+    pub bytes: Vec<u8>,
+}
+
+impl ReadAt for RangeBuf {
+    fn read_exact_at(&self, buf: &mut [u8], pos: u64) -> std::io::Result<()> {
+        let from = pos
+            .checked_sub(self.start)
+            .map(|v| v as usize)
+            .filter(|&v| v + buf.len() <= self.bytes.len())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "outside the fetched range"))?;
+        buf.copy_from_slice(&self.bytes[from..from + buf.len()]);
+        Ok(())
+    }
+}
+
 /// Raw (decompressed) batch read: `(header, raw_payload, next_pos)`.
 pub enum RawBatchRead {
     Ok(BatchHeader, Vec<u8>, u64),
@@ -179,7 +210,7 @@ pub enum RawBatchRead {
 
 /// Reads and validates the batch starting at `pos`, returning the
 /// decompressed payload (used by readers and by the cold compactor).
-pub fn read_raw_batch_at(file: &File, pos: u64, file_len: u64, max_raw: u32) -> RawBatchRead {
+pub fn read_raw_batch_at<R: ReadAt + ?Sized>(file: &R, pos: u64, file_len: u64, max_raw: u32) -> RawBatchRead {
     if pos == file_len {
         return RawBatchRead::Eof;
     }
@@ -218,7 +249,7 @@ pub fn read_raw_batch_at(file: &File, pos: u64, file_len: u64, max_raw: u32) -> 
 /// Reads and validates the batch starting at `pos`. Checks, in order: full
 /// header, `RawSize <= max_raw` (before any allocation/decompression),
 /// full payload, CRC32 and record decoding.
-pub fn read_batch_at(file: &File, pos: u64, file_len: u64, max_raw: u32) -> BatchRead {
+pub fn read_batch_at<R: ReadAt + ?Sized>(file: &R, pos: u64, file_len: u64, max_raw: u32) -> BatchRead {
     match read_raw_batch_at(file, pos, file_len, max_raw) {
         RawBatchRead::Eof => BatchRead::Eof,
         RawBatchRead::Torn(m) => BatchRead::Torn(m),
@@ -236,8 +267,8 @@ pub fn read_batch_at(file: &File, pos: u64, file_len: u64, max_raw: u32) -> Batc
 
 /// Like [`read_batch_at`], but turns invalid bytes into an error (regular
 /// readers never truncate: only the active segment *recovery* does).
-pub fn read_batch_strict(
-    file: &File,
+pub fn read_batch_strict<R: ReadAt + ?Sized>(
+    file: &R,
     pos: u64,
     file_len: u64,
     max_raw: u32,
