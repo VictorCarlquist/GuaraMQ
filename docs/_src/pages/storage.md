@@ -25,7 +25,7 @@ A [C4](https://c4model.com/) component view of one exchange on `fs_log`: what wr
 <div class="arch" id="segments"><noscript>This diagram needs JavaScript. The same steps are described in <a href="#compression">Compression</a> and <a href="#s3-tiering">S3 tiering</a> below.</noscript></div>
 <script src="assets/segments.js"></script>
 
-In short: publishes are written in batches to the active segment, which closes at `x-segment-max-bytes`. Everything after that happens in the background round (`--cold-compaction-interval-ms`, 30 s by default): recompression needs `x-cold-compression-codec`, and uploads, downloads and eviction need S3.
+In short: publishes are written in batches to the active segment, which closes at `x-segment-max-bytes`. Everything after that happens in the background round (`--cold-compaction-interval-ms`, 30 s by default): recompression needs `x-cold-compression-codec`, and uploads need S3. Reads of tiered segments fetch them from S3 on demand, without writing them back as segment files.
 
 ### Compression
 
@@ -65,7 +65,7 @@ So:
 - With one-event batches, only the cold codec helps, and only a little.
 - With large batches, hot and cold Zstd end up close. The hot codec spends CPU on the publish path, the cold one in the background.
 
-**What `x-segment-max-bytes` measures.** A segment is closed when its bytes on disk, after the hot codec, would pass `x-segment-max-bytes`. With a hot codec, a segment still closes at about 64 MiB, just with more events in it. Only the cold codec makes a closed segment smaller, and with it the object on S3 and any copy read back from S3.
+**What `x-segment-max-bytes` measures.** A segment is closed when its bytes on disk, after the hot codec, would pass `x-segment-max-bytes`. With a hot codec, a segment still closes at about 64 MiB, just with more events in it. Only the cold codec makes a closed segment smaller, and with it the object on S3 and every download of it.
 
 **Changing codecs.** Every batch records its own codec, so codecs can change at runtime (`PATCH /admin/exchanges/{x}/config`) and old batches stay readable:
 
@@ -83,7 +83,6 @@ Start the broker with `--s3-endpoint`, `--s3-bucket`, `--s3-access-key` and `--s
 1. Recompresses closed segments with the cold codec, if the exchange has one.
 2. Uploads the closed segments older than the newest `--tiering-keep-local-segments` (4): the `.log`, its `.idx` and its `.sum`, each checked by size and CRC32 after the upload. With a cold codec, a segment waits until it is recompressed, so S3 never gets the uncompressed version.
 3. Writes a `.s3` marker and only then deletes the local `.log` and `.idx`. The `.sum` stays, so the broker boots without downloading anything.
-4. Deletes the copies that reads brought back from S3, once they are no longer open.
 
 After a while, a tiered exchange looks like this on disk:
 
@@ -100,9 +99,28 @@ data/exchanges/orders/segments/
 
 **Each round processes at most 4 segments per broker** (per Raft group in Multi-Raft), across all exchanges. A recompression and an upload count separately. With the defaults (64 MiB segments, 30 s rounds), uploads keep up with about 8 MiB/s of new log, and about half that with a cold codec, since each segment costs two steps. A broker that writes faster piles up closed segments on local disk, so lower `--cold-compaction-interval-ms` for it.
 
-**`--cold-compaction-interval-ms 0` turns the whole round off**: no recompression, no uploads and no eviction. With S3 configured, segments then stay local.
+**`--cold-compaction-interval-ms 0` turns the whole round off**: no recompression and no uploads. With S3 configured, segments then stay local.
 
-**Reading tiered history.** A read by offset in a tiered segment downloads the whole segment (`.log` and `.idx`, at their size on S3) back to local disk. Queue delivery, `x-replay-from`, aggregate reads and the console all read this way. The copy stays while the segment is among the `--max-open-segments` (128) open segments of the exchange, and a later round deletes it. A long read over old history can therefore keep up to 128 segments of that exchange on local disk for a while. Rebuilding summaries and the aggregate index at boot is the exception: it streams a tiered segment through a temporary file deleted right away.
+### Reading tiered history
+
+Queue delivery, `x-replay-from`, aggregate reads and the console read events by offset. In a tiered segment, a read never writes the segment back as a `.log` file. Whatever is read, local disk holds the newest `--tiering-keep-local-segments` segments plus the cold cache below, at most `--tiering-cache-bytes`. Instead, it takes one of two paths, depending on its size:
+
+| Read | Example | What comes from S3 |
+|---|---|---|
+| Point read: 16 events or fewer | A queue delivery (each one reads its event by offset), an aggregate read from the API or the console | Only the batches it needs, with one range request. The segment's `.idx` gives their position (it is downloaded once and kept in memory, 64 MiB at most) |
+| Larger read | The pages read by an `x-replay-from` replay or by a paged-out queue backlog, a backup | The whole segment, once, into the cold cache |
+
+**The cold cache** holds whole downloaded segments, so readers going through the same history do not download it again. It is shared by all exchanges of the broker and bounded by `--tiering-cache-bytes` (512 MiB), least recently used segments out first. Its segments are temporary files deleted as soon as they are created: the open handle keeps them readable, the space comes back when the cache and its last reader let go, and a crash leaves nothing behind. When the disk gets within 5 points of `--disk-circuit-breaker-pct`, the cache keeps only the segment it just downloaded, so reading history takes as little disk as it can.
+
+**A segment that keeps getting point reads is downloaded whole.** After 8 point reads of the same segment, the next read downloads it into the cache: a consumer working through old history one event at a time would otherwise send one request per event.
+
+**Every download is checked.** A whole segment is fetched in 4 MiB range requests and checked against the CRC32 in its `.s3` marker. A range read checks the CRC32 of every batch it gets.
+
+**`--replay-io-limit-mbps` also paces S3.** Besides throttling replays, it caps the bytes the broker downloads from S3 for reads, shared by every reader.
+
+For example, reading the 3 latest events of an aggregate whose history is in old segments fetches a few KB per segment where the aggregate appears. Replaying 10 GiB of tiered history with the defaults downloads each 64 MiB segment once, and never has much more than 512 MiB of downloads on disk at the same time.
+
+The cache is watched with the `broker_tiering_*` metrics (see [Monitoring](monitoring.html)). Rebuilding summaries and the aggregate index at boot streams tiered segments through the same kind of temporary file, one at a time, without the cache.
 
 Retention deletes whole segments, including their copy on S3 (see [Retention](retention.html)).
 

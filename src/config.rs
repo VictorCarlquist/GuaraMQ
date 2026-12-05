@@ -245,7 +245,7 @@ Opções (ou variáveis GUARAMQ_<NOME>, ex.: GUARAMQ_DATA_DIR):
   --restore-until-ms <ms>           Ponto no tempo do --restore-from (0 = backup inteiro)
   --wal-snapshot-every <n>          Transições entre snapshots do WAL (10000)
   --cold-compaction-interval-ms <ms> Rodadas de compactação Zstd fria (30000; 0 desliga)
-  --replay-io-limit-mbps <n>        I/O throttling de replays históricos (0 = ilimitado)
+  --replay-io-limit-mbps <n>        I/O throttling de replays e downloads do S3 (0 = ilimitado)
   --s3-endpoint http://host:port    Tiering S3 dos segmentos fechados (com --s3-bucket/--s3-region/--s3-access-key/--s3-secret-key)
   --tiering-keep-local-segments <n> Segmentos fechados mantidos localmente (4)
   --tiering-cache-bytes <bytes>     Segmentos do S3 lidos de volta mantidos para reuso (512 MiB)
