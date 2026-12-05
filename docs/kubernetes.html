@@ -76,7 +76,7 @@
 <h2 id="things-to-get-right">Things to get right<a class="anchor" href="#things-to-get-right" title="Permanent link">#</a></h2>
 <ul>
 <li><strong>File descriptors</strong>: each exchange keeps segment files open. The broker raises its soft <code>RLIMIT_NOFILE</code> to the hard limit of the container runtime and logs it at start (<code>file descriptor limit</code>); if it warns, raise the hard limit in the runtime (containerd/CRI-O config), since the image has no shell to run <code>ulimit</code>.</li>
-<li><strong>Image</strong>: pin a version (<code>ghcr.io/victorcarlquist/guaramq:0.1.0</code>), never <code>latest</code>. It runs as uid 65532; set <code>fsGroup: 65532</code> so it can write to the volume (see <a href="releases.html">Releases and upgrades</a>).</li>
+<li><strong>Image</strong>: pin a version (<code>ghcr.io/victorcarlquist/guaramq:0.2.0</code>), never <code>latest</code>. It runs as uid 65532; set <code>fsGroup: 65532</code> so it can write to the volume (see <a href="releases.html">Releases and upgrades</a>).</li>
 <li><strong>Graceful shutdown</strong>: on <code>SIGTERM</code> the broker stops cleanly. Everything confirmed is already on disk, so a kill is safe too, just slower to recover.</li>
 <li><strong>Exit code 75</strong>: in cluster modes a node that loses leadership in a way it cannot recover from, or that needs a resync, exits with 75 on purpose. Let Kubernetes restart it (<code>restartPolicy: Always</code>).</li>
 <li><strong>Probes</strong>: <code>GET /health</code> on the admin port, no login needed.</li>

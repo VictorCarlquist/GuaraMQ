@@ -19,7 +19,7 @@ That is it: a single node using the `fs_log` storage, listening on the default p
 
 ```bash
 docker run -d --name guaramq -p 5672:5672 -p 8080:8080 -v guaramq-data:/data ghcr.io/victorcarlquist/guaramq:latest
-docker logs -f guaramq   # wait for "GuaraMQ v0.1.0 pronto"; Ctrl+C stops following, not the broker
+docker logs -f guaramq   # wait for "GuaraMQ v0.2.0 pronto"; Ctrl+C stops following, not the broker
 ```
 
 `docker stop guaramq` stops it and `docker start guaramq` brings it back with the same data. Without `-d` the broker runs in the foreground of that terminal, which is fine too: just open another one for the [tutorial](tutorial.html).

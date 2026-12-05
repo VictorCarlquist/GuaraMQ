@@ -48,7 +48,7 @@
 <p>Every release is a git tag. Pushing <code>vX.Y.Z</code> runs the tests, builds the image for amd64 and arm64, scans it, signs it and publishes the GitHub Release. Nobody builds a release on a laptop.</p>
 <h2 id="images">Images<a class="anchor" href="#images" title="Permanent link">#</a></h2>
 <p>Images live in the GitHub Container Registry:</p>
-<div class="hl"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.1.0
+<div class="hl"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.2.0
 </code></pre></div>
 
 <table>
@@ -106,13 +106,13 @@
 </ul>
 <h2 id="verifying-an-image">Verifying an image<a class="anchor" href="#verifying-an-image" title="Permanent link">#</a></h2>
 <p>Images are signed with <a href="https://docs.sigstore.dev/">cosign</a> in keyless mode: the signature says "built by the image workflow of this repository, from this tag". There is no key to leak.</p>
-<div class="hl"><pre><span></span><code>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.1.0<span class="w"> </span><span class="se">\</span>
+<div class="hl"><pre><span></span><code>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.2.0<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">&#39;^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
 
 <p>Each image also carries an SBOM and a build provenance attestation:</p>
-<div class="hl"><pre><span></span><code>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.1.0<span class="w"> </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .SBOM }}&#39;</span>
+<div class="hl"><pre><span></span><code>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.2.0<span class="w"> </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .SBOM }}&#39;</span>
 </code></pre></div>
 
 <h2 id="versions">Versions<a class="anchor" href="#versions" title="Permanent link">#</a></h2>

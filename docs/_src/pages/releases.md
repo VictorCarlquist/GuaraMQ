@@ -7,7 +7,7 @@ Every release is a git tag. Pushing `vX.Y.Z` runs the tests, builds the image fo
 Images live in the GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/victorcarlquist/guaramq:0.1.0
+docker pull ghcr.io/victorcarlquist/guaramq:0.2.0
 ```
 
 | Tag | Points to | Moves? |
@@ -37,7 +37,7 @@ The image is distroless: glibc and the `guaramq` binary, no shell, no package ma
 Images are signed with [cosign](https://docs.sigstore.dev/) in keyless mode: the signature says "built by the image workflow of this repository, from this tag". There is no key to leak.
 
 ```bash
-cosign verify ghcr.io/victorcarlquist/guaramq:0.1.0 \
+cosign verify ghcr.io/victorcarlquist/guaramq:0.2.0 \
   --certificate-identity-regexp '^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -45,7 +45,7 @@ cosign verify ghcr.io/victorcarlquist/guaramq:0.1.0 \
 Each image also carries an SBOM and a build provenance attestation:
 
 ```bash
-docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.1.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.2.0 --format '{{ json .SBOM }}'
 ```
 
 ## Versions

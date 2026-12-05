@@ -55,7 +55,7 @@ A `compose.yaml` for one node:
 ```yaml
 services:
   guaramq:
-    image: ghcr.io/victorcarlquist/guaramq:0.1.0   # a version, never :latest
+    image: ghcr.io/victorcarlquist/guaramq:0.2.0   # a version, never :latest
     restart: unless-stopped
     stop_grace_period: 30s
     ports:
@@ -112,7 +112,7 @@ spec:
         fsGroup: 65532          # makes the volume writable for the image's user
       containers:
         - name: guaramq
-          image: ghcr.io/victorcarlquist/guaramq:0.1.0
+          image: ghcr.io/victorcarlquist/guaramq:0.2.0
           ports:
             - { containerPort: 5672 }
             - { containerPort: 8080 }
