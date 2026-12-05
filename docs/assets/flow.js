@@ -114,12 +114,22 @@
   root.classList.add("f30");
   root.innerHTML = `
     <div class="arch-canvas"></div>
-    <div class="f30-progress" aria-hidden="true"><span></span></div>
+    <div class="f30-controls">
+      <button type="button" class="f30-play" aria-label="Pause"></button>
+      <div class="f30-seek-wrap">
+        <input type="range" class="f30-seek" min="0" max="${LOOP * 10}" step="1" value="0" aria-label="Animation time">
+        <div class="f30-ticks" aria-hidden="true">${CAPTIONS.map(([t0]) => `<span style="left:${(100 * t0 / LOOP).toFixed(2)}%"></span>`).join("")}</div>
+      </div>
+      <span class="f30-time" aria-hidden="true"></span>
+    </div>
     <div class="arch-caption f30-caption" aria-hidden="true"></div>`;
   const svg = el("svg", { viewBox: VIEWS.wide.join(" "), role: "img",
     "aria-label": "Animation: publishers write events to an exchange log; queues keep pointers grouped by aggregate; consumers scale up and down with active aggregates." }, root.querySelector(".arch-canvas"));
   const caption = root.querySelector(".f30-caption");
-  const bar = root.querySelector(".f30-progress span");
+  const seek = root.querySelector(".f30-seek");
+  const playBtn = root.querySelector(".f30-play");
+  const timeLabel = root.querySelector(".f30-time");
+  const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
   // The same story as text, for screen readers.
   const story = document.createElement("ol");
   story.className = "f30-sr";
@@ -229,9 +239,10 @@
   }
 
   let lastCaption = -1;
-  function render(t) {
+  // `fade`: the fade to the panel color at the loop's seam (playing only).
+  function render(t, fade = true) {
     svg.setAttribute("viewBox", camera(t).map((v) => v.toFixed(1)).join(" "));
-    veil.setAttribute("opacity", Math.max(clamp((t - (LOOP - 1)) / 1), 1 - clamp(t / 0.6)).toFixed(3));
+    veil.setAttribute("opacity", fade ? Math.max(clamp((t - (LOOP - 1)) / 1), 1 - clamp(t / 0.6)).toFixed(3) : 0);
 
     let flash = 0;
     let confirm = null;
@@ -319,26 +330,41 @@
       lastCaption = ci;
       caption.innerHTML = `<span class="n">${ci + 1}/${CAPTIONS.length}</span>${CAPTIONS[ci][1]}`;
     }
-    bar.style.width = `${(100 * t / LOOP).toFixed(2)}%`;
+    seek.value = Math.round(t * 10);
+    seek.style.setProperty("--p", `${(100 * t / LOOP).toFixed(2)}%`);
+    seek.setAttribute("aria-valuetext", `${mmss(t)} of ${mmss(LOOP)}, step ${ci + 1} of ${CAPTIONS.length}`);
+    timeLabel.textContent = `${mmss(t)} / ${mmss(LOOP)}`;
   }
 
-  if (reduce) {
-    // No motion: one wide frame with the consumers at work, and the story.
-    render(38.2);
-    svg.setAttribute("viewBox", VIEWS.wide.join(" "));
-    veil.setAttribute("opacity", 0);
-    root.querySelector(".f30-progress").remove();
-    caption.remove();
-    story.className = "f30-story";
-    return;
-  }
-
-  // Runs only while visible; starts from the beginning the first time.
-  let clock = 0, last = null, visible = false;
+  // Plays only while visible, from the beginning the first time. The bar
+  // seeks (click, drag, arrow keys); dragging pauses until it is released.
+  // With reduced motion it starts paused on a frame with consumers at work.
+  let clock = reduce ? 38.2 : 0, last = null, visible = false, playing = !reduce, resume = false;
+  const setPlaying = (on) => {
+    playing = on;
+    playBtn.classList.toggle("paused", !on);
+    playBtn.setAttribute("aria-label", on ? "Pause" : "Play");
+  };
+  const seekTo = () => { clock = Math.min(seek.value / 10, LOOP - 0.01); render(clock, false); };
+  playBtn.addEventListener("click", () => setPlaying(!playing));
+  seek.addEventListener("pointerdown", () => { resume = playing; setPlaying(false); });
+  const release = () => { if (resume) setPlaying(true); resume = false; };
+  seek.addEventListener("pointerup", release);
+  seek.addEventListener("change", release);
+  seek.addEventListener("input", seekTo);
+  seek.addEventListener("keydown", (e) => {  // arrows step 2 s (the native step is 0.1 s)
+    const d = { ArrowLeft: -20, ArrowDown: -20, ArrowRight: 20, ArrowUp: 20 }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    seek.value = Math.max(0, Math.min(LOOP * 10, +seek.value + d));
+    seekTo();
+  });
+  if (reduce) story.className = "f30-story";
   new IntersectionObserver((es) => { visible = es.some((e) => e.isIntersecting); }, { threshold: 0.2 }).observe(root);
-  render(0);
+  setPlaying(playing);
+  render(clock, !reduce);
   requestAnimationFrame(function frame(now) {
-    if (visible && !document.hidden) {
+    if (playing && visible && !document.hidden) {
       if (last != null) clock = (clock + Math.min(0.1, (now - last) / 1000)) % LOOP;
       last = now;
       render(clock);

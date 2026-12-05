@@ -19,6 +19,10 @@ HARNESS = """<!doctype html>
   html, body { margin: 0; padding: 0; background: var(--panel); }
   #flow30 { width: 860px; margin: 0; border: 0; border-radius: 0; }
   .f30-caption { font-size: 15px; min-height: 66px; }
+  /* A GIF cannot be controlled: keep the bar as a plain progress bar. */
+  .f30-play, .f30-time { display: none; }
+  .f30-controls { padding: 0 8px; gap: 0; }
+  .f30-seek::-webkit-slider-thumb { opacity: 0; }
 </style></head>
 <body>
 <div class="arch" id="flow30"></div>
@@ -26,9 +30,11 @@ HARNESS = """<!doctype html>
   // Theme from the query string; the animation's clock driven from outside.
   document.documentElement.setAttribute("data-theme", new URLSearchParams(location.search).get("theme") || "light");
   fetch("/assets/flow.js").then(r => r.text()).then(src => {
-    eval(src.replace("render(0);", "window.__f30 = render; render(0);")
-             .replace("requestAnimationFrame(function frame", "if (0) requestAnimationFrame(function frame"));
-    window.__ready = true;
+    // Expose render() and stop the clock: the recorder sets the time.
+    const hooked = src.replace("render(clock, !reduce);", "window.__f30 = render; render(clock, !reduce);")
+                      .replace("requestAnimationFrame(function frame", "if (0) requestAnimationFrame(function frame");
+    eval(hooked);
+    window.__ready = typeof window.__f30 === "function" ? true : "flow.js changed: update the hooks in record_gif.py";
   });
 </script>
 </body></html>
@@ -82,7 +88,10 @@ def call(method, **params):
             return msg.get("result", {})
 
 def js(expr):
-    return call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)["result"].get("value")
+    r = call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
+    if "exceptionDetails" in r:
+        raise RuntimeError(r["exceptionDetails"].get("exception", {}).get("description") or r["exceptionDetails"])
+    return r["result"].get("value")
 
 
 
@@ -116,13 +125,14 @@ def record(url, outdir):
     call("Emulation.setDeviceMetricsOverride", width=WIDTH, height=700, deviceScaleFactor=1, mobile=False)
     call("Page.enable")
     call("Page.navigate", url=url)
+    ready = None
     for _ in range(100):
         time.sleep(0.1)
-        try:
-            if js("window.__ready === true"):
-                break
-        except RuntimeError:
-            pass
+        ready = js("window.__ready")
+        if ready is not None:
+            break
+    if ready is not True:
+        sys.exit(f"harness not ready: {ready}")
     js("document.fonts.ready.then(() => 1)")
     r = js("(() => { const r = document.getElementById('flow30').getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()")
     clip = {"x": r[0], "y": r[1], "width": r[2], "height": r[3], "scale": 1}

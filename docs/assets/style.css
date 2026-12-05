@@ -348,8 +348,32 @@ article img.shot {
 .f30-prog { fill: var(--brand); }
 .f30-confirm { font: 700 18px system-ui, sans-serif; fill: var(--tip); }
 .f30-veil { fill: var(--panel); pointer-events: none; }
-.f30-progress { height: 3px; background: var(--line); }
-.f30-progress span { display: block; height: 100%; width: 0; background: var(--brand); }
+.f30-controls { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-top: 1px solid var(--line); }
+.f30-play {
+  flex: none; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line); background: var(--bg);
+  cursor: pointer; position: relative; padding: 0;
+}
+.f30-play:hover, .f30-play:focus-visible { border-color: var(--brand); }
+/* pause icon (two bars) or play icon (triangle) */
+.f30-play::before, .f30-play::after { content: ""; position: absolute; top: 9px; width: 4px; height: 12px; background: var(--fg); border-radius: 1px; }
+.f30-play::before { left: 9px; } .f30-play::after { left: 16px; }
+.f30-play.paused::after { display: none; }
+.f30-play.paused::before { left: 11px; width: 0; height: 0; background: none; border-radius: 0;
+  border-style: solid; border-width: 6px 0 6px 10px; border-color: transparent transparent transparent var(--fg); }
+.f30-seek-wrap { position: relative; flex: 1; height: 22px; display: flex; align-items: center; }
+.f30-seek {
+  --p: 0%; -webkit-appearance: none; appearance: none; width: 100%; height: 22px; margin: 0; background: transparent; cursor: pointer;
+  position: relative; z-index: 1;
+}
+.f30-seek::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--brand) var(--p), var(--line) var(--p)); }
+.f30-seek::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--brand) var(--p), var(--line) var(--p)); }
+.f30-seek::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: var(--brand); border: 2px solid var(--panel); }
+.f30-seek::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--brand); border: 2px solid var(--panel); }
+.f30-seek:focus-visible { outline: none; }
+.f30-seek:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--accent-soft); }
+.f30-ticks { position: absolute; left: 7px; right: 7px; top: 50%; height: 0; pointer-events: none; z-index: 2; }
+.f30-ticks span { position: absolute; top: -2px; width: 2px; height: 4px; margin-left: -1px; background: var(--panel); }
+.f30-time { flex: none; font: 12px ui-monospace, Menlo, monospace; color: var(--muted); min-width: 78px; text-align: right; }
 .f30-caption { min-height: 64px; }
 .f30-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .f30-story { margin: 0; padding: 12px 16px 12px 36px; border-top: 1px solid var(--line); font-size: 14.5px; }
