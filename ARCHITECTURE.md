@@ -308,6 +308,15 @@ the tail sleep on the exchange actor's head watch (woken by each durable append)
 In every replicated mode the leader runs the actors and writes through `Replicated` storage:
 each mutation is proposed to Raft (or committed in PostgreSQL) and acknowledged only once applied.
 
+**Durability is written once, in the Raft log.** The state machine applies entries to its local
+stores without `fsync` (`FsLogConfig::sync_appends = false`, `FsQueueStateStore::with_lazy_appends`)
+and makes them durable in checkpoints, every second or 8,192 entries: `sync_all()` on the stores,
+then the applied index is written durably (`raft/applied.json`). Invariants: the applied index
+on disk never runs ahead of durable data (a restart resumes from the last checkpoint and
+replays the rest of the Raft log, idempotently); the Raft log is never purged past a checkpoint
+(`build_snapshot` checkpoints first); the aggregate index is never durable ahead of its log (no
+index commit is durable on its own in this mode, only `flush()` after the log's `fsync`).
+
 ---
 
 ## 8. Multi-Raft
@@ -556,8 +565,11 @@ What the numbers say:
   and base64 in JSON (legacy arrays still decode) — see `storage/payload_serde.rs` and
   [`bench/results-rust-before-codec.json`](bench/results-rust-before-codec.json).
 - **Replication costs an order of magnitude** against a single node: every commit is an fsync of
-  the Raft log on a quorum plus the application to each replica's own log. Making the state
-  machine's writes lazy (the Raft log already guarantees durability) is the next big lever (§12).
+  the Raft log on a quorum plus the application to each replica's own log. That application no
+  longer waits for the disk (§7, "Durability is written once"): on disk, Raft went from 18.8k to
+  22.7k msg/s with one group and from 22.8k to 28.3k with six, p50 82 → 68 ms and 65 → 47 ms
+  (same machine, both builds interleaved). On tmpfs the gain is 4–7%: there the ceiling is CPU
+  (JSON Raft log and RPCs, §12).
 - **Synchronous clients hide all of this.** With 24 Pika producers (one confirm at a time) every
   Raft mode measured ~1,700 msg/s and the single node 7,500 msg/s: the clients were the
   bottleneck (they used ~8 cores; the brokers ~2). Benchmark with pipelined confirms.
@@ -586,9 +598,6 @@ What the numbers say:
   scaler endpoint on every node.
 - **Exclusive queues** do not survive a leader change of their group (as in RabbitMQ when the
   owning node fails).
-- **Double durability in Raft modes.** Each replica fsyncs both the Raft log and its own exchange
-  log. A lazy state-machine write path (fsync only on snapshots, with the applied index never
-  allowed to run ahead of durable data) would remove the second fsync from the commit path.
 - **JSON Raft log and RPCs.** Payloads are compact (base64), but entries are still JSON; a binary
   log/RPC encoding would cut CPU further.
 

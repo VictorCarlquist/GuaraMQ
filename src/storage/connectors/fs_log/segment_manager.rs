@@ -34,6 +34,8 @@ pub struct SegmentConfig {
     pub segment_max_bytes: u64,
     pub max_open_segments: usize,
     pub max_batch_raw_bytes: u32,
+    /// `fsync` every append (see `FsLogConfig::sync_appends`).
+    pub sync_appends: bool,
     pub compression: CompressionPolicy,
     /// S3 tiering of closed segments (None = disabled).
     pub tiering: Option<Arc<Tiering>>,
@@ -856,6 +858,7 @@ impl ExchangeLog {
         if upgrade {
             me.upgrade_message_ids()?;
         }
+        me.agg_index.set_auto_durable(me.cfg.sync_appends);
         Ok((me, report))
     }
 
@@ -1494,7 +1497,18 @@ impl ExchangeLog {
         self.pool.lock().unwrap().len()
     }
 
-    /// Appends a batch with `fsync`. Validates version continuity.
+    /// Makes every batch appended so far durable, then the aggregate index
+    /// (lazy appends; a no-op cost otherwise). Holds the writer so no batch
+    /// can be indexed durably without its bytes being synced.
+    pub fn sync(&self) -> Result<(), StorageError> {
+        let w = self.writer.lock().unwrap();
+        w.log.sync_data()?;
+        self.agg_index.flush()
+    }
+
+    /// Appends a batch, with `fsync` unless the log was opened with lazy
+    /// appends (then [`Self::sync`] makes it durable). Validates version
+    /// continuity.
     pub fn append(&self, events: Vec<NewEvent>) -> Result<Vec<AppendReceipt>, StorageError> {
         if events.is_empty() {
             return Ok(vec![]);
@@ -1540,7 +1554,8 @@ impl ExchangeLog {
         if pos + bytes.len() as u64 > MAX_SEGMENT_BYTES {
             return Err(StorageError::BatchTooLarge(bytes.len() as u64));
         }
-        if let Err(e) = w.log.write_all(&bytes).and_then(|_| w.log.sync_data()) {
+        let sync = self.cfg.sync_appends;
+        if let Err(e) = w.log.write_all(&bytes).and_then(|_| if sync { w.log.sync_data() } else { Ok(()) }) {
             // Undo partial bytes to keep the segment consistent.
             let _ = w.log.set_len(pos);
             return Err(e.into());
@@ -1572,7 +1587,9 @@ impl ExchangeLog {
                 )
             })
             .collect();
-        // The log is already durable; a lagging index is replayed on recovery.
+        // The index never gets ahead of the durable log: with lazy appends
+        // it only becomes durable in `sync`, after the log. A lagging index
+        // is replayed on recovery.
         self.agg_index.record(
             &entries,
             base + events.len() as u64 - 1,
@@ -1592,9 +1609,10 @@ impl ExchangeLog {
     /// A crash after the summary but before the new segment is recovered by
     /// `open` (the newest segment has a summary: a new one follows it).
     fn rotate(&self, w: &mut ActiveWriter, new_base: u64) -> Result<(), StorageError> {
-        self.agg_index.flush()?;
+        // Log before index: the index must never be durable ahead of the log.
         w.idx.sync_all()?;
         w.log.sync_all()?;
+        self.agg_index.flush()?;
         let closed_summary = w.summary.finish();
         summary::write(&self.dir, &closed_summary)?;
         self.agg_index
@@ -1880,6 +1898,7 @@ mod tests {
             segment_max_bytes: seg,
             max_open_segments: pool,
             max_batch_raw_bytes: 16 * 1024 * 1024,
+            sync_appends: true,
             compression: CompressionPolicy::default(),
             tiering: None,
             idempotency_window_ms: 3_600_000,

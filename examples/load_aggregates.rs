@@ -23,6 +23,7 @@ fn cfg() -> SegmentConfig {
         segment_max_bytes: 256 * 1024 * 1024,
         max_open_segments: 128,
         max_batch_raw_bytes: 16 * 1024 * 1024,
+        sync_appends: true,
         compression: CompressionPolicy::default(),
         tiering: None,
         idempotency_window_ms: 3_600_000,

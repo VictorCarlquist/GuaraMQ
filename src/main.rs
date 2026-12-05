@@ -330,6 +330,7 @@ async fn single_node_stores(cfg: &Config) -> Result<guaramq::backup::Stores, Str
                 max_open_segments: cfg.max_open_segments,
                 max_batch_raw_bytes: cfg.max_batch_raw_bytes,
                 tiering: tiering_config(cfg)?,
+                sync_appends: true,
             },
         )
         .map_err(|e| e.to_string())?,
@@ -661,6 +662,8 @@ fn local_stores_with_cache(
                 max_open_segments: cfg.max_open_segments,
                 max_batch_raw_bytes: cfg.max_batch_raw_bytes,
                 tiering: tiering_config(cfg)?,
+                // The Raft log is durable: the state machine syncs in checkpoints.
+                sync_appends: false,
             },
         )
         .map_err(|e| e.to_string())?,
@@ -683,7 +686,8 @@ fn local_stores_with_cache(
         _ => (
             Arc::new(
                 FsQueueStateStore::new(data.join("queues"), cfg.wal_snapshot_every)
-                    .map_err(|e| e.to_string())?,
+                    .map_err(|e| e.to_string())?
+                    .with_lazy_appends(),
             ),
             Arc::new(FsTopologyStore::new(data.join("cluster")).map_err(|e| e.to_string())?),
         ),

@@ -42,6 +42,11 @@ pub struct FsLogConfig {
     pub max_batch_raw_bytes: u32,
     /// Tiered storage of closed segments on S3.
     pub tiering: Option<TieringConfig>,
+    /// `fsync` every append before acknowledging it (default). The Raft
+    /// state machine turns it off: its Raft log is already durable, so it
+    /// makes appends durable in periodic checkpoints ([`EventLogStore::sync_all`])
+    /// and replays the Raft log past the last one after a crash.
+    pub sync_appends: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +62,7 @@ impl Default for FsLogConfig {
             max_open_segments: 128,
             max_batch_raw_bytes: crate::storage::compression::DEFAULT_MAX_BATCH_RAW_BYTES,
             tiering: None,
+            sync_appends: true,
         }
     }
 }
@@ -109,6 +115,14 @@ async fn blocking<T: Send + 'static>(
 
 #[async_trait]
 impl EventLogStore for FsLogStore {
+    async fn sync_all(&self) -> Result<(), StorageError> {
+        if self.cfg.sync_appends {
+            return Ok(());
+        }
+        let logs: Vec<Arc<ExchangeLog>> = self.logs.read().unwrap().values().cloned().collect();
+        blocking(move || logs.iter().try_for_each(|l| l.sync())).await
+    }
+
     async fn open_exchange(
         &self,
         exchange: &str,
@@ -126,6 +140,7 @@ impl EventLogStore for FsLogStore {
             segment_max_bytes: seg.clamp(MIN_SEGMENT_BYTES, MAX_SEGMENT_BYTES),
             max_open_segments: self.cfg.max_open_segments,
             max_batch_raw_bytes: self.cfg.max_batch_raw_bytes,
+            sync_appends: self.cfg.sync_appends,
             compression: options.compression,
             idempotency_window_ms: options.idempotency_window(),
             tiering: self.cfg.tiering.as_ref().map(|t| {
