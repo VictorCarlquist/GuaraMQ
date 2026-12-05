@@ -12,16 +12,16 @@
       body: "Any AMQP client. It sends events with an <code>x-aggregate-id</code>, optionally an <code>x-expected-version</code> and an <code>x-message-id</code>, and waits for the publisher confirm." },
     edge: { x: 175, y: 225, w: 150, h: 80, label: "AMQP edge", sub: ["0-9-1 · 1.0"],
       title: "AMQP edge", link: "amqp091.html",
-      body: "One port (5672) for both protocols: a sniffer reads the first bytes and picks AMQP 0-9-1 or 1.0. It handles auth, permissions, heartbeats and flow control, then turns frames into internal commands." },
+      body: "One port (5672) for both protocols: a sniffer reads the first bytes and picks AMQP 0-9-1 or 1.0. It handles auth, permissions, heartbeats and flow control, then turns frames into internal commands. While memory is above <code>--memory-high-watermark</code>, it refuses publishes with <code>MEMORY_HIGH</code> and keeps serving consumers." },
     exchange: { x: 345, y: 190, w: 205, h: 150, label: "Exchange actor", sub: ["version guard", "idempotency", "group commit"],
       title: "Exchange actor", link: "exchanges.html",
-      body: "The single writer of the exchange log. It checks <code>x-expected-version</code>, recognizes retries by message id, and appends batches with one <code>fsync</code> for up to 512 publishes. Only then the publisher is confirmed." },
+      body: "The single writer of the exchange log. It checks <code>x-expected-version</code>, recognizes retries by message id (and refuses an id reused for a new event), and appends batches with one <code>fsync</code> for up to 512 publishes. Only then the publisher is confirmed. In a Raft cluster that <code>fsync</code> happens in the Raft log instead." },
     router: { x: 580, y: 235, w: 125, h: 70, label: "Router", sub: ["by key"],
       title: "Router", link: "routing.html",
       body: "Direct, fanout, topic or headers rules decide which queues match. Matching queues get a <em>pointer</em> (the event's offset), never a copy of the payload." },
     billing: { x: 735, y: 100, w: 195, h: 120, label: "Queue: billing", sub: ["order-42 ▸ v3 v4", "order-43 ▸ v1", "order-44 ▸ v8 v9"], kind: "queue",
       title: "Queue actor", link: "queues.html",
-      body: "A set of pointers, grouped in one sub-queue per aggregate. Only the head of each sub-queue can be in flight: <code>order-42</code> waits for its ack while other orders keep flowing to any free consumer." },
+      body: "A set of pointers, grouped in one sub-queue per aggregate. Only the head of each sub-queue can be in flight: <code>order-42</code> waits for its ack while other orders keep flowing to any free consumer. Up to <code>--queue-resident-limit</code> pointers (100,000) stay in RAM; past that, the rest of the backlog stays in the log and is read back as consumers catch up." },
     audit: { x: 735, y: 310, w: 195, h: 120, label: "Queue: audit", sub: ["order-42 ▸ v3", "order-51 ▸ v2 v3"], kind: "queue",
       title: "Another queue, same event", link: "queues.html",
       body: "The same event can be routed to many queues. Each one stores only the offset, so 10 queues cost one copy on disk. A queue bound with <code>x-replay-from</code> can even get history." },
@@ -36,7 +36,7 @@
       body: "Append-only segment files with checksums, an offset index and a summary per closed segment. Offsets never change, so any reader (queues, streams, the console) can find any event." },
     s3: { x: 345, y: 535, w: 205, h: 60, label: "S3 tier", sub: ["closed segments"], kind: "store",
       title: "S3 tiering", link: "storage.html",
-      body: "Closed segments can move to S3; only the newest stay on local disk. Reads of old segments come back transparently, and boot never downloads them (summaries are enough)." },
+      body: "Closed segments can move to S3; only the newest stay on local disk. Old events stay readable: small reads fetch only their bytes with range requests, larger ones download the segment into a bounded cache (<code>--tiering-cache-bytes</code>), never back into the data directory. Boot never downloads them (summaries are enough)." },
     qstate: { x: 735, y: 480, w: 195, h: 65, label: "Queue state", sub: ["acks · retries · DLQ"], kind: "store",
       title: "Queue state", link: "dead-letters.html",
       body: "Every ack, retry, quarantine and DLQ entry is persisted before it takes effect. A restart rebuilds each queue from this state plus a scan of the logs from the last checkpoint." },
@@ -45,16 +45,16 @@
       body: "Reads the logs and takes snapshots of queues without consuming anything. Prometheus metrics, KEDA scalers, redrive, backups and cluster membership live here too." },
     node2: { x: 10, y: 410, w: 185, h: 75, label: "Node 2 (follower)", sub: ["log + queue state"], cluster: true, kind: "replica",
       title: "Raft followers", link: "raft.html",
-      body: "In Raft mode every write is a replicated proposal. The leader confirms only after a quorum (2 of 3) has it, so losing a node never loses a confirmed event." },
+      body: "In Raft mode every write is a replicated proposal, fsynced once, in each node's Raft log. The leader confirms only after a quorum (2 of 3) has it, so losing a node never loses a confirmed event." },
     node3: { x: 10, y: 510, w: 185, h: 75, label: "Node 3 (follower)", sub: ["log + queue state"], cluster: true, kind: "replica",
       title: "Raft followers", link: "raft.html",
-      body: "Followers apply the same commands to their own storage. If the leader dies, a follower with the full log takes over and consumers resubscribe there." },
+      body: "Followers apply the same commands to their own exchange logs and queue state without waiting for the disk, and make them durable in a checkpoint every second; after a crash they replay the Raft log from there. If the leader dies, a follower with the full log takes over and consumers resubscribe there." },
   };
 
   const EDGES = [
     ["publisher", "edge", ""],
     ["edge", "exchange", ""],
-    ["exchange", "log", "append + fsync"],
+    ["exchange", "log", "append"],
     ["exchange", "router", ""],
     ["router", "billing", ""],
     ["router", "audit", ""],
@@ -69,12 +69,13 @@
     ["log", "node3", "", "", true],
   ];
 
-  // Steps: [caption, moves (lists of node ids walked by a dot), lit nodes, clusterOnly]
+  // Steps: [caption, moves (lists of node ids walked by a dot), lit nodes, mode ("single" or "cluster"; none = both)]
   const STEPS = [
     ["The publisher sends <code>basic.publish</code> for <code>order-42</code>, version 3.", [["publisher", "edge"]], ["publisher", "edge"]],
     ["The exchange actor checks the expected version and the idempotency index.", [["edge", "exchange"]], ["exchange"]],
-    ["The event is appended to the log and fsynced (group commit). It gets offset 1207.", [["exchange", "log"]], ["exchange", "log"]],
-    ["Raft replicates the entry; a quorum must have it before anyone is told.", [["log", "node2"], ["log", "node3"]], ["log", "node2", "node3"], true],
+    ["The event is appended to the log and fsynced (group commit). It gets offset 1207.", [["exchange", "log"]], ["exchange", "log"], "single"],
+    ["The entry is fsynced in the Raft log and replicated; a quorum must have it before anyone is told.", [["exchange", "log", "node2"], ["exchange", "log", "node3"]], ["exchange", "log", "node2", "node3"], "cluster"],
+    ["Each node applies it to its own exchange log (offset 1207) without a second fsync; a checkpoint every second makes that durable.", [], ["log", "node2", "node3"], "cluster"],
     ["Now the publisher gets its confirm.", [["exchange", "edge", "publisher"]], ["publisher"]],
     ["The router hands each matching queue a pointer: offset 1207. No payload copies.", [["exchange", "router", "billing"], ["exchange", "router", "audit"]], ["router", "billing", "audit"]],
     ["Each queue delivers the head of order-42's sub-queue. The next event of order-42 waits; other orders keep flowing.", [["billing", "consumerA"], ["audit", "consumerB"]], ["billing", "audit", "consumerA", "consumerB"]],
@@ -206,7 +207,7 @@
       })(t0);
     });
   }
-  const steps = () => STEPS.filter((s) => !s[3] || cluster);
+  const steps = () => STEPS.filter((s) => !s[3] || s[3] === (cluster ? "cluster" : "single"));
   let cursor = 0;
   async function runStep(i) {
     const [text, moves, ids] = steps()[i];

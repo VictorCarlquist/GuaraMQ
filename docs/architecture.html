@@ -53,10 +53,10 @@
 <ol>
 <li>The <strong>publisher</strong> sends the event with its aggregate (<code>order-42</code>) and, if it wants, the version it expects.</li>
 <li>The <strong>exchange actor</strong>, the only writer of that log, checks the version and whether this is a retry.</li>
-<li>The event is appended to the <strong>log</strong> with <code>fsync</code>. In a cluster, a quorum of nodes must have it too.</li>
+<li>The event is appended to the <strong>log</strong>, with one <code>fsync</code> per batch. In a Raft cluster that <code>fsync</code> happens in the Raft log instead, and a quorum of nodes must have the entry; each node syncs its own log later, in a checkpoint.</li>
 <li>Only now the publisher gets its <strong>confirm</strong>.</li>
 <li>The <strong>router</strong> gives each matching queue a pointer, the event's offset. No copies.</li>
-<li>Each <strong>queue</strong> delivers the head of the aggregate's sub-queue. The next event of <code>order-42</code> waits; other aggregates keep flowing.</li>
+<li>Each <strong>queue</strong> delivers the head of the aggregate's sub-queue. The next event of <code>order-42</code> waits; other aggregates keep flowing. A long backlog stays in the log and is read back as the queue drains.</li>
 <li>The <strong>consumer</strong> gets the payload, read from the log by offset.</li>
 <li>The <strong>ack</strong> is persisted and the next event of the aggregate is unlocked.</li>
 </ol>
