@@ -279,3 +279,33 @@ article img.shot {
   display: block; width: 100%; height: auto; margin: 1em 0 1.6em;
   border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow);
 }
+
+/* C4 diagrams (assets/segments.js), on top of the .arch styles */
+.c4 .arch-node .shape { fill: var(--bg); stroke: var(--line); stroke-width: 1.5; transition: stroke .15s, fill .15s; }
+.c4 .arch-node.component .shape { fill: color-mix(in srgb, var(--note-bg) 70%, var(--bg)); }
+.c4 .arch-node.person .shape, .c4 .arch-node.person .head { fill: color-mix(in srgb, var(--tip-bg) 75%, var(--bg)); stroke: var(--line); stroke-width: 1.5; }
+.c4 .arch-node.db .shape { fill: var(--code-bg); }
+.c4 .arch-node.db .rim { fill: none; stroke: var(--line); stroke-width: 1.5; }
+.c4 .arch-node.external .shape { fill: color-mix(in srgb, var(--muted) 16%, var(--bg)); }
+.c4 .arch-node:hover .shape, .c4 .arch-node:focus-visible .shape { stroke: var(--brand); }
+.c4 .arch-node.selected .shape { stroke: var(--brand); stroke-width: 2.5; }
+.c4 .arch-node.lit .shape, .c4 .arch-node.lit .head { stroke: var(--brand); stroke-width: 2.5; fill: var(--accent-soft); }
+.c4 .arch-edge path { fill: none; stroke: var(--muted); stroke-width: 1.5; opacity: .75; }
+.c4 .arch-edge.dash path { stroke-dasharray: 5 4; }
+.c4 .arch-edge.lit path { stroke: var(--brand); opacity: 1; stroke-width: 2.5; }
+.c4.no-s3 .s3-only, .c4.no-s3 .arch-node.external { opacity: .25; }
+.c4.no-s3 .arch-node.external { pointer-events: none; }
+.c4-tech { font: italic 13px system-ui, sans-serif; fill: var(--muted); pointer-events: none; }
+.c4-desc { font: 13.5px system-ui, sans-serif; fill: var(--fg); opacity: .85; pointer-events: none; }
+.c4-boundary rect { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 7 5; opacity: .55; }
+.c4-boundary text { font: 600 14px system-ui, sans-serif; fill: var(--muted); }
+.c4-boundary .kind { font-weight: 400; font-size: 12.5px; }
+.c4-kind { font-weight: 400; font-size: .85rem; color: var(--muted); }
+.c4-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.c4-legend i { display: inline-block; width: 18px; height: 12px; margin-right: 6px; vertical-align: -1px; border: 1.5px solid var(--line); border-radius: 3px; }
+.c4-legend i.person { background: color-mix(in srgb, var(--tip-bg) 75%, var(--bg)); border-radius: 6px; }
+.c4-legend i.component { background: color-mix(in srgb, var(--note-bg) 70%, var(--bg)); }
+.c4-legend i.db { background: var(--code-bg); border-radius: 6px / 4px; }
+.c4-legend i.external { background: color-mix(in srgb, var(--muted) 16%, var(--bg)); }
+.c4-legend i.boundary { border-style: dashed; background: none; }
+.c4-legend i.read { border: 0; border-top: 2px dashed var(--muted); height: 0; border-radius: 0; vertical-align: 3px; }

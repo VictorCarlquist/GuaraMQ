@@ -57,11 +57,11 @@ These are exchange arguments (set them on `exchange.declare`):
 |---|---|
 | `x-storage-backend` | `fs_log`, `embedded_kv` or `postgres` for this exchange (default: the broker's mode) |
 | `x-segment-max-bytes` | Size of each log segment file (default 64 MiB) |
-| `x-compression-codec` | `none`, `lz4` or `zstd` for new batches |
-| `x-cold-compression-codec` | Recompress closed segments in the background (usually `zstd`) |
+| `x-compression-codec` | `none` (default), `lz4` or `zstd` for new batches |
+| `x-cold-compression-codec` | `none` (default), `lz4` or `zstd`: recompress closed segments in the background, before they go to S3 |
 | `x-partitions` | Split the exchange into N logs (see [Partitions](partitions.html)) |
 | `x-retention-ms`, `x-retention-bytes` | Delete old events (see [Retention](retention.html)) |
 
-Codec and segment settings can change at runtime, with no downtime, through `PATCH /admin/exchanges/{name}/config`. Only new batches change; history is never rewritten.
+Codec and segment settings can change at runtime, with no downtime, through `PATCH /admin/exchanges/{name}/config`. Events are never rewritten: a new hot codec applies to new batches, and a new cold codec re-encodes the closed segments still on local disk (same events, smaller files). See [Compression](storage.html#compression).
 
 Next: [queues and aggregates](queues.html).

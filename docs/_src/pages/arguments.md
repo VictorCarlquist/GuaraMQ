@@ -31,9 +31,10 @@ On the copy published to `x-dead-letter-exchange`: `x-original-queue`, `x-origin
 | `x-require-aggregate-id` | `true` | `false` lets events without an aggregate through a lock-free lane |
 | `x-storage-backend` | broker mode | `fs_log`, `embedded_kv` or `postgres` |
 | `x-segment-max-bytes` | 64 MiB | Segment size |
-| `x-compression-codec` | — | `none`, `lz4`, `zstd` |
-| `x-compression-min-batch-bytes` | — | Smaller batches are not compressed |
-| `x-cold-compression-codec`, `x-cold-compression-level` | — | Background recompression of closed segments |
+| `x-compression-codec` | `none` | `none`, `lz4`, `zstd` for new batches ([Compression](storage.html#compression)) |
+| `x-compression-min-batch-bytes` | 4096 | Smaller batches are not compressed |
+| `x-cold-compression-codec` | `none` | `none`, `lz4`, `zstd`: background recompression of closed segments, before they go to S3 |
+| `x-cold-compression-level` | 3 | Zstd level, 1 to 19 |
 | `x-retention-ms` | — | Delete events older than this ([Retention](retention.html)) |
 | `x-retention-bytes` | — | Keep the log below this size |
 | `x-retention-force` | `false` | Delete even what queues still need |

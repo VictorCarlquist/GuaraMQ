@@ -19,6 +19,8 @@ Scrape `http://<broker>:8080/metrics`. The ones worth a dashboard:
 | `broker_exchange_lost_ranges` | Missing log ranges (see [Log integrity](integrity.html)) |
 | `broker_exchange_writes_blocked` | Exchanges refusing writes until an operator decides |
 | `broker_disk_usage_pct`, `broker_disk_circuit_breaker_tripped` | Disk |
+| `broker_tiering_cache_bytes`, `broker_tiering_cache_segments`, `broker_tiering_cache_capacity_bytes` | Tiered segments downloaded and kept for reads, and `--tiering-cache-bytes` (see [Reading tiered history](storage.html#reading-tiered-history)) |
+| `broker_tiering_downloads_total`, `broker_tiering_range_reads_total`, `broker_tiering_downloaded_bytes_total`, `broker_tiering_cache_hits_total` | Reads of tiered history: whole segments downloaded, range requests, bytes from S3, and reads served by the cache |
 | `broker_memory_anon_rss_bytes`, `broker_memory_high_watermark_bytes`, `broker_memory_circuit_breaker_tripped` | Memory (see [Memory](queues.html#memory)) |
 | `broker_leader_epoch` | Current leadership epoch |
 | `broker_raft_group_leader`, `broker_raft_group_term`, `broker_raft_groups_led` | Raft groups |

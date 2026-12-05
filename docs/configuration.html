@@ -138,11 +138,11 @@
 </tr>
 <tr>
 <td><code>--cold-compaction-interval-ms</code> (30000)</td>
-<td>Background Zstd recompression rounds; 0 turns it off</td>
+<td>Interval of the background round that recompresses closed segments (exchanges with <code>x-cold-compression-codec</code>), and uploads them to S3. At most 4 segments per round. 0 turns the round off, uploads to S3 included (see <a href="storage.html#s3-tiering">S3 tiering</a>)</td>
 </tr>
 <tr>
 <td><code>--replay-io-limit-mbps</code> (0)</td>
-<td>Throttle replays of history; 0 = unlimited</td>
+<td>Throttle replays of history, and S3 downloads of tiered segments for reads; 0 = unlimited (see <a href="storage.html#reading-tiered-history">Reading tiered history</a>)</td>
 </tr>
 <tr>
 <td><code>--retention-interval-ms</code> (30000)</td>
@@ -154,11 +154,15 @@
 </tr>
 <tr>
 <td><code>--s3-endpoint</code>, <code>--s3-bucket</code>, <code>--s3-region</code>, <code>--s3-access-key</code>, <code>--s3-secret-key</code></td>
-<td>S3 tiering of closed segments</td>
+<td>S3 tiering of closed segments, uploaded as they are on disk (uncompressed unless the exchange sets a codec)</td>
 </tr>
 <tr>
 <td><code>--tiering-keep-local-segments</code> (4)</td>
 <td>Closed segments kept on local disk</td>
+</tr>
+<tr>
+<td><code>--tiering-cache-bytes</code> (512 MiB)</td>
+<td>Tiered segments downloaded for reads and kept for the next ones, across all exchanges; least recently used out first, and down to one segment when the disk nears its circuit breaker (see <a href="storage.html#reading-tiered-history">Reading tiered history</a>)</td>
 </tr>
 <tr>
 <td><code>--s3-ca-file</code></td>

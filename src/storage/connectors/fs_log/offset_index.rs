@@ -29,15 +29,19 @@ pub fn decode_entry(b: &[u8]) -> (u32, u32) {
 pub fn read_all(file: &mut File, segment_base: u64) -> std::io::Result<Vec<(u64, u64)>> {
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)?;
-    Ok(buf
-        .as_chunks::<ENTRY_LEN>()
+    Ok(decode_all(&buf, segment_base))
+}
+
+/// [`read_all`] over bytes already in memory (an `.idx` fetched from S3).
+pub fn decode_all(buf: &[u8], segment_base: u64) -> Vec<(u64, u64)> {
+    buf.as_chunks::<ENTRY_LEN>()
         .0
         .iter()
         .map(|c| {
             let (rel, pos) = decode_entry(c);
             (segment_base + rel as u64, pos as u64)
         })
-        .collect())
+        .collect()
 }
 
 /// Rewrites the full index (used by active segment *recovery*).

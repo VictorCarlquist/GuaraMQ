@@ -60,85 +60,124 @@ impl std::fmt::Debug for Tiering {
     }
 }
 
-/// Downloads a tiered segment's `.log` from S3, validating the CRC32
-/// recorded in its local `.s3` marker. `None` if the segment is not tiered.
-fn fetch_tiered_log(
+/// Size of each S3 range request when a whole segment is downloaded.
+const DOWNLOAD_CHUNK: u64 = 4 * 1024 * 1024;
+
+/// `(crc32, length)` recorded in a tiered segment's `.s3` marker, `None` if
+/// the segment is not tiered.
+fn tiered_marker(dir: &Path, base: u64) -> Option<(u32, Option<u64>)> {
+    let m = fs::read_to_string(dir.join(seg_name(base, "s3"))).ok()?;
+    let mut it = m.split_whitespace();
+    let crc = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    Some((crc, it.next().and_then(|v| v.parse().ok())))
+}
+
+fn tiering_of(base: u64, tiering: Option<&Tiering>) -> Result<&Tiering, StorageError> {
+    tiering.ok_or_else(|| {
+        StorageError::Io(format!("segment {base} is tiered to S3 but tiering is not configured"))
+    })
+}
+
+/// Length of a tiered segment's `.log`: from its marker, or from S3.
+fn tiered_len(t: &Tiering, base: u64, marked: Option<u64>) -> Result<u64, StorageError> {
+    if let Some(len) = marked {
+        return Ok(len);
+    }
+    let key = format!("{}/{}", t.prefix, seg_name(base, "log"));
+    match t.client.head(&key).map_err(|e| StorageError::Io(e.to_string()))? {
+        Some((len, _)) => Ok(len),
+        None => Err(StorageError::CorruptedLog(format!("tiered segment {base} missing in S3"))),
+    }
+}
+
+/// Downloads a tiered segment's `.log` into an unlinked temporary file, in
+/// [`DOWNLOAD_CHUNK`] range requests paced by the download throttle, and
+/// checks it against the CRC32 in its `.s3` marker. Returns the open file
+/// and its length, or `None` if the segment is not tiered. Nothing stays on
+/// disk once the file is dropped, even after a crash.
+fn download_segment(
     dir: &Path,
     base: u64,
     tiering: Option<&Tiering>,
-) -> Result<Option<Vec<u8>>, StorageError> {
-    let marker = dir.join(seg_name(base, "s3"));
-    let Ok(m) = fs::read_to_string(&marker) else {
+) -> Result<Option<(File, u64)>, StorageError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let Some((crc, marked)) = tiered_marker(dir, base) else {
         return Ok(None);
     };
-    let t = tiering.ok_or_else(|| {
-        StorageError::Io(format!(
-            "segment {base} is tiered to S3 but tiering is not configured"
-        ))
-    })?;
-    let expected_crc: u32 = m
-        .split_whitespace()
-        .next()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let log = t
-        .client
-        .get(&format!("{}/{}", t.prefix, seg_name(base, "log")))
-        .map_err(|e| StorageError::Io(e.to_string()))?
-        .ok_or_else(|| {
-            StorageError::CorruptedLog(format!("tiered segment {base} missing in S3"))
-        })?;
-    if crc32fast::hash(&log) != expected_crc {
-        return Err(StorageError::CorruptedLog(format!(
-            "tiered segment {base}: CRC32 mismatch"
-        )));
+    let t = tiering_of(base, tiering)?;
+    let len = tiered_len(t, base, marked)?;
+    let key = format!("{}/{}", t.prefix, seg_name(base, "log"));
+    let tmp = dir.join(format!(
+        "{}.{}-{}",
+        seg_name(base, "log.download"),
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = OpenOptions::new().read(true).write(true).create_new(true).open(&tmp)?;
+    fs::remove_file(&tmp)?;
+    let throttle = super::cold_cache::throttle();
+    let mut hasher = crc32fast::Hasher::new();
+    let mut pos = 0;
+    while pos < len {
+        let end = (pos + DOWNLOAD_CHUNK).min(len);
+        throttle.consume_blocking(end - pos);
+        let chunk = t
+            .client
+            .get_range(&key, pos, end)
+            .map_err(|e| StorageError::Io(e.to_string()))?
+            .ok_or_else(|| StorageError::CorruptedLog(format!("tiered segment {base} missing in S3")))?;
+        hasher.update(&chunk);
+        file.write_all(&chunk)?;
+        pos = end;
     }
-    Ok(Some(log))
+    if hasher.finalize() != crc {
+        return Err(StorageError::CorruptedLog(format!("tiered segment {base}: CRC32 mismatch")));
+    }
+    super::cold_cache::record_download(len);
+    tracing::debug!(dir = %dir.display(), base, bytes = len, "tiered segment downloaded from S3");
+    Ok(Some((file, len)))
 }
 
-/// Restores a tiered segment from S3 when its `.log` is not present locally.
-fn hydrate(dir: &Path, base: u64, tiering: Option<&Tiering>) -> Result<(), StorageError> {
-    let log_path = dir.join(seg_name(base, "log"));
-    if log_path.exists() {
-        return Ok(());
-    }
-    // Not tiered: let the caller fail with NotFound.
-    let Some(log) = fetch_tiered_log(dir, base, tiering)? else {
-        return Ok(());
-    };
-    let t = tiering.expect("checked by fetch_tiered_log");
-    let idx = t
+/// The `.idx` of a tiered segment, from S3 (empty if it was never uploaded).
+fn fetch_tiered_index(t: &Tiering, base: u64) -> Result<Vec<(u64, u64)>, StorageError> {
+    let bytes = t
         .client
         .get(&format!("{}/{}", t.prefix, seg_name(base, "idx")))
         .map_err(|e| StorageError::Io(e.to_string()))?
         .unwrap_or_default();
-    let tmp = dir.join(seg_name(base, "log.hydrating"));
-    fs::write(&tmp, &log)?;
-    fs::write(dir.join(seg_name(base, "idx")), &idx)?;
-    fs::rename(&tmp, &log_path)?;
-    tracing::debug!(dir = %dir.display(), base, "tiered segment hydrated from S3");
-    Ok(())
+    Ok(offset_index::decode_all(&bytes, base))
+}
+
+/// Batch positions of a segment: its `.idx`, or a scan when that is empty.
+fn index_or_scan(
+    file: &File,
+    len: u64,
+    index: Vec<(u64, u64)>,
+    max_raw: u32,
+) -> Result<Vec<(u64, u64)>, StorageError> {
+    if !index.is_empty() || len == 0 {
+        return Ok(index);
+    }
+    let mut idx = Vec::new();
+    let mut pos = 0;
+    while let Some((h, _, next)) = master_log::read_batch_strict(file, pos, len, max_raw)? {
+        idx.push((h.base_offset, pos));
+        pos = next;
+    }
+    Ok(idx)
 }
 
 /// Opens a closed segment for a one-off sequential scan. A tiered segment is
-/// streamed through a temporary file that the caller removes right after, so
-/// scanning the whole history never keeps more than one segment on disk.
-fn open_for_scan(
-    dir: &Path,
-    base: u64,
-    tiering: Option<&Tiering>,
-) -> Result<(File, Option<PathBuf>), StorageError> {
+/// downloaded into an unlinked temporary file, so scanning the whole history
+/// never keeps more than one segment on disk.
+fn open_for_scan(dir: &Path, base: u64, tiering: Option<&Tiering>) -> Result<File, StorageError> {
     let path = dir.join(seg_name(base, "log"));
     if path.exists() {
-        return Ok((File::open(&path)?, None));
+        return Ok(File::open(&path)?);
     }
-    match fetch_tiered_log(dir, base, tiering)? {
-        Some(bytes) => {
-            let tmp = dir.join(seg_name(base, "log.scan"));
-            fs::write(&tmp, &bytes)?;
-            Ok((File::open(&tmp)?, Some(tmp)))
-        }
-        None => Ok((File::open(&path)?, None)),
+    match download_segment(dir, base, tiering)? {
+        Some((file, _)) => Ok(file),
+        None => Ok(File::open(&path)?),
     }
 }
 
@@ -190,8 +229,8 @@ fn segment_end_of(bases: &[u64], base: u64, active_base: u64) -> u64 {
         .unwrap_or(active_base)
 }
 
-/// Reads every batch of a closed segment (tiered ones through a temporary
-/// file removed right after).
+/// Reads every batch of a closed segment (tiered ones through an unlinked
+/// temporary file).
 fn scan_segment(
     dir: &Path,
     base: u64,
@@ -199,23 +238,16 @@ fn scan_segment(
     max_raw: u32,
     mut f: impl FnMut(&[StoredEvent]) -> Result<(), StorageError>,
 ) -> Result<(), StorageError> {
-    let (file, tmp) = open_for_scan(dir, base, tiering)?;
+    let file = open_for_scan(dir, base, tiering)?;
     let len = file.metadata()?.len();
     let mut pos = 0;
-    let scanned = (|| {
-        while let Some((_, records, next)) = master_log::read_batch_strict(&file, pos, len, max_raw)
-            .map_err(|e| StorageError::CorruptedLog(format!("segmento fechado {base}: {e}")))?
-        {
-            f(&records)?;
-            pos = next;
-        }
-        Ok::<(), StorageError>(())
-    })();
-    drop(file);
-    if let Some(tmp) = tmp {
-        let _ = fs::remove_file(tmp);
+    while let Some((_, records, next)) = master_log::read_batch_strict(&file, pos, len, max_raw)
+        .map_err(|e| StorageError::CorruptedLog(format!("segmento fechado {base}: {e}")))?
+    {
+        f(&records)?;
+        pos = next;
     }
-    scanned
+    Ok(())
 }
 
 /// Copy of a tiered segment's summary kept in S3 (validated).
@@ -435,12 +467,20 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-/// Closed segment opened on demand (kept in the LRU pool).
+/// Closed segment opened on demand: a local file kept in the LRU pool, or a
+/// tiered segment downloaded into the [`super::cold_cache`].
 #[derive(Debug)]
 pub struct SegmentReader {
     file: File,
     len: u64,
     index: Vec<(u64, u64)>,
+}
+
+impl SegmentReader {
+    /// Bytes of the segment's `.log`.
+    pub fn bytes(&self) -> u64 {
+        self.len
+    }
 }
 
 struct ActiveWriter {
@@ -490,6 +530,8 @@ impl LogState {
 }
 
 pub struct ExchangeLog {
+    /// Unique per opened log: the key of its segments in the cold cache.
+    id: u64,
     dir: PathBuf,
     cfg: SegmentConfig,
     /// Runtime-tunable options (codec toggle without downtime).
@@ -507,6 +549,13 @@ pub struct ExchangeLog {
     summaries_pending: AtomicU64,
     /// First offset still stored (retention moves it forward).
     log_start: AtomicU64,
+}
+
+impl Drop for ExchangeLog {
+    fn drop(&mut self) {
+        // Exchange deleted or store closed: its downloads are no use to anyone.
+        super::cold_cache::forget_log(self.id);
+    }
 }
 
 /// Recovery statistics (useful for chaos tests and boot logs).
@@ -777,6 +826,7 @@ impl ExchangeLog {
         };
         let cap = NonZeroUsize::new(cfg.max_open_segments.max(1)).unwrap();
         let me = Self {
+            id: super::cold_cache::next_log_id(),
             dir: dir.to_path_buf(),
             writer: Mutex::new(ActiveWriter {
                 base: active_base,
@@ -880,6 +930,7 @@ impl ExchangeLog {
         let mut pool = self.pool.lock().unwrap();
         for &(b, _) in &victims {
             pool.pop(&b);
+            super::cold_cache::forget(&(self.id, b));
         }
         drop(pool);
         for &(b, _) in &victims {
@@ -902,6 +953,7 @@ impl ExchangeLog {
     /// versions stay in the index and in `retired_versions.bin`.
     pub fn reset(&self, start: u64) -> Result<(), StorageError> {
         let mut w = self.writer.lock().unwrap();
+        super::cold_cache::forget_log(self.id);
         let bases: Vec<u64> = list_segments(&self.dir)?.keys().copied().collect();
         let mut retired = read_retired(&self.root);
         for &b in &bases {
@@ -1578,37 +1630,129 @@ impl ExchangeLog {
         Ok(())
     }
 
+    /// A closed segment: its local file (kept in the pool) or, once tiered,
+    /// a download held by the cold cache. A tiered segment is never written
+    /// back as a regular local file (#49).
     fn open_closed_segment(&self, base: u64) -> Result<Arc<SegmentReader>, StorageError> {
         if let Some(r) = self.pool.lock().unwrap().get(&base) {
             return Ok(r.clone());
         }
         let log_path = self.dir.join(seg_name(base, "log"));
-        hydrate(&self.dir, base, self.cfg.tiering.as_deref())?;
-        let file = File::open(&log_path)?;
+        if !log_path.exists()
+            && let Some(r) = self.open_tiered(base)?
+        {
+            return Ok(r);
+        }
+        let file = match File::open(&log_path) {
+            Ok(f) => f,
+            // Tiered (and deleted locally) between the check and the open.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return self.open_tiered(base)?.ok_or(e.into());
+            }
+            Err(e) => return Err(e.into()),
+        };
         let len = file.metadata()?.len();
-        let idx_path = self.dir.join(seg_name(base, "idx"));
-        let index = match File::open(&idx_path) {
+        let index = match File::open(self.dir.join(seg_name(base, "idx"))) {
             Ok(mut f) => offset_index::read_all(&mut f, base)?,
             Err(_) => Vec::new(),
         };
-        let index = if index.is_empty() && len > 0 {
-            // Missing .idx: rebuild it in memory by scanning the segment.
-            let mut idx = Vec::new();
-            let mut pos = 0;
-            while let Some((h, _, next)) =
-                master_log::read_batch_strict(&file, pos, len, self.cfg.max_batch_raw_bytes)?
-            {
-                idx.push((h.base_offset, pos));
-                pos = next;
-            }
-            idx
-        } else {
-            index
-        };
+        let index = index_or_scan(&file, len, index, self.cfg.max_batch_raw_bytes)?;
         let reader = Arc::new(SegmentReader { file, len, index });
         // When the ceiling is reached, the LRU closes the least used handle (File drop).
         self.pool.lock().unwrap().put(base, reader.clone());
         Ok(reader)
+    }
+
+    /// A tiered segment from the cold cache, downloading it if needed.
+    /// `None` if the segment is not tiered.
+    fn open_tiered(&self, base: u64) -> Result<Option<Arc<SegmentReader>>, StorageError> {
+        let key = (self.id, base);
+        if let Some(r) = super::cold_cache::get(&key) {
+            return Ok(Some(r));
+        }
+        let tiering = self.cfg.tiering.as_deref();
+        let Some((file, len)) = download_segment(&self.dir, base, tiering)? else {
+            return Ok(None);
+        };
+        let t = tiering_of(base, tiering)?;
+        let index = match super::cold_cache::index(&key) {
+            Some(i) => i.as_ref().clone(),
+            None => fetch_tiered_index(t, base)?,
+        };
+        let index = index_or_scan(&file, len, index, self.cfg.max_batch_raw_bytes)?;
+        let reader = Arc::new(SegmentReader { file, len, index });
+        super::cold_cache::insert(key, reader.clone());
+        Ok(Some(reader))
+    }
+
+    /// Whether a read of `want` events from segment `base` should use S3
+    /// range requests: the segment is tiered, not available locally or in
+    /// the cold cache, the read is small, and the segment has not had many
+    /// point reads yet (past that, downloading it once is cheaper).
+    fn wants_range_read(&self, base: u64, want: usize) -> bool {
+        if want > super::cold_cache::POINT_READ_MAX || self.cfg.tiering.is_none() {
+            return false;
+        }
+        let key = (self.id, base);
+        if self.pool.lock().unwrap().contains(&base)
+            || super::cold_cache::contains(&key)
+            || self.dir.join(seg_name(base, "log")).exists()
+            || !self.dir.join(seg_name(base, "s3")).exists()
+        {
+            return false;
+        }
+        super::cold_cache::note_point_read(key) <= super::cold_cache::RANGE_READS_BEFORE_DOWNLOAD
+    }
+
+    /// Reads up to `limit` events from `cursor` in tiered segment `base`
+    /// (which ends before `next_base`) with one S3 range request covering at
+    /// most `limit` batches (each batch holds at least one event). Every
+    /// batch keeps its own CRC32 check. Returns `false` when the segment has
+    /// no `.idx` in S3.
+    fn range_read(
+        &self,
+        base: u64,
+        next_base: u64,
+        cursor: &mut u64,
+        limit: usize,
+        out: &mut Vec<StoredEvent>,
+    ) -> Result<bool, StorageError> {
+        let key = (self.id, base);
+        let t = tiering_of(base, self.cfg.tiering.as_deref())?;
+        let index = match super::cold_cache::index(&key) {
+            Some(i) => i,
+            None => {
+                let i = fetch_tiered_index(t, base)?;
+                if i.is_empty() {
+                    return Ok(false);
+                }
+                let i = Arc::new(i);
+                super::cold_cache::insert_index(key, i.clone());
+                i
+            }
+        };
+        let Some((_, marked)) = tiered_marker(&self.dir, base) else {
+            return Ok(false);
+        };
+        let seg_len = tiered_len(t, base, marked)?;
+        let first = offset_index::locate(&index, *cursor);
+        let last = (first + (limit - out.len())).min(index.len());
+        let start = index[first].1;
+        let end = index.get(last).map(|e| e.1).unwrap_or(seg_len);
+        super::cold_cache::throttle().consume_blocking(end - start);
+        let bytes = t
+            .client
+            .get_range(&format!("{}/{}", t.prefix, seg_name(base, "log")), start, end)
+            .map_err(|e| StorageError::Io(e.to_string()))?
+            .ok_or_else(|| StorageError::CorruptedLog(format!("tiered segment {base} missing in S3")))?;
+        super::cold_cache::record_range_read(bytes.len() as u64);
+        let buf = master_log::RangeBuf { start, bytes };
+        read_entries(&buf, end, &index[first..last], cursor, limit, out, self.cfg.max_batch_raw_bytes)?;
+        if out.len() < limit {
+            // Everything before the first batch not fetched has been read.
+            *cursor = (*cursor).max(index.get(last).map(|e| e.0).unwrap_or(next_base));
+        }
+        Ok(true)
     }
 
     /// Reads up to `limit` events with offset `>= from`.
@@ -1651,7 +1795,7 @@ impl ExchangeLog {
                     break;
                 }
                 let before = out.len();
-                read_entries(&file, len, &entries, &mut cursor, limit, &mut out, max_raw)?;
+                read_entries(file.as_ref(), len, &entries, &mut cursor, limit, &mut out, max_raw)?;
                 if out.len() == before {
                     break;
                 }
@@ -1670,6 +1814,11 @@ impl ExchangeLog {
                 drop(st);
                 if base >= next_base {
                     cursor = next_base;
+                    continue;
+                }
+                if self.wants_range_read(base, limit - out.len())
+                    && self.range_read(base, next_base, &mut cursor, limit, &mut out)?
+                {
                     continue;
                 }
                 let seg = self.open_closed_segment(base)?;
@@ -1693,8 +1842,8 @@ impl ExchangeLog {
     }
 }
 
-fn read_entries(
-    file: &File,
+fn read_entries<R: master_log::ReadAt + ?Sized>(
+    file: &R,
     len: u64,
     entries: &[(u64, u64)],
     cursor: &mut u64,
@@ -2200,6 +2349,72 @@ mod tests {
         assert!(summary::path(&dir, tiered[1]).exists());
         let all = log.read_from(1, 1000).unwrap();
         assert_eq!(all.len(), 60);
+    }
+
+    #[test]
+    fn tiered_reads_never_restore_segments_as_local_files() {
+        use super::super::cold_cache;
+        let Ok(ep) = std::env::var("GUARAMQ_TEST_S3") else {
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("segments");
+        let mut c = cfg(MIN_SEGMENT_BYTES, 4);
+        c.tiering = Some(Arc::new(Tiering {
+            client: crate::storage::s3::S3Client::new(
+                crate::storage::s3::S3Config::new(&ep, "guaramq-unit", "us-east-1", "guaramq", "guaramq123")
+                    .unwrap(),
+            ),
+            prefix: format!("cold-{}", now_ms()),
+            keep_local: 1,
+        }));
+        c.tiering.as_ref().unwrap().client.ensure_bucket().unwrap();
+        let (log, _) = ExchangeLog::open(&dir, c).unwrap();
+        for v in 1..=40u64 {
+            for a in 0..3 {
+                log.append(vec![ev(&format!("a{a}"), v)]).unwrap();
+            }
+        }
+        let before = log.read_from(1, 10_000).unwrap();
+        assert!(log.tier_segments(100).unwrap() >= 3);
+        let tiered: Vec<u64> = list_segments(&dir).unwrap().into_iter().filter(|(_, f)| f.s3).map(|(b, _)| b).collect();
+        let local_logs = || {
+            fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .filter(|n| n.contains(".log"))
+                .filter(|n| tiered.iter().any(|b| n.starts_with(&format!("{b:020}"))))
+                .collect::<Vec<_>>()
+        };
+        log.pool.lock().unwrap().clear();
+
+        // A sequential read gets everything back and leaves no file behind.
+        assert_eq!(log.read_from(1, 10_000).unwrap(), before);
+        assert!(local_logs().is_empty(), "{:?}", local_logs());
+
+        // A point read fetches only its batch with a range request.
+        cold_cache::forget_log(log.id);
+        let base = tiered[1];
+        let s0 = cold_cache::stats();
+        let e = log.read_from(base + 1, 1).unwrap();
+        assert_eq!(e, vec![before[base as usize].clone()]);
+        assert!(cold_cache::stats().range_reads > s0.range_reads);
+        assert!(!cold_cache::contains(&(log.id, base)), "a point read does not download the segment");
+        assert!(local_logs().is_empty());
+
+        // A segment that keeps getting point reads is downloaded once.
+        for i in 0..cold_cache::RANGE_READS_BEFORE_DOWNLOAD as u64 {
+            let off = base + 1 + i % 3;
+            assert_eq!(log.read_from(off, 1).unwrap()[0].global_offset, off);
+        }
+        assert!(cold_cache::contains(&(log.id, base)));
+        assert!(local_logs().is_empty());
+
+        // Aggregate reads across tiered segments.
+        cold_cache::forget_log(log.id);
+        let a1 = log.read_aggregate("a1", 1, 100).unwrap();
+        assert_eq!(a1.iter().map(|e| e.version.unwrap()).collect::<Vec<_>>(), (1..=40).collect::<Vec<_>>());
+        assert!(local_logs().is_empty());
     }
 
     #[test]
