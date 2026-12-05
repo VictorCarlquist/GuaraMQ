@@ -70,9 +70,9 @@ pub fn entries_of(records: &[StoredEvent]) -> Vec<IndexEntry> {
         })
         .collect()
 }
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const VERSIONS: TableDefinition<&str, u64> = TableDefinition::new("versions");
 const EVENTS: TableDefinition<(&str, u64), u64> = TableDefinition::new("aggregate_events");
@@ -112,6 +112,11 @@ fn kv_err(e: impl std::fmt::Display) -> StorageError {
 pub struct AggregateIndex {
     db: Database,
     commits: AtomicU64,
+    /// Commits may be durable on their own (every [`DURABLE_EVERY`]th index
+    /// update, and the other writes). Off when the log is synced lazily: no
+    /// commit is durable then until [`Self::flush`], which runs after the
+    /// log's `fsync`, so the index never gets durable ahead of the log.
+    auto_durable: AtomicBool,
 }
 
 impl AggregateIndex {
@@ -142,6 +147,7 @@ impl AggregateIndex {
         Ok(Self {
             db,
             commits: AtomicU64::new(0),
+            auto_durable: AtomicBool::new(true),
         })
     }
 
@@ -193,7 +199,7 @@ impl AggregateIndex {
     /// with [`Self::record_message_ids`] and finishes with
     /// [`Self::mark_current_schema`]; a crash in between just repeats it.
     pub fn begin_upgrade(&self) -> Result<(), StorageError> {
-        let tx = self.db.begin_write().map_err(kv_err)?;
+        let tx = self.write()?;
         for name in LEGACY_TABLES {
             tx.delete_table(redb::TableDefinition::<&str, u64>::new(name))
                 .map_err(kv_err)?;
@@ -210,7 +216,7 @@ impl AggregateIndex {
     }
 
     pub fn mark_current_schema(&self) -> Result<(), StorageError> {
-        let tx = self.db.begin_write().map_err(kv_err)?;
+        let tx = self.write()?;
         tx.open_table(META)
             .map_err(kv_err)?
             .insert("schema", SCHEMA_VERSION)
@@ -226,7 +232,7 @@ impl AggregateIndex {
         window_ms: u64,
         now_ms: u64,
     ) -> Result<(), StorageError> {
-        let tx = self.db.begin_write().map_err(kv_err)?;
+        let tx = self.write()?;
         {
             let mut ids = tx.open_table(MSG_IDS).map_err(kv_err)?;
             let mut by_time = tx.open_table(MSG_BY_TIME).map_err(kv_err)?;
@@ -256,7 +262,7 @@ impl AggregateIndex {
         fine_from: Option<u64>,
         upto: Option<u64>,
     ) -> Result<(), StorageError> {
-        let tx = self.db.begin_write().map_err(kv_err)?;
+        let tx = self.write()?;
         {
             let mut versions = tx.open_table(VERSIONS).map_err(kv_err)?;
             let mut coarse = tx.open_table(COARSE).map_err(kv_err)?;
@@ -293,7 +299,7 @@ impl AggregateIndex {
         if versions.is_empty() {
             return Ok(());
         }
-        let tx = self.db.begin_write().map_err(kv_err)?;
+        let tx = self.write()?;
         {
             let mut t = tx.open_table(VERSIONS).map_err(kv_err)?;
             for (a, &v) in versions {
@@ -360,7 +366,7 @@ impl AggregateIndex {
     ) -> Result<(), StorageError> {
         let mut tx = self.db.begin_write().map_err(kv_err)?;
         let n = self.commits.fetch_add(1, Ordering::Relaxed) + 1;
-        let durable = force_durable || n.is_multiple_of(DURABLE_EVERY);
+        let durable = force_durable || (self.auto_durable.load(Ordering::Relaxed) && n.is_multiple_of(DURABLE_EVERY));
         tx.set_durability(if durable {
             Durability::Immediate
         } else {
@@ -402,6 +408,20 @@ impl AggregateIndex {
         tx.commit().map_err(kv_err)
     }
 
+    /// See `auto_durable`.
+    pub fn set_auto_durable(&self, on: bool) {
+        self.auto_durable.store(on, Ordering::Relaxed);
+    }
+
+    /// A write transaction: durable, or not at all while `auto_durable` is off.
+    fn write(&self) -> Result<WriteTransaction, StorageError> {
+        let mut tx = self.db.begin_write().map_err(kv_err)?;
+        if !self.auto_durable.load(Ordering::Relaxed) {
+            tx.set_durability(Durability::None).map_err(kv_err)?;
+        }
+        Ok(tx)
+    }
+
     /// Makes every previous lazy commit durable.
     pub fn flush(&self) -> Result<(), StorageError> {
         let tx = self.db.begin_write().map_err(kv_err)?;
@@ -437,7 +457,7 @@ impl AggregateIndex {
         snap: &AggregateSnapshot,
     ) -> Result<(), StorageError> {
         let bytes = postcard::to_stdvec(snap).map_err(kv_err)?;
-        let tx = self.db.begin_write().map_err(kv_err)?;
+        let tx = self.write()?;
         {
             let mut t = tx.open_table(SNAPSHOTS).map_err(kv_err)?;
             t.insert(aggregate_id, bytes.as_slice()).map_err(kv_err)?;

@@ -93,10 +93,13 @@ impl QueueWal {
         })
     }
 
+    /// Appends a batch of transitions, with `fsync` when `sync` (otherwise
+    /// [`FsQueueStateStore::sync_all`] makes it durable).
     fn append(
         &mut self,
         changes: &[QueueStateChange],
         snapshot_every: usize,
+        sync: bool,
     ) -> Result<(), StorageError> {
         let payload = postcard::to_stdvec(changes).map_err(codec_err)?;
         let mut rec = Vec::with_capacity(payload.len() + 8);
@@ -107,7 +110,7 @@ impl QueueWal {
         if let Err(e) = self
             .file
             .write_all(&rec)
-            .and_then(|_| self.file.sync_data())
+            .and_then(|_| if sync { self.file.sync_data() } else { Ok(()) })
         {
             let _ = self.file.set_len(before);
             return Err(e.into());
@@ -145,6 +148,8 @@ impl QueueWal {
 pub struct FsQueueStateStore {
     root: PathBuf,
     snapshot_every: usize,
+    /// `fsync` every batch (default; see `FsLogConfig::sync_appends`).
+    sync_appends: bool,
     wals: Mutex<HashMap<String, Arc<Mutex<QueueWal>>>>,
 }
 
@@ -155,8 +160,16 @@ impl FsQueueStateStore {
         Ok(Self {
             root,
             snapshot_every: snapshot_every.max(1),
+            sync_appends: true,
             wals: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Batches are written without `fsync`; [`QueueStateStore::sync_all`]
+    /// makes them durable (the Raft state machine's checkpoints).
+    pub fn with_lazy_appends(mut self) -> Self {
+        self.sync_appends = false;
+        self
     }
 
     fn wal(&self, queue: &str) -> Result<Arc<Mutex<QueueWal>>, StorageError> {
@@ -180,13 +193,27 @@ impl FsQueueStateStore {
 
 #[async_trait]
 impl QueueStateStore for FsQueueStateStore {
+    async fn sync_all(&self) -> Result<(), StorageError> {
+        if self.sync_appends {
+            return Ok(());
+        }
+        let wals: Vec<_> = self.wals.lock().unwrap().values().cloned().collect();
+        Self::blocking(move || {
+            for w in wals {
+                w.lock().unwrap().file.sync_data()?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     async fn apply(&self, queue: &str, changes: Vec<QueueStateChange>) -> Result<(), StorageError> {
         if changes.is_empty() {
             return Ok(());
         }
         let wal = self.wal(queue)?;
-        let every = self.snapshot_every;
-        Self::blocking(move || wal.lock().unwrap().append(&changes, every)).await
+        let (every, sync) = (self.snapshot_every, self.sync_appends);
+        Self::blocking(move || wal.lock().unwrap().append(&changes, every, sync)).await
     }
 
     async fn load_recovered_state(&self, queue: &str) -> Result<QueueRecoveredState, StorageError> {
@@ -254,6 +281,19 @@ mod tests {
         assert_eq!(st.ack_cursors[&("ex".to_string(), "a".to_string())], 5);
         assert_eq!(st.retries[&("ex".to_string(), 9)], 2);
         assert_eq!(st.aggregate_states["b"], AggregateQueueState::Quarantined);
+    }
+
+    #[tokio::test]
+    async fn lazy_wal_is_durable_after_sync_all() {
+        let d = tempfile::tempdir().unwrap();
+        {
+            let s = FsQueueStateStore::new(d.path(), 1000).unwrap().with_lazy_appends();
+            s.apply("q", vec![ack("a", 3), ack("a", 5)]).await.unwrap();
+            s.sync_all().await.unwrap();
+        }
+        let s = FsQueueStateStore::new(d.path(), 1000).unwrap();
+        let st = s.load_recovered_state("q").await.unwrap();
+        assert_eq!(st.ack_cursors[&("ex".to_string(), "a".to_string())], 5);
     }
 
     #[tokio::test]

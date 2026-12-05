@@ -30,6 +30,7 @@ curl localhost:8081/admin/cluster        # {"leader_node_id": "1", "leader_epoch
 - **Writes need a quorum.** 2 of 3, or 3 of 5. Without a quorum, publishes wait instead of being confirmed and lost later.
 - **Pre-Vote.** A node that was isolated cannot disturb a healthy leader when it comes back.
 - **Fail-stop on leadership loss.** A leader that loses its term exits (code 75) and comes back as a follower. Let your supervisor restart it.
+- **One fsync per write, in the Raft log.** Each node applies writes to its own exchange logs and queue state without waiting for the disk, and makes them durable in a checkpoint every second. After a crash it replays the Raft log from the last checkpoint, so nothing confirmed is lost.
 - **Lagging followers catch up by snapshot.** Snapshots carry a manifest (topology, queue states, log heads), never the events. The lagging node pulls only the events it is missing, in chunks, from the others.
 - **Retention is replicated.** Every replica deletes the same range.
 

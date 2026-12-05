@@ -69,6 +69,7 @@
 <li><strong>Writes need a quorum.</strong> 2 of 3, or 3 of 5. Without a quorum, publishes wait instead of being confirmed and lost later.</li>
 <li><strong>Pre-Vote.</strong> A node that was isolated cannot disturb a healthy leader when it comes back.</li>
 <li><strong>Fail-stop on leadership loss.</strong> A leader that loses its term exits (code 75) and comes back as a follower. Let your supervisor restart it.</li>
+<li><strong>One fsync per write, in the Raft log.</strong> Each node applies writes to its own exchange logs and queue state without waiting for the disk, and makes them durable in a checkpoint every second. After a crash it replays the Raft log from the last checkpoint, so nothing confirmed is lost.</li>
 <li><strong>Lagging followers catch up by snapshot.</strong> Snapshots carry a manifest (topology, queue states, log heads), never the events. The lagging node pulls only the events it is missing, in chunks, from the others.</li>
 <li><strong>Retention is replicated.</strong> Every replica deletes the same range.</li>
 </ul>

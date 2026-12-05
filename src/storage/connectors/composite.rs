@@ -47,6 +47,13 @@ impl CompositeEventLog {
 
 #[async_trait]
 impl EventLogStore for CompositeEventLog {
+    async fn sync_all(&self) -> Result<(), StorageError> {
+        for store in self.backends.values() {
+            store.sync_all().await?;
+        }
+        Ok(())
+    }
+
     async fn open_exchange(
         &self,
         exchange: &str,

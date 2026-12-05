@@ -187,6 +187,13 @@ pub fn now_ms() -> u64 {
 
 #[async_trait]
 pub trait EventLogStore: Send + Sync {
+    /// Makes every append accepted so far durable. Only stores opened with
+    /// lazy appends (the Raft state machine, whose Raft log is already
+    /// durable) have anything to do: the others sync every append.
+    async fn sync_all(&self) -> Result<(), StorageError> {
+        Ok(())
+    }
+
     /// Prepares (or reopens) an exchange's log.
     async fn open_exchange(
         &self,
@@ -633,6 +640,12 @@ pub fn prune_cursors(cursors: &mut HashMap<(String, String), u64>, exchange: &st
 
 #[async_trait]
 pub trait QueueStateStore: Send + Sync {
+    /// Makes every transition applied so far durable (see
+    /// [`EventLogStore::sync_all`]).
+    async fn sync_all(&self) -> Result<(), StorageError> {
+        Ok(())
+    }
+
     /// Atomically writes (with `fsync`) a batch of transitions — *group commit*.
     async fn apply(&self, queue: &str, changes: Vec<QueueStateChange>) -> Result<(), StorageError>;
 

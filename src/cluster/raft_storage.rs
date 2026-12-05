@@ -8,6 +8,13 @@
 //!   idempotent, so replaying entries after a crash never duplicates events:
 //!   appends carry the `expected_first` offset computed by the leader, and all
 //!   queue transitions are idempotent by construction.
+//!
+//! Durability is written once, in the Raft log. The local stores take
+//! appends without `fsync` and are made durable in periodic checkpoints;
+//! only then is the applied index recorded (`applied.json`). After a crash
+//! the node resumes from the last checkpoint and replays the rest of the
+//! Raft log, which is never purged past a checkpoint (snapshots checkpoint
+//! first). So the applied index on disk never runs ahead of durable data.
 
 use super::raft_node::{Command, CommandResult, TypeConfig};
 use crate::storage::traits::{
@@ -29,7 +36,13 @@ use std::io::{self, Cursor};
 use std::ops::RangeBounds;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::time::{Duration, Instant};
+use tokio::sync::{Mutex, RwLock};
+
+/// Entries applied between two checkpoints of the local stores, at most.
+const CHECKPOINT_ENTRIES: u64 = 8192;
+/// Time between two checkpoints while entries are being applied, at most.
+const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(1);
 
 const LOG: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_log");
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_meta");
@@ -255,8 +268,23 @@ pub struct LocalStores {
     pub topology: Arc<dyn TopologyStore>,
 }
 
+/// Writes `bytes` to `path` atomically and durably (temp file, `fsync`,
+/// rename, directory `fsync`).
+fn write_durably(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize, Default, Clone)]
-struct AppliedMeta {
+pub struct AppliedMeta {
     last_applied: Option<LogIdOf<TypeConfig>>,
     membership: StoredMembershipOf<TypeConfig>,
 }
@@ -311,6 +339,16 @@ pub struct StoreStateMachine {
     /// Storage options of every exchange (needed to rebuild from a snapshot).
     options: Arc<RwLock<std::collections::HashMap<String, ExchangeStorageOptions>>>,
     fetcher: Option<Arc<dyn EventFetcher>>,
+    checkpoints: Arc<Mutex<Checkpoints>>,
+}
+
+/// Progress of the durable checkpoints (see the module docs).
+struct Checkpoints {
+    /// Applied index recorded by the last checkpoint.
+    durable: Option<LogIdOf<TypeConfig>>,
+    /// Entries applied since then.
+    pending: u64,
+    last: Instant,
 }
 
 impl StoreStateMachine {
@@ -321,6 +359,7 @@ impl StoreStateMachine {
             Ok(b) => serde_json::from_slice(&b).map_err(io_err)?,
             Err(_) => AppliedMeta::default(),
         };
+        let durable = meta.last_applied;
         Ok(Self {
             stores,
             meta_path,
@@ -328,6 +367,7 @@ impl StoreStateMachine {
             snapshot: Arc::new(RwLock::new(None)),
             options: Arc::new(RwLock::new(Default::default())),
             fetcher: None,
+            checkpoints: Arc::new(Mutex::new(Checkpoints { durable, pending: 0, last: Instant::now() })),
         })
     }
 
@@ -377,12 +417,39 @@ impl StoreStateMachine {
         Ok(())
     }
 
-    async fn persist_meta(&self) -> io::Result<()> {
-        // Lazy (no fsync): replays after a crash are idempotent.
-        let bytes = serde_json::to_vec(&*self.meta.read().await).map_err(io_err)?;
-        let tmp = self.meta_path.with_extension("tmp");
-        tokio::fs::write(&tmp, bytes).await?;
-        tokio::fs::rename(&tmp, &self.meta_path).await
+    /// Makes the local stores durable up to the entries applied so far,
+    /// then records that position as the applied index a restart resumes
+    /// from. Returns the recorded position.
+    pub async fn checkpoint(&self) -> io::Result<AppliedMeta> {
+        let mut c = self.checkpoints.lock().await;
+        // Read before syncing: everything applied up to here is covered.
+        let target = self.meta.read().await.clone();
+        self.stores.events.sync_all().await.map_err(io_err)?;
+        self.stores.queues.sync_all().await.map_err(io_err)?;
+        if target.last_applied != c.durable {
+            let bytes = serde_json::to_vec(&target).map_err(io_err)?;
+            let path = self.meta_path.clone();
+            tokio::task::spawn_blocking(move || write_durably(&path, &bytes))
+                .await
+                .map_err(io_err)??;
+            c.durable = target.last_applied;
+        }
+        c.pending = 0;
+        c.last = Instant::now();
+        Ok(target)
+    }
+
+    /// Counts `applied` entries and checkpoints when one is due.
+    async fn note_applied(&self, applied: u64) -> io::Result<()> {
+        let due = {
+            let mut c = self.checkpoints.lock().await;
+            c.pending += applied;
+            c.pending >= CHECKPOINT_ENTRIES || c.last.elapsed() >= CHECKPOINT_INTERVAL
+        };
+        if due {
+            self.checkpoint().await?;
+        }
+        Ok(())
     }
 
     /// Applies one replicated command to the local connectors.
@@ -650,9 +717,11 @@ impl RaftSnapshotBuilder<TypeConfig> for StoreStateMachine {
     async fn build_snapshot(
         &mut self,
     ) -> Result<SnapshotOf<TypeConfig, Cursor<Vec<u8>>>, io::Error> {
-        // Applied position first: the manifest may then reference more
-        // events than it covers, which replays skip (idempotent appends).
-        let m = self.meta.read().await.clone();
+        // Checkpoint first: the Raft log is purged up to the snapshot, so it
+        // must not cover entries a crash could still take back. The manifest
+        // may then reference more events than it covers, which replays skip
+        // (idempotent appends).
+        let m = self.checkpoint().await?;
         let data = self.export().await?;
         let meta = SnapshotMetaOf::<TypeConfig> {
             last_log_id: m.last_applied,
@@ -682,7 +751,9 @@ impl RaftStateMachine<TypeConfig> for StoreStateMachine {
     where
         Strm: Stream<Item = Result<EntryResponder<TypeConfig>, io::Error>> + Unpin + OptionalSend,
     {
+        let mut applied = 0;
         while let Some((entry, responder)) = entries.try_next().await? {
+            applied += 1;
             let log_id = entry.log_id;
             let response = match entry.payload {
                 EntryPayload::Blank => CommandResult::Ok,
@@ -698,7 +769,7 @@ impl RaftStateMachine<TypeConfig> for StoreStateMachine {
                 r.send(response);
             }
         }
-        self.persist_meta().await
+        self.note_applied(applied).await
     }
 
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
@@ -717,7 +788,7 @@ impl RaftStateMachine<TypeConfig> for StoreStateMachine {
             m.last_applied = meta.last_log_id;
             m.membership = meta.last_membership.clone();
         }
-        self.persist_meta().await?;
+        self.checkpoint().await?;
         *self.snapshot.write().await = Some((meta.clone(), data));
         tracing::info!("raft snapshot installed");
         Ok(())
@@ -735,5 +806,132 @@ impl RaftStateMachine<TypeConfig> for StoreStateMachine {
                 meta: meta.clone(),
                 snapshot: Cursor::new(data.clone()),
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::connectors::fs_log::conformance::ev;
+    use crate::storage::connectors::fs_log::{FsLogConfig, FsLogStore, FsQueueStateStore, FsTopologyStore};
+    use openraft::alias::LeaderIdOf;
+    use openraft::vote::RaftLeaderIdExt;
+
+    /// The Raft node's local stores: appends are durable only in checkpoints.
+    fn lazy_stores(dir: &Path) -> LocalStores {
+        LocalStores {
+            events: Arc::new(
+                FsLogStore::new(dir.join("exchanges"), FsLogConfig { sync_appends: false, ..Default::default() })
+                    .unwrap(),
+            ),
+            queues: Arc::new(FsQueueStateStore::new(dir.join("queues"), 1000).unwrap().with_lazy_appends()),
+            topology: Arc::new(FsTopologyStore::new(dir.join("cluster")).unwrap()),
+        }
+    }
+
+    fn entry(index: u64, cmd: Command) -> EntryResponder<TypeConfig> {
+        let leader = LeaderIdOf::<TypeConfig>::new_committed(1, 1);
+        (EntryOf::<TypeConfig>::new_normal(LogIdOf::<TypeConfig>::new(leader, index), cmd), None)
+    }
+
+    /// Entry 1 opens `ex`; entries 2..=n append 5 events each of aggregate `a`.
+    fn entries(range: std::ops::RangeInclusive<u64>) -> Vec<EntryResponder<TypeConfig>> {
+        range
+            .map(|i| {
+                let cmd = if i == 1 {
+                    Command::OpenExchange { exchange: "ex".into(), options: ExchangeStorageOptions::default() }
+                } else {
+                    let first = (i - 2) * 5 + 1;
+                    Command::Append {
+                        exchange: "ex".into(),
+                        expected_first: first,
+                        events: (first..first + 5).map(|v| ev("a", v, "k")).collect(),
+                    }
+                };
+                entry(i, cmd)
+            })
+            .collect()
+    }
+
+    async fn apply(sm: &mut StoreStateMachine, batch: Vec<EntryResponder<TypeConfig>>) {
+        sm.apply(futures::stream::iter(batch.into_iter().map(Ok))).await.unwrap();
+    }
+
+    fn applied_index(sm_dir: &Path) -> Option<u64> {
+        let m: AppliedMeta = serde_json::from_slice(&std::fs::read(sm_dir.join("applied.json")).ok()?).unwrap();
+        m.last_applied.map(|l| l.index())
+    }
+
+    fn active_segment(dir: &Path) -> PathBuf {
+        let segs = dir.join("exchanges").join("ex").join("segments");
+        let mut logs: Vec<PathBuf> = std::fs::read_dir(segs)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "log"))
+            .collect();
+        logs.sort();
+        logs.pop().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_crash_after_a_checkpoint_is_repaired_by_replaying_the_raft_log() {
+        let d = tempfile::tempdir().unwrap();
+        let sm_dir = d.path().join("raft");
+        let synced_len;
+        {
+            let mut sm = StoreStateMachine::open(&sm_dir, lazy_stores(d.path())).unwrap();
+            apply(&mut sm, entries(1..=11)).await;
+            sm.checkpoint().await.unwrap();
+            synced_len = std::fs::metadata(active_segment(d.path())).unwrap().len();
+            apply(&mut sm, entries(12..=21)).await;
+            assert_eq!(sm.stores().events.latest_global_offset("ex").await.unwrap(), 100);
+            // The applied index on disk stays at the checkpoint.
+            assert_eq!(applied_index(&sm_dir), Some(11));
+        }
+        // Crash: the page cache loses everything written since the checkpoint.
+        let seg = active_segment(d.path());
+        assert!(std::fs::metadata(&seg).unwrap().len() > synced_len);
+        std::fs::OpenOptions::new().write(true).open(&seg).unwrap().set_len(synced_len).unwrap();
+
+        let mut sm = StoreStateMachine::open(&sm_dir, lazy_stores(d.path())).unwrap();
+        let (applied, _) = sm.applied_state().await.unwrap();
+        assert_eq!(applied.map(|l| l.index()), Some(11), "resumes from the checkpoint");
+        // Boot reopens the exchanges of the saved topology.
+        let events = &sm.stores().events.clone();
+        events.open_exchange("ex", ExchangeStorageOptions::default()).await.unwrap();
+        assert_eq!(events.latest_global_offset("ex").await.unwrap(), 50);
+
+        // openraft replays the entries after the checkpoint; replaying more
+        // than that (all of them) changes nothing.
+        apply(&mut sm, entries(12..=21)).await;
+        apply(&mut sm, entries(1..=21)).await;
+        let all = events.read_from("ex", 1, 1000).await.unwrap();
+        assert_eq!(all.iter().map(|e| e.global_offset).collect::<Vec<_>>(), (1..=100).collect::<Vec<_>>());
+        assert_eq!(all.iter().map(|e| e.version.unwrap()).collect::<Vec<_>>(), (1..=100).collect::<Vec<_>>());
+        let agg = events.read_aggregate("ex", "a", 1, 1000).await.unwrap();
+        assert_eq!(agg.len(), 100);
+    }
+
+    #[tokio::test]
+    async fn snapshots_checkpoint_before_they_let_the_raft_log_be_purged() {
+        let d = tempfile::tempdir().unwrap();
+        let sm_dir = d.path().join("raft");
+        let mut sm = StoreStateMachine::open(&sm_dir, lazy_stores(d.path())).unwrap();
+        apply(&mut sm, entries(1..=6)).await;
+        assert_eq!(applied_index(&sm_dir), None);
+        let snap = sm.build_snapshot().await.unwrap();
+        assert_eq!(snap.meta.last_log_id.map(|l| l.index()), Some(6));
+        assert_eq!(applied_index(&sm_dir), Some(6), "the snapshot never covers more than the checkpoint");
+    }
+
+    #[tokio::test]
+    async fn checkpoints_follow_the_applied_entries() {
+        let d = tempfile::tempdir().unwrap();
+        let sm_dir = d.path().join("raft");
+        let mut sm = StoreStateMachine::open(&sm_dir, lazy_stores(d.path())).unwrap();
+        apply(&mut sm, entries(1..=3)).await;
+        sm.checkpoints.lock().await.last = Instant::now() - CHECKPOINT_INTERVAL;
+        apply(&mut sm, entries(4..=5)).await;
+        assert_eq!(applied_index(&sm_dir), Some(5), "a checkpoint is due after the interval");
     }
 }
