@@ -31,17 +31,8 @@ It also manages aggregates for you: events of the same aggregate (an order, an a
 
 ## The 30-second version
 
-```mermaid
-flowchart LR
-    P[Publisher] -->|publishes| X[Exchange]
-    X -->|fsync| L[(Log in files<br/>segments on disk)]
-    X -->|pointer: offset| Q1[Queue billing]
-    X -->|pointer: offset| Q2[Queue audit]
-    Q1 -->|delivers| C1[Consumer]
-    Q2 -->|delivers| C2[Consumer]
-    L -.->|reads the event by offset| C1
-    L -.->|reads the event by offset| C2
-```
+<div class="arch" id="flow30"><noscript>This animation needs JavaScript. In short: the exchange writes each event once to its log, queues keep only offsets grouped by aggregate, and consumers scale with the number of active aggregates.</noscript></div>
+<script src="assets/flow.js"></script>
 
 The publisher sends the event to the exchange, which writes it to the log (with fsync) and only then confirms. Queues store only the event's offset in the log; at delivery time, the event is read straight from the file. That is why a message routed to 10 queues takes up space only once.
 

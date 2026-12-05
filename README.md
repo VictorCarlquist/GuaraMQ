@@ -10,6 +10,11 @@ It is inspired by RabbitMQ and Kafka. Exchanges store every message as a log, an
 
 GuaraMQ automatically manages aggregates for a consumer.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/overview-dark.gif">
+  <img alt="Animation: publishers write events to an exchange log; queues keep only offsets, one sub-queue per aggregate; consumers scale up and down with the number of active aggregates." src="docs/assets/overview-light.gif">
+</picture>
+
 📖 **Documentation: https://victorcarlquist.github.io/GuaraMQ/**
 
 ## Run
