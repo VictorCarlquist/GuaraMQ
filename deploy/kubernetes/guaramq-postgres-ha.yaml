@@ -31,7 +31,7 @@ spec:
         runAsNonRoot: true
       containers:
         - name: guaramq
-          image: ghcr.io/victorcarlquist/guaramq:0.1.0   # pin a version, never :latest
+          image: ghcr.io/victorcarlquist/guaramq:0.2.0   # pin a version, never :latest
           # $(VAR) is expanded by Kubernetes: the image has no shell.
           args: ["--node-id", "$(POD_NAME)", "--advertise-amqp", "$(POD_IP):5672",
                  "--advertise-admin", "$(POD_IP):8080", "--advertise-grpc", "$(POD_IP):9090"]

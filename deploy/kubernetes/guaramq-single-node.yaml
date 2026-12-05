@@ -50,7 +50,7 @@ spec:
           command: ["sh", "-c", "sysctl -w vm.max_map_count=262144"]
       containers:
         - name: guaramq
-          image: ghcr.io/victorcarlquist/guaramq:0.1.0   # pin a version, never :latest
+          image: ghcr.io/victorcarlquist/guaramq:0.2.0   # pin a version, never :latest
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: { drop: ["ALL"] }
