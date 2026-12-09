@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kubernetes | GuaraMQ</title>
+<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/kubernetes.html">
+<link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/kubernetes.html">
+<link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/kubernetes.html">
+<link rel="icon" href="../assets/favicon.png">
+<script>
+  // Theme before first paint: saved choice, else the system preference.
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem("gmq-theme"); } catch (e) {}
+    if (!t) t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", t);
+    // A language picked in the menu sticks: English pages send to the
+    // same page in that language (translated pages never redirect).
+    var l = null;
+    try { l = localStorage.getItem("gmq-lang"); } catch (e) {}
+    if ("pt-BR" === "en" && l && ["pt-br"].indexOf(l) >= 0) {
+      location.replace(l + "/" + (location.pathname.split("/").pop() || "index.html") + location.search + location.hash);
+    }
+  })();
+</script>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/pygments.css">
+<script src="../assets/i18n/pt-br.js"></script>
+</head>
+<body>
+<header class="top">
+  <button class="menu" aria-label="Menu" aria-controls="sidebar" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html"><img src="../assets/logo.png" alt="" width="34" height="34"><span>Guara<b>MQ</b></span></a>
+  <nav class="top-links">
+    <a href="index.html">Docs</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a href="admin-api.html">API</a>
+  </nav>
+  <span class="grow"></span>
+  <div class="search">
+    <input id="q" type="search" placeholder="Buscar na documentação" aria-label="Buscar na documentação" autocomplete="off">
+    <kbd>/</kbd>
+    <div id="results" role="listbox" hidden></div>
+  </div>
+  <details class="lang"><summary aria-label="Idioma: Português (Brasil)" title="Idioma"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#009c3b"/><path d="M15 2.2 27.6 10 15 17.8 2.4 10z" fill="#ffdf00"/><circle cx="15" cy="10" r="4.9" fill="#002776"/><path d="M10.3 8.9c3.1-.6 6.6.1 9.3 1.9l-.3.8c-2.6-1.7-5.9-2.4-8.9-1.8z" fill="#fff"/></svg><span class="code">PT-BR</span></summary><div class="lang-list" role="menu"><a href="../kubernetes.html" hreflang="en" lang="en" data-lang="en"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#fff"/><path d="M0 0h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0z" fill="#b22234"/><rect width="13" height="10.77" fill="#3c3b6e"/><g fill="#fff"><circle cx="2.2" cy="2" r=".6"/><circle cx="5.4" cy="2" r=".6"/><circle cx="8.6" cy="2" r=".6"/><circle cx="11" cy="2" r=".6"/><circle cx="3.8" cy="4.4" r=".6"/><circle cx="7" cy="4.4" r=".6"/><circle cx="10.2" cy="4.4" r=".6"/><circle cx="2.2" cy="6.8" r=".6"/><circle cx="5.4" cy="6.8" r=".6"/><circle cx="8.6" cy="6.8" r=".6"/><circle cx="11" cy="6.8" r=".6"/><circle cx="3.8" cy="9" r=".6"/><circle cx="7" cy="9" r=".6"/><circle cx="10.2" cy="9" r=".6"/></g></svg>English</a><a href="kubernetes.html" hreflang="pt-BR" lang="pt-BR" data-lang="pt-br" aria-current="true"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#009c3b"/><path d="M15 2.2 27.6 10 15 17.8 2.4 10z" fill="#ffdf00"/><circle cx="15" cy="10" r="4.9" fill="#002776"/><path d="M10.3 8.9c3.1-.6 6.6.1 9.3 1.9l-.3.8c-2.6-1.7-5.9-2.4-8.9-1.8z" fill="#fff"/></svg>Português (Brasil)</a></div></details>
+  <button class="theme" id="theme" aria-label="Alternar modo escuro" title="Alternar modo escuro">
+    <svg class="i-moon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M20.7 14.6A8.6 8.6 0 0 1 9.4 3.3a.8.8 0 0 0-1-1A10.2 10.2 0 1 0 21.7 15.6a.8.8 0 0 0-1-1z"/></svg>
+    <svg class="i-sun" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g></svg>
+  </button>
+  <a class="gh" href="https://github.com/VictorCarlquist/GuaraMQ" aria-label="Repositório no GitHub">GitHub</a>
+</header>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar"><details><summary>Primeiros passos</summary><ul><li><a href="index.html">Visão geral</a></li><li><a href="install.html">Instalação</a></li><li><a href="tutorial.html">Tutorial: sua primeira aplicação</a></li></ul></details><details><summary>Conceitos</summary><ul><li><a href="architecture.html">Arquitetura (interativa)</a></li><li><a href="exchanges.html">Exchanges são logs</a></li><li><a href="queues.html">Filas e agregados</a></li><li><a href="delivery.html">Entrega e confirmações (acks)</a></li><li><a href="dead-letters.html">Dead letters e redrive</a></li><li><a href="idempotency.html">Publicação idempotente</a></li></ul></details><details><summary>Recursos</summary><ul><li><a href="routing.html">Tipos de exchange e roteamento</a></li><li><a href="partitions.html">Partições</a></li><li><a href="retention.html">Retenção</a></li><li><a href="streams.html">Streams e grupos de consumidores</a></li><li><a href="transactions.html">Transações</a></li></ul></details><details><summary>Clientes e protocolos</summary><ul><li><a href="amqp091.html">AMQP 0-9-1 (Pika)</a></li><li><a href="amqp10.html">AMQP 1.0</a></li><li><a href="consumer-middleware.html">Middleware de consumidor em Python</a></li></ul></details><details open><summary>Operação</summary><ul><li><a href="configuration.html">Configuração</a></li><li><a href="storage.html">Backends de armazenamento</a></li><li><a href="data.html">Diretório de dados e volumes</a></li><li><a href="security.html">Usuários, permissões e TLS</a></li><li><a href="console.html">Console web</a></li><li><a href="monitoring.html">Monitoramento e autoscaling</a></li><li><a href="backup.html">Backup e restauração</a></li><li><a href="integrity.html">Integridade do log</a></li><li><a href="kubernetes.html" class="on" aria-current="page">Kubernetes</a></li><li><a href="releases.html">Versões e atualizações</a></li></ul></details><details><summary>Cluster</summary><ul><li><a href="clustering.html">Visão geral do cluster</a></li><li><a href="raft.html">Raft</a></li><li><a href="multi-raft.html">Multi-Raft</a></li><li><a href="membership.html">Membros e ressincronização</a></li></ul></details><details><summary>Referência</summary><ul><li><a href="arguments.html">Argumentos e headers</a></li><li><a href="admin-api.html">API HTTP de administração</a></li></ul></details></aside>
+  <main class="content">
+    <div class="crumb">Operação</div>
+    <article><h1 id="kubernetes">Kubernetes<a class="anchor" href="#kubernetes" title="Permanent link">#</a></h1>
+<p>O repositório tem manifestos de exemplo em <a href="https://github.com/VictorCarlquist/GuaraMQ/tree/main/deploy/kubernetes"><code>deploy/kubernetes</code></a>:</p>
+<table>
+<thead>
+<tr>
+<th>Arquivo</th>
+<th>O quê</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>guaramq-single-node.yaml</code></td>
+<td>Um broker com um volume persistente</td>
+</tr>
+<tr>
+<td><code>guaramq-postgres-ha.yaml</code></td>
+<td>N brokers sem estado sobre PostgreSQL HA (modo lease)</td>
+</tr>
+<tr>
+<td><code>consumer-deployment.yaml</code></td>
+<td>Um deployment de consumidor</td>
+</tr>
+<tr>
+<td><code>keda-scaledobject.yaml</code></td>
+<td>Autoscaling dos consumidores pelos agregados ativos</td>
+</tr>
+</tbody>
+</table>
+<p>As credenciais vêm de um <code>Secret</code> do Kubernetes (chamado <code>guaramq</code> nos exemplos), nunca do próprio manifesto.</p>
+<h2 id="things-to-get-right">O que acertar<a class="anchor" href="#things-to-get-right" title="Permanent link">#</a></h2>
+<ul>
+<li><strong>Descritores de arquivo</strong>: cada exchange mantém arquivos de segmento abertos. O broker eleva o seu <code>RLIMIT_NOFILE</code> soft até o limite hard do runtime de contêiner e registra isso ao iniciar (<code>file descriptor limit</code>); se ele avisar, aumente o limite hard no runtime (configuração do containerd/CRI-O), já que a imagem não tem shell para rodar <code>ulimit</code>.</li>
+<li><strong>Imagem</strong>: fixe uma versão (<code>ghcr.io/victorcarlquist/guaramq:0.2.0</code>), nunca <code>latest</code>. Ela roda com o uid 65532; defina <code>fsGroup: 65532</code> para que ela consiga gravar no volume (veja <a href="releases.html">Versões e atualizações</a>).</li>
+<li><strong>Desligamento gracioso</strong>: no <code>SIGTERM</code>, o broker para de forma limpa. Tudo o que foi confirmado já está em disco, então um kill também é seguro, só que a recuperação demora mais.</li>
+<li><strong>Código de saída 75</strong>: nos modos de cluster, um nó que perde a liderança de um jeito de que não consegue se recuperar, ou que precisa de uma ressincronização, sai com 75 de propósito. Deixe o Kubernetes reiniciá-lo (<code>restartPolicy: Always</code>).</li>
+<li><strong>Probes</strong>: <code>GET /health</code> na porta de administração, sem login.</li>
+<li><strong>Escale os consumidores pelos agregados ativos</strong>: veja <a href="monitoring.html">Monitoramento e autoscaling</a>.</li>
+</ul>
+<p>A imagem guarda os dados em <code>/data</code>. Use um StatefulSet com um <code>volumeClaimTemplate</code>, para que cada nó mantenha a sua identidade e o seu volume, e <code>fsGroup: 65532</code>, para que o volume tenha permissão de escrita: veja <a href="data.html">Diretório de dados e volumes</a>.</p></article>
+    <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/kubernetes.md">Editar esta página no GitHub</a></div>
+    <nav class="pager"><a class="prev" href="integrity.html"><span>Anterior</span>Integridade do log</a><a class="next" href="releases.html"><span>Próxima</span>Versões e atualizações</a></nav>
+  </main>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#things-to-get-right">O que acertar</a></li></ul></aside>
+</div>
+<footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
+
+<script src="../assets/app.js"></script>
+
+</body>
+</html>

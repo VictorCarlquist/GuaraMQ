@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tutorial: sua primeira aplicação | GuaraMQ</title>
+<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/tutorial.html">
+<link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/tutorial.html">
+<link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/tutorial.html">
+<link rel="icon" href="../assets/favicon.png">
+<script>
+  // Theme before first paint: saved choice, else the system preference.
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem("gmq-theme"); } catch (e) {}
+    if (!t) t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", t);
+    // A language picked in the menu sticks: English pages send to the
+    // same page in that language (translated pages never redirect).
+    var l = null;
+    try { l = localStorage.getItem("gmq-lang"); } catch (e) {}
+    if ("pt-BR" === "en" && l && ["pt-br"].indexOf(l) >= 0) {
+      location.replace(l + "/" + (location.pathname.split("/").pop() || "index.html") + location.search + location.hash);
+    }
+  })();
+</script>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/pygments.css">
+<script src="../assets/i18n/pt-br.js"></script>
+</head>
+<body>
+<header class="top">
+  <button class="menu" aria-label="Menu" aria-controls="sidebar" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html"><img src="../assets/logo.png" alt="" width="34" height="34"><span>Guara<b>MQ</b></span></a>
+  <nav class="top-links">
+    <a href="index.html">Docs</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a href="admin-api.html">API</a>
+  </nav>
+  <span class="grow"></span>
+  <div class="search">
+    <input id="q" type="search" placeholder="Buscar na documentação" aria-label="Buscar na documentação" autocomplete="off">
+    <kbd>/</kbd>
+    <div id="results" role="listbox" hidden></div>
+  </div>
+  <details class="lang"><summary aria-label="Idioma: Português (Brasil)" title="Idioma"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#009c3b"/><path d="M15 2.2 27.6 10 15 17.8 2.4 10z" fill="#ffdf00"/><circle cx="15" cy="10" r="4.9" fill="#002776"/><path d="M10.3 8.9c3.1-.6 6.6.1 9.3 1.9l-.3.8c-2.6-1.7-5.9-2.4-8.9-1.8z" fill="#fff"/></svg><span class="code">PT-BR</span></summary><div class="lang-list" role="menu"><a href="../tutorial.html" hreflang="en" lang="en" data-lang="en"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#fff"/><path d="M0 0h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0z" fill="#b22234"/><rect width="13" height="10.77" fill="#3c3b6e"/><g fill="#fff"><circle cx="2.2" cy="2" r=".6"/><circle cx="5.4" cy="2" r=".6"/><circle cx="8.6" cy="2" r=".6"/><circle cx="11" cy="2" r=".6"/><circle cx="3.8" cy="4.4" r=".6"/><circle cx="7" cy="4.4" r=".6"/><circle cx="10.2" cy="4.4" r=".6"/><circle cx="2.2" cy="6.8" r=".6"/><circle cx="5.4" cy="6.8" r=".6"/><circle cx="8.6" cy="6.8" r=".6"/><circle cx="11" cy="6.8" r=".6"/><circle cx="3.8" cy="9" r=".6"/><circle cx="7" cy="9" r=".6"/><circle cx="10.2" cy="9" r=".6"/></g></svg>English</a><a href="tutorial.html" hreflang="pt-BR" lang="pt-BR" data-lang="pt-br" aria-current="true"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#009c3b"/><path d="M15 2.2 27.6 10 15 17.8 2.4 10z" fill="#ffdf00"/><circle cx="15" cy="10" r="4.9" fill="#002776"/><path d="M10.3 8.9c3.1-.6 6.6.1 9.3 1.9l-.3.8c-2.6-1.7-5.9-2.4-8.9-1.8z" fill="#fff"/></svg>Português (Brasil)</a></div></details>
+  <button class="theme" id="theme" aria-label="Alternar modo escuro" title="Alternar modo escuro">
+    <svg class="i-moon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M20.7 14.6A8.6 8.6 0 0 1 9.4 3.3a.8.8 0 0 0-1-1A10.2 10.2 0 1 0 21.7 15.6a.8.8 0 0 0-1-1z"/></svg>
+    <svg class="i-sun" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g></svg>
+  </button>
+  <a class="gh" href="https://github.com/VictorCarlquist/GuaraMQ" aria-label="Repositório no GitHub">GitHub</a>
+</header>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar"><details open><summary>Primeiros passos</summary><ul><li><a href="index.html">Visão geral</a></li><li><a href="install.html">Instalação</a></li><li><a href="tutorial.html" class="on" aria-current="page">Tutorial: sua primeira aplicação</a></li></ul></details><details><summary>Conceitos</summary><ul><li><a href="architecture.html">Arquitetura (interativa)</a></li><li><a href="exchanges.html">Exchanges são logs</a></li><li><a href="queues.html">Filas e agregados</a></li><li><a href="delivery.html">Entrega e confirmações (acks)</a></li><li><a href="dead-letters.html">Dead letters e redrive</a></li><li><a href="idempotency.html">Publicação idempotente</a></li></ul></details><details><summary>Recursos</summary><ul><li><a href="routing.html">Tipos de exchange e roteamento</a></li><li><a href="partitions.html">Partições</a></li><li><a href="retention.html">Retenção</a></li><li><a href="streams.html">Streams e grupos de consumidores</a></li><li><a href="transactions.html">Transações</a></li></ul></details><details><summary>Clientes e protocolos</summary><ul><li><a href="amqp091.html">AMQP 0-9-1 (Pika)</a></li><li><a href="amqp10.html">AMQP 1.0</a></li><li><a href="consumer-middleware.html">Middleware de consumidor em Python</a></li></ul></details><details><summary>Operação</summary><ul><li><a href="configuration.html">Configuração</a></li><li><a href="storage.html">Backends de armazenamento</a></li><li><a href="data.html">Diretório de dados e volumes</a></li><li><a href="security.html">Usuários, permissões e TLS</a></li><li><a href="console.html">Console web</a></li><li><a href="monitoring.html">Monitoramento e autoscaling</a></li><li><a href="backup.html">Backup e restauração</a></li><li><a href="integrity.html">Integridade do log</a></li><li><a href="kubernetes.html">Kubernetes</a></li><li><a href="releases.html">Versões e atualizações</a></li></ul></details><details><summary>Cluster</summary><ul><li><a href="clustering.html">Visão geral do cluster</a></li><li><a href="raft.html">Raft</a></li><li><a href="multi-raft.html">Multi-Raft</a></li><li><a href="membership.html">Membros e ressincronização</a></li></ul></details><details><summary>Referência</summary><ul><li><a href="arguments.html">Argumentos e headers</a></li><li><a href="admin-api.html">API HTTP de administração</a></li></ul></details></aside>
+  <main class="content">
+    <div class="crumb">Primeiros passos</div>
+    <article><h1 id="tutorial-your-first-app">Tutorial: sua primeira aplicação<a class="anchor" href="#tutorial-your-first-app" title="Permanent link">#</a></h1>
+<p>Vamos publicar os eventos de um pedido e consumi-los em ordem. Você precisa de um broker rodando (<a href="install.html">Instalação</a>) e do Pika:</p>
+<div class="hl"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">&quot;pika&gt;=1.5&quot;</span>
+</code></pre></div>
+
+<h2 id="publishing">Publicando<a class="anchor" href="#publishing" title="Permanent link">#</a></h2>
+<div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">queue</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pika</span>
+
+<span class="n">credentials</span> <span class="o">=</span> <span class="n">pika</span><span class="o">.</span><span class="n">PlainCredentials</span><span class="p">(</span><span class="s2">&quot;guest&quot;</span><span class="p">,</span> <span class="s2">&quot;guest&quot;</span><span class="p">)</span>
+<span class="n">conn</span> <span class="o">=</span> <span class="n">pika</span><span class="o">.</span><span class="n">Connection</span><span class="p">(</span><span class="n">pika</span><span class="o">.</span><span class="n">ConnectionParameters</span><span class="p">(</span><span class="s2">&quot;localhost&quot;</span><span class="p">,</span> <span class="n">credentials</span><span class="o">=</span><span class="n">credentials</span><span class="p">))</span>
+<span class="n">ch</span> <span class="o">=</span> <span class="n">conn</span><span class="o">.</span><span class="n">channel</span><span class="p">()</span>
+<span class="n">ch</span><span class="o">.</span><span class="n">exchange_declare</span><span class="p">(</span><span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="s2">&quot;direct&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">ch</span><span class="o">.</span><span class="n">queue_declare</span><span class="p">(</span><span class="s2">&quot;billing&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">ch</span><span class="o">.</span><span class="n">queue_bind</span><span class="p">(</span><span class="s2">&quot;billing&quot;</span><span class="p">,</span> <span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="s2">&quot;order.paid&quot;</span><span class="p">)</span>
+
+<span class="c1"># Publisher confirms arrive on a pika thread; hand them to this one.</span>
+<span class="c1"># GuaraMQ answers every publish with its own ack or nack.</span>
+<span class="n">confirms</span> <span class="o">=</span> <span class="n">queue</span><span class="o">.</span><span class="n">Queue</span><span class="p">()</span>
+<span class="n">ch</span><span class="o">.</span><span class="n">confirm_delivery</span><span class="p">(</span><span class="k">lambda</span> <span class="n">frame</span><span class="p">:</span> <span class="n">confirms</span><span class="o">.</span><span class="n">put</span><span class="p">(</span><span class="n">frame</span><span class="o">.</span><span class="n">method</span><span class="p">))</span>
+
+<span class="n">events</span> <span class="o">=</span> <span class="p">[</span><span class="sa">b</span><span class="s1">&#39;{&quot;status&quot;: &quot;created&quot;}&#39;</span><span class="p">,</span> <span class="sa">b</span><span class="s1">&#39;{&quot;status&quot;: &quot;paid&quot;}&#39;</span><span class="p">]</span>
+
+<span class="c1"># Every event belongs to an aggregate (here, the order). Events of the</span>
+<span class="c1"># same aggregate are delivered in order, one at a time.</span>
+<span class="k">for</span> <span class="n">version</span><span class="p">,</span> <span class="n">event</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">events</span><span class="p">):</span>
+    <span class="n">ch</span><span class="o">.</span><span class="n">basic_publish</span><span class="p">(</span>
+        <span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="s2">&quot;order.paid&quot;</span><span class="p">,</span> <span class="n">event</span><span class="p">,</span>
+        <span class="n">pika</span><span class="o">.</span><span class="n">BasicProperties</span><span class="p">(</span><span class="n">headers</span><span class="o">=</span><span class="p">{</span>
+            <span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">:</span> <span class="s2">&quot;order-42&quot;</span><span class="p">,</span>
+            <span class="s2">&quot;x-expected-version&quot;</span><span class="p">:</span> <span class="n">version</span><span class="p">,</span>  <span class="c1"># optional: optimistic version control</span>
+        <span class="p">}),</span>
+    <span class="p">)</span>
+<span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">events</span><span class="p">:</span>
+    <span class="n">method</span> <span class="o">=</span> <span class="n">confirms</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">method</span><span class="p">,</span> <span class="n">pika</span><span class="o">.</span><span class="n">spec</span><span class="o">.</span><span class="n">Basic</span><span class="o">.</span><span class="n">Ack</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">SystemExit</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;refused by the broker (version conflict?): </span><span class="si">{</span><span class="n">method</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+<span class="n">conn</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
+</code></pre></div>
+
+<div class="admonition note">
+<p class="admonition-title">Login</p>
+<p><code>guest</code> / <code>guest</code> é o único usuário do modo de desenvolvimento, o padrão do broker quando ele roda sem <code>--users-file</code> (é também o que o Pika envia quando você não passa credenciais). Se o seu broker usa um arquivo de usuários, coloque aqui o seu usuário e senha; senão a conexão é recusada com <code>ACCESS_REFUSED</code>. Veja <a href="security.html">Usuários, permissões e TLS</a>.</p>
+</div>
+<p>Dois headers fazem o trabalho aqui:</p>
+<ul>
+<li><code>x-aggregate-id</code> diz a qual agregado o evento pertence. Ele é obrigatório por padrão (veja <a href="queues.html">Filas e agregados</a> para desligar isso).</li>
+<li><code>x-expected-version</code> é opcional. Ele diz "espero que este agregado esteja na versão N". Se outra pessoa escreveu antes, a publicação é recusada (um <code>basic.nack</code>, com confirms ligados). O primeiro evento de um agregado usa <code>0</code>.</li>
+</ul>
+<p><code>confirm_delivery()</code> liga os publisher confirms: o broker só responde depois que o evento está em disco (ou confirmado pelo quórum do cluster). <code>basic_publish</code> retorna na hora, então o script espera um ack por evento antes de fechar. Uma publicação recusada (um conflito de versão, por exemplo) volta como <code>Basic.Nack</code>.</p>
+<h2 id="consuming">Consumindo<a class="anchor" href="#consuming" title="Permanent link">#</a></h2>
+<div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">threading</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pika</span>
+
+<span class="n">credentials</span> <span class="o">=</span> <span class="n">pika</span><span class="o">.</span><span class="n">PlainCredentials</span><span class="p">(</span><span class="s2">&quot;guest&quot;</span><span class="p">,</span> <span class="s2">&quot;guest&quot;</span><span class="p">)</span>
+<span class="n">conn</span> <span class="o">=</span> <span class="n">pika</span><span class="o">.</span><span class="n">Connection</span><span class="p">(</span><span class="n">pika</span><span class="o">.</span><span class="n">ConnectionParameters</span><span class="p">(</span><span class="s2">&quot;localhost&quot;</span><span class="p">,</span> <span class="n">credentials</span><span class="o">=</span><span class="n">credentials</span><span class="p">))</span>
+<span class="n">ch</span> <span class="o">=</span> <span class="n">conn</span><span class="o">.</span><span class="n">channel</span><span class="p">()</span>
+<span class="n">ch</span><span class="o">.</span><span class="n">basic_qos</span><span class="p">(</span><span class="n">prefetch_count</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">handle</span><span class="p">(</span><span class="n">ch</span><span class="p">,</span> <span class="n">method</span><span class="p">,</span> <span class="n">props</span><span class="p">,</span> <span class="n">body</span><span class="p">):</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">props</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">],</span> <span class="n">props</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">&quot;x-event-version&quot;</span><span class="p">],</span> <span class="n">body</span><span class="p">)</span>
+    <span class="n">ch</span><span class="o">.</span><span class="n">basic_ack</span><span class="p">(</span><span class="n">method</span><span class="o">.</span><span class="n">delivery_tag</span><span class="p">)</span>
+
+<span class="c1"># Deliveries run on a pika thread; the main thread just stays alive.</span>
+<span class="n">ch</span><span class="o">.</span><span class="n">basic_consume</span><span class="p">(</span><span class="s2">&quot;billing&quot;</span><span class="p">,</span> <span class="n">handle</span><span class="p">)</span>
+<span class="n">threading</span><span class="o">.</span><span class="n">Event</span><span class="p">()</span><span class="o">.</span><span class="n">wait</span><span class="p">()</span>
+</code></pre></div>
+
+<div class="admonition note">
+<p class="admonition-title">Pika 1.5 e <code>BlockingConnection</code></p>
+<p>Os exemplos usam <code>pika.Connection</code>, a conexão thread-safe adicionada no Pika 1.5. <code>pika.BlockingConnection</code> ainda funciona com o GuaraMQ, mas o Pika 1.5 a marca como obsoleta e ela some no Pika 2.0. Se você está em código mais antigo: <code>confirm_delivery()</code> agora recebe um callback, e não existe <code>start_consuming()</code> (os consumidores rodam na própria thread).</p>
+</div>
+<p>Saída:</p>
+<div class="hl"><pre><span></span><code>order-42 1 b&#39;{&quot;status&quot;: &quot;created&quot;}&#39;
+order-42 2 b&#39;{&quot;status&quot;: &quot;paid&quot;}&#39;
+</code></pre></div>
+
+<blockquote>
+<p>se o evento 1 não recebe ack, o evento 2 espera. Os outros pedidos continuam fluindo normalmente.</p>
+</blockquote>
+<p>Toda entrega vem com alguns headers extras: <code>x-event-version</code> (a versão que o broker atribuiu), <code>x-global-offset</code> (a posição no log da exchange) e <code>x-lock-epoch</code> (um token de fencing, veja <a href="delivery.html">Entrega</a>).</p>
+<h2 id="what-just-happened">O que acabou de acontecer<a class="anchor" href="#what-just-happened" title="Permanent link">#</a></h2>
+<ol>
+<li>A exchange <code>orders</code> gravou os dois eventos no seu log e confirmou.</li>
+<li>A fila <code>billing</code> recebeu dois ponteiros (offsets), não duas cópias.</li>
+<li>A fila viu que os dois eventos pertencem a <code>order-42</code>, então entregou o segundo só depois que o primeiro recebeu ack.</li>
+</ol>
+<h2 id="now-try-this">Agora experimente<a class="anchor" href="#now-try-this" title="Permanent link">#</a></h2>
+<ul>
+<li>Rode dois consumidores. Eventos de <code>order-42</code> nunca vão para os dois ao mesmo tempo, mas <code>order-43</code> pode ser processado em paralelo.</li>
+<li>Ligue uma fila nova com <code>arguments={"x-replay-from": 1}</code>: ela recebe todo o histórico da exchange, não só os eventos novos.</li>
+<li>Abra <a href="console.html">http://localhost:8080/ui</a> e navegue pelo log de <code>orders</code>.</li>
+</ul>
+<p>Próximo: <a href="exchanges.html">como as exchanges funcionam</a>.</p></article>
+    <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/tutorial.md">Editar esta página no GitHub</a></div>
+    <nav class="pager"><a class="prev" href="install.html"><span>Anterior</span>Instalação</a><a class="next" href="architecture.html"><span>Próxima</span>Arquitetura (interativa)</a></nav>
+  </main>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#publishing">Publicando</a></li><li><a href="#consuming">Consumindo</a></li><li><a href="#what-just-happened">O que acabou de acontecer</a></li><li><a href="#now-try-this">Agora experimente</a></li></ul></aside>
+</div>
+<footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
+
+<script src="../assets/app.js"></script>
+
+</body>
+</html>

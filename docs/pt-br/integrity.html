@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Integridade do log | GuaraMQ</title>
+<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/integrity.html">
+<link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/integrity.html">
+<link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/integrity.html">
+<link rel="icon" href="../assets/favicon.png">
+<script>
+  // Theme before first paint: saved choice, else the system preference.
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem("gmq-theme"); } catch (e) {}
+    if (!t) t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", t);
+    // A language picked in the menu sticks: English pages send to the
+    // same page in that language (translated pages never redirect).
+    var l = null;
+    try { l = localStorage.getItem("gmq-lang"); } catch (e) {}
+    if ("pt-BR" === "en" && l && ["pt-br"].indexOf(l) >= 0) {
+      location.replace(l + "/" + (location.pathname.split("/").pop() || "index.html") + location.search + location.hash);
+    }
+  })();
+</script>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/pygments.css">
+<script src="../assets/i18n/pt-br.js"></script>
+</head>
+<body>
+<header class="top">
+  <button class="menu" aria-label="Menu" aria-controls="sidebar" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html"><img src="../assets/logo.png" alt="" width="34" height="34"><span>Guara<b>MQ</b></span></a>
+  <nav class="top-links">
+    <a href="index.html">Docs</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a href="admin-api.html">API</a>
+  </nav>
+  <span class="grow"></span>
+  <div class="search">
+    <input id="q" type="search" placeholder="Buscar na documentação" aria-label="Buscar na documentação" autocomplete="off">
+    <kbd>/</kbd>
+    <div id="results" role="listbox" hidden></div>
+  </div>
+  <details class="lang"><summary aria-label="Idioma: Português (Brasil)" title="Idioma"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#009c3b"/><path d="M15 2.2 27.6 10 15 17.8 2.4 10z" fill="#ffdf00"/><circle cx="15" cy="10" r="4.9" fill="#002776"/><path d="M10.3 8.9c3.1-.6 6.6.1 9.3 1.9l-.3.8c-2.6-1.7-5.9-2.4-8.9-1.8z" fill="#fff"/></svg><span class="code">PT-BR</span></summary><div class="lang-list" role="menu"><a href="../integrity.html" hreflang="en" lang="en" data-lang="en"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#fff"/><path d="M0 0h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0z" fill="#b22234"/><rect width="13" height="10.77" fill="#3c3b6e"/><g fill="#fff"><circle cx="2.2" cy="2" r=".6"/><circle cx="5.4" cy="2" r=".6"/><circle cx="8.6" cy="2" r=".6"/><circle cx="11" cy="2" r=".6"/><circle cx="3.8" cy="4.4" r=".6"/><circle cx="7" cy="4.4" r=".6"/><circle cx="10.2" cy="4.4" r=".6"/><circle cx="2.2" cy="6.8" r=".6"/><circle cx="5.4" cy="6.8" r=".6"/><circle cx="8.6" cy="6.8" r=".6"/><circle cx="11" cy="6.8" r=".6"/><circle cx="3.8" cy="9" r=".6"/><circle cx="7" cy="9" r=".6"/><circle cx="10.2" cy="9" r=".6"/></g></svg>English</a><a href="integrity.html" hreflang="pt-BR" lang="pt-BR" data-lang="pt-br" aria-current="true"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#009c3b"/><path d="M15 2.2 27.6 10 15 17.8 2.4 10z" fill="#ffdf00"/><circle cx="15" cy="10" r="4.9" fill="#002776"/><path d="M10.3 8.9c3.1-.6 6.6.1 9.3 1.9l-.3.8c-2.6-1.7-5.9-2.4-8.9-1.8z" fill="#fff"/></svg>Português (Brasil)</a></div></details>
+  <button class="theme" id="theme" aria-label="Alternar modo escuro" title="Alternar modo escuro">
+    <svg class="i-moon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M20.7 14.6A8.6 8.6 0 0 1 9.4 3.3a.8.8 0 0 0-1-1A10.2 10.2 0 1 0 21.7 15.6a.8.8 0 0 0-1-1z"/></svg>
+    <svg class="i-sun" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g></svg>
+  </button>
+  <a class="gh" href="https://github.com/VictorCarlquist/GuaraMQ" aria-label="Repositório no GitHub">GitHub</a>
+</header>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar"><details><summary>Primeiros passos</summary><ul><li><a href="index.html">Visão geral</a></li><li><a href="install.html">Instalação</a></li><li><a href="tutorial.html">Tutorial: sua primeira aplicação</a></li></ul></details><details><summary>Conceitos</summary><ul><li><a href="architecture.html">Arquitetura (interativa)</a></li><li><a href="exchanges.html">Exchanges são logs</a></li><li><a href="queues.html">Filas e agregados</a></li><li><a href="delivery.html">Entrega e confirmações (acks)</a></li><li><a href="dead-letters.html">Dead letters e redrive</a></li><li><a href="idempotency.html">Publicação idempotente</a></li></ul></details><details><summary>Recursos</summary><ul><li><a href="routing.html">Tipos de exchange e roteamento</a></li><li><a href="partitions.html">Partições</a></li><li><a href="retention.html">Retenção</a></li><li><a href="streams.html">Streams e grupos de consumidores</a></li><li><a href="transactions.html">Transações</a></li></ul></details><details><summary>Clientes e protocolos</summary><ul><li><a href="amqp091.html">AMQP 0-9-1 (Pika)</a></li><li><a href="amqp10.html">AMQP 1.0</a></li><li><a href="consumer-middleware.html">Middleware de consumidor em Python</a></li></ul></details><details open><summary>Operação</summary><ul><li><a href="configuration.html">Configuração</a></li><li><a href="storage.html">Backends de armazenamento</a></li><li><a href="data.html">Diretório de dados e volumes</a></li><li><a href="security.html">Usuários, permissões e TLS</a></li><li><a href="console.html">Console web</a></li><li><a href="monitoring.html">Monitoramento e autoscaling</a></li><li><a href="backup.html">Backup e restauração</a></li><li><a href="integrity.html" class="on" aria-current="page">Integridade do log</a></li><li><a href="kubernetes.html">Kubernetes</a></li><li><a href="releases.html">Versões e atualizações</a></li></ul></details><details><summary>Cluster</summary><ul><li><a href="clustering.html">Visão geral do cluster</a></li><li><a href="raft.html">Raft</a></li><li><a href="multi-raft.html">Multi-Raft</a></li><li><a href="membership.html">Membros e ressincronização</a></li></ul></details><details><summary>Referência</summary><ul><li><a href="arguments.html">Argumentos e headers</a></li><li><a href="admin-api.html">API HTTP de administração</a></li></ul></details></aside>
+  <main class="content">
+    <div class="crumb">Operação</div>
+    <article><h1 id="log-integrity">Integridade do log<a class="anchor" href="#log-integrity" title="Permanent link">#</a></h1>
+<p>Discos falham, arquivos são apagados por engano, um bucket S3 perde um objeto. O GuaraMQ não finge que isso não aconteceu, e também não se recusa a iniciar: ele diz o que está faltando e continua servindo o que consegue.</p>
+<h2 id="segment-summaries">Resumos de segmento<a class="anchor" href="#segment-summaries" title="Permanent link">#</a></h2>
+<p>Todo segmento fechado do <code>fs_log</code> ganha um pequeno arquivo de resumo, <code>{base}.sum</code>: offsets, número de eventos, intervalo de tempo e, por agregado, a primeira e a última versão. Os resumos ficam no disco local e no S3, ao lado do seu segmento. A inicialização e as reconstruções de índice leem só os resumos, então um log enorme no S3 nunca é baixado só para iniciar.</p>
+<h2 id="what-happens-when-something-is-missing">O que acontece quando algo está faltando<a class="anchor" href="#what-happens-when-something-is-missing" title="Permanent link">#</a></h2>
+<table>
+<thead>
+<tr>
+<th>Na inicialização</th>
+<th>Comportamento</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Resumo faltando ou corrompido</td>
+<td>Regenerado em segundo plano (a partir do S3 ou do segmento)</td>
+</tr>
+<tr>
+<td>Cópia local de um segmento do S3 perdida</td>
+<td>Recriada a partir do objeto no S3</td>
+</tr>
+<tr>
+<td>Segmento perdido, resumo presente</td>
+<td><code>degraded</code>: as versões são preservadas pelo resumo, as escritas continuam; leituras no buraco respondem <code>DATA_LOSS</code></td>
+</tr>
+<tr>
+<td>Segmento e resumo perdidos</td>
+<td><code>degraded</code> se o índice de agregados cobre o buraco; senão <code>writes_blocked</code> até um operador decidir</td>
+</tr>
+</tbody>
+</table>
+<p><code>writes_blocked</code> existe porque, sem as versões dos eventos que faltam, o broker não consegue garantir que não vai reutilizar uma versão. Ele para em vez de adivinhar.</p>
+<h2 id="checking-and-deciding">Verificando e decidindo<a class="anchor" href="#checking-and-deciding" title="Permanent link">#</a></h2>
+<div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/admin/exchanges/orders/storage
+curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/exchanges/orders/storage/accept-loss
+</code></pre></div>
+
+<p>O primeiro mostra o estado e os intervalos perdidos. O segundo é o operador dizendo "eu sei, pode seguir": as leituras pulam o intervalo e as escritas são desbloqueadas. O estado é salvo em <code>lost_ranges.json</code> e sobrevive a restarts. Filas posicionadas num buraco pulam os eventos que faltam com um erro no log, para não travar a inicialização nem o resto da entrega.</p>
+<h2 id="in-a-cluster">Num cluster<a class="anchor" href="#in-a-cluster" title="Permanent link">#</a></h2>
+<p>Uma réplica com um buraco não precisa de nada disso: ela pede para ser removida, apaga a sua cópia e volta com um snapshot novo dos outros (veja <a href="membership.html">Membros e ressincronização</a>).</p>
+<p>Métricas: <code>broker_exchange_lost_ranges</code>, <code>broker_exchange_writes_blocked</code>, <code>broker_exchange_summaries_pending</code>.</p></article>
+    <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/integrity.md">Editar esta página no GitHub</a></div>
+    <nav class="pager"><a class="prev" href="backup.html"><span>Anterior</span>Backup e restauração</a><a class="next" href="kubernetes.html"><span>Próxima</span>Kubernetes</a></nav>
+  </main>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#segment-summaries">Resumos de segmento</a></li><li><a href="#what-happens-when-something-is-missing">O que acontece quando algo está faltando</a></li><li><a href="#checking-and-deciding">Verificando e decidindo</a></li><li><a href="#in-a-cluster">Num cluster</a></li></ul></aside>
+</div>
+<footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
+
+<script src="../assets/app.js"></script>
+
+</body>
+</html>

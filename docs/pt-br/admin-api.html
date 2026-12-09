@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API HTTP de administração | GuaraMQ</title>
+<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/admin-api.html">
+<link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/admin-api.html">
+<link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/admin-api.html">
+<link rel="icon" href="../assets/favicon.png">
+<script>
+  // Theme before first paint: saved choice, else the system preference.
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem("gmq-theme"); } catch (e) {}
+    if (!t) t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", t);
+    // A language picked in the menu sticks: English pages send to the
+    // same page in that language (translated pages never redirect).
+    var l = null;
+    try { l = localStorage.getItem("gmq-lang"); } catch (e) {}
+    if ("pt-BR" === "en" && l && ["pt-br"].indexOf(l) >= 0) {
+      location.replace(l + "/" + (location.pathname.split("/").pop() || "index.html") + location.search + location.hash);
+    }
+  })();
+</script>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/pygments.css">
+<script src="../assets/i18n/pt-br.js"></script>
+</head>
+<body>
+<header class="top">
+  <button class="menu" aria-label="Menu" aria-controls="sidebar" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html"><img src="../assets/logo.png" alt="" width="34" height="34"><span>Guara<b>MQ</b></span></a>
+  <nav class="top-links">
+    <a href="index.html">Docs</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a href="admin-api.html">API</a>
+  </nav>
+  <span class="grow"></span>
+  <div class="search">
+    <input id="q" type="search" placeholder="Buscar na documentação" aria-label="Buscar na documentação" autocomplete="off">
+    <kbd>/</kbd>
+    <div id="results" role="listbox" hidden></div>
+  </div>
+  <details class="lang"><summary aria-label="Idioma: Português (Brasil)" title="Idioma"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#009c3b"/><path d="M15 2.2 27.6 10 15 17.8 2.4 10z" fill="#ffdf00"/><circle cx="15" cy="10" r="4.9" fill="#002776"/><path d="M10.3 8.9c3.1-.6 6.6.1 9.3 1.9l-.3.8c-2.6-1.7-5.9-2.4-8.9-1.8z" fill="#fff"/></svg><span class="code">PT-BR</span></summary><div class="lang-list" role="menu"><a href="../admin-api.html" hreflang="en" lang="en" data-lang="en"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#fff"/><path d="M0 0h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0z" fill="#b22234"/><rect width="13" height="10.77" fill="#3c3b6e"/><g fill="#fff"><circle cx="2.2" cy="2" r=".6"/><circle cx="5.4" cy="2" r=".6"/><circle cx="8.6" cy="2" r=".6"/><circle cx="11" cy="2" r=".6"/><circle cx="3.8" cy="4.4" r=".6"/><circle cx="7" cy="4.4" r=".6"/><circle cx="10.2" cy="4.4" r=".6"/><circle cx="2.2" cy="6.8" r=".6"/><circle cx="5.4" cy="6.8" r=".6"/><circle cx="8.6" cy="6.8" r=".6"/><circle cx="11" cy="6.8" r=".6"/><circle cx="3.8" cy="9" r=".6"/><circle cx="7" cy="9" r=".6"/><circle cx="10.2" cy="9" r=".6"/></g></svg>English</a><a href="admin-api.html" hreflang="pt-BR" lang="pt-BR" data-lang="pt-br" aria-current="true"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#009c3b"/><path d="M15 2.2 27.6 10 15 17.8 2.4 10z" fill="#ffdf00"/><circle cx="15" cy="10" r="4.9" fill="#002776"/><path d="M10.3 8.9c3.1-.6 6.6.1 9.3 1.9l-.3.8c-2.6-1.7-5.9-2.4-8.9-1.8z" fill="#fff"/></svg>Português (Brasil)</a></div></details>
+  <button class="theme" id="theme" aria-label="Alternar modo escuro" title="Alternar modo escuro">
+    <svg class="i-moon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M20.7 14.6A8.6 8.6 0 0 1 9.4 3.3a.8.8 0 0 0-1-1A10.2 10.2 0 1 0 21.7 15.6a.8.8 0 0 0-1-1z"/></svg>
+    <svg class="i-sun" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g></svg>
+  </button>
+  <a class="gh" href="https://github.com/VictorCarlquist/GuaraMQ" aria-label="Repositório no GitHub">GitHub</a>
+</header>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar"><details><summary>Primeiros passos</summary><ul><li><a href="index.html">Visão geral</a></li><li><a href="install.html">Instalação</a></li><li><a href="tutorial.html">Tutorial: sua primeira aplicação</a></li></ul></details><details><summary>Conceitos</summary><ul><li><a href="architecture.html">Arquitetura (interativa)</a></li><li><a href="exchanges.html">Exchanges são logs</a></li><li><a href="queues.html">Filas e agregados</a></li><li><a href="delivery.html">Entrega e confirmações (acks)</a></li><li><a href="dead-letters.html">Dead letters e redrive</a></li><li><a href="idempotency.html">Publicação idempotente</a></li></ul></details><details><summary>Recursos</summary><ul><li><a href="routing.html">Tipos de exchange e roteamento</a></li><li><a href="partitions.html">Partições</a></li><li><a href="retention.html">Retenção</a></li><li><a href="streams.html">Streams e grupos de consumidores</a></li><li><a href="transactions.html">Transações</a></li></ul></details><details><summary>Clientes e protocolos</summary><ul><li><a href="amqp091.html">AMQP 0-9-1 (Pika)</a></li><li><a href="amqp10.html">AMQP 1.0</a></li><li><a href="consumer-middleware.html">Middleware de consumidor em Python</a></li></ul></details><details><summary>Operação</summary><ul><li><a href="configuration.html">Configuração</a></li><li><a href="storage.html">Backends de armazenamento</a></li><li><a href="data.html">Diretório de dados e volumes</a></li><li><a href="security.html">Usuários, permissões e TLS</a></li><li><a href="console.html">Console web</a></li><li><a href="monitoring.html">Monitoramento e autoscaling</a></li><li><a href="backup.html">Backup e restauração</a></li><li><a href="integrity.html">Integridade do log</a></li><li><a href="kubernetes.html">Kubernetes</a></li><li><a href="releases.html">Versões e atualizações</a></li></ul></details><details><summary>Cluster</summary><ul><li><a href="clustering.html">Visão geral do cluster</a></li><li><a href="raft.html">Raft</a></li><li><a href="multi-raft.html">Multi-Raft</a></li><li><a href="membership.html">Membros e ressincronização</a></li></ul></details><details open><summary>Referência</summary><ul><li><a href="arguments.html">Argumentos e headers</a></li><li><a href="admin-api.html" class="on" aria-current="page">API HTTP de administração</a></li></ul></details></aside>
+  <main class="content">
+    <div class="crumb">Referência</div>
+    <article><h1 id="admin-http-api">API HTTP de administração<a class="anchor" href="#admin-http-api" title="Permanent link">#</a></h1>
+<p>Tudo o que o <a href="console.html">console web</a> faz passa por esta API, na porta de administração (8080). Com <code>--users-file</code>, ela pede login HTTP Basic: usuários <code>monitoring</code> podem chamar <code>GET</code>, usuários <code>administrator</code> podem chamar tudo (veja <a href="security.html">Segurança</a>). Requisições e respostas são JSON.</p>
+<div class="hl"><pre><span></span><code>curl<span class="w"> </span>-u<span class="w"> </span>admin:secret<span class="w"> </span>localhost:8080/admin/overview
+</code></pre></div>
+
+<h2 id="health-and-metrics">Saúde e métricas<a class="anchor" href="#health-and-metrics" title="Permanent link">#</a></h2>
+<table>
+<thead>
+<tr>
+<th>Rota</th>
+<th>O quê</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /health</code></td>
+<td><code>ok</code> (sem login)</td>
+</tr>
+<tr>
+<td><code>GET /metrics</code></td>
+<td>Prometheus (<a href="monitoring.html">Monitoramento</a>)</td>
+</tr>
+<tr>
+<td><code>GET /keda/queues/{queue}</code></td>
+<td>Métricas da fila para o KEDA (<code>active_aggregates</code>, <code>in_flight</code>, ...)</td>
+</tr>
+<tr>
+<td><code>GET /api/queues/{vhost}/{queue}</code></td>
+<td>Subconjunto da API do RabbitMQ para o scaler <code>rabbitmq</code> do KEDA</td>
+</tr>
+</tbody>
+</table>
+<h2 id="topology-and-stats">Topologia e estatísticas<a class="anchor" href="#topology-and-stats" title="Permanent link">#</a></h2>
+<table>
+<thead>
+<tr>
+<th>Rota</th>
+<th>O quê</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /admin/overview</code></td>
+<td>Exchanges, filas e as suas métricas</td>
+</tr>
+<tr>
+<td><code>GET /admin/topology</code></td>
+<td>Exchanges, filas e bindings</td>
+</tr>
+<tr>
+<td><code>GET /admin/queues</code></td>
+<td>Métricas de todas as filas</td>
+</tr>
+<tr>
+<td><code>GET /admin/stats/overview</code>, <code>/admin/stats/latest</code></td>
+<td>Séries temporais e taxas mais recentes (últimos 10 minutos)</td>
+</tr>
+<tr>
+<td><code>GET /admin/stats/queues/{q}</code>, <code>/admin/stats/exchanges/{x}</code></td>
+<td>Séries temporais de uma fila ou exchange</td>
+</tr>
+</tbody>
+</table>
+<h2 id="exchanges-and-events">Exchanges e eventos<a class="anchor" href="#exchanges-and-events" title="Permanent link">#</a></h2>
+<table>
+<thead>
+<tr>
+<th>Rota</th>
+<th>O quê</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /admin/exchanges/{x}/events</code></td>
+<td>Navega pelo log: <code>from</code>, <code>before</code>, <code>at_ms</code>, <code>aggregate</code>, <code>q</code> (busca de texto), <code>partition</code>, <code>limit</code></td>
+</tr>
+<tr>
+<td><code>GET /admin/exchanges/{x}/events/{offset}</code></td>
+<td>Um evento com headers e payload</td>
+</tr>
+<tr>
+<td><code>GET /admin/exchanges/{x}/aggregates/{id}</code></td>
+<td>Reconstrói um agregado: o snapshot mais recente mais os eventos depois dele (<code>from_version</code>, <code>limit</code>)</td>
+</tr>
+<tr>
+<td><code>PUT /admin/exchanges/{x}/aggregates/{id}/snapshot</code></td>
+<td><code>{"version": n, "content_type": "...", "payload": ...}</code></td>
+</tr>
+<tr>
+<td><code>PATCH /admin/exchanges/{x}/config</code></td>
+<td>Muda o codec, o tamanho do segmento ou a retenção em tempo de execução</td>
+</tr>
+<tr>
+<td><code>GET /admin/exchanges/{x}/storage</code></td>
+<td>Integridade do log: estado e intervalos perdidos</td>
+</tr>
+<tr>
+<td><code>POST /admin/exchanges/{x}/storage/accept-loss</code></td>
+<td>Reconhece os intervalos perdidos (<a href="integrity.html">Integridade do log</a>)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="aggregate-snapshots">Snapshots de agregado<a class="anchor" href="#aggregate-snapshots" title="Permanent link">#</a></h3>
+<p>Um snapshot é o estado de um agregado numa versão, calculado pela sua aplicação. O broker só o guarda, para que as leituras possam começar dele em vez do primeiro evento.</p>
+<p>Salve um:</p>
+<div class="hl"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>PUT<span class="w"> </span>localhost:8080/admin/exchanges/accounts/aggregates/acc-7/snapshot<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s1">&#39;Content-Type: application/json&#39;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;version&quot;: 120, &quot;payload&quot;: {&quot;balance&quot;: 4200, &quot;status&quot;: &quot;active&quot;}}&#39;</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code><span class="p">{</span><span class="nt">&quot;exchange&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;accounts&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;aggregate_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;acc-7&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;version&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">120</span><span class="p">}</span>
+</code></pre></div>
+
+<ul>
+<li><code>version</code> (obrigatório): a versão do último evento que o snapshot inclui. Ela precisa estar entre 1 e a versão atual do agregado; senão a resposta é <code>400</code>. Uma exchange desconhecida dá <code>404</code>.</li>
+<li><code>payload</code> (obrigatório):<ul>
+<li>qualquer valor JSON (objeto, array, número...) é guardado como JSON, e o <code>content_type</code> padrão é <code>application/json</code>;</li>
+<li>uma string JSON é guardada como os seus bytes UTF-8, com o <code>content_type</code> que você informar (por exemplo <code>text/plain</code>, ou XML). Binário não é decodificado: envie base64 numa string se precisar, e decodifique você mesmo.</li>
+</ul>
+</li>
+<li><code>content_type</code> (opcional): veja acima.</li>
+<li>Um snapshot novo substitui o anterior do agregado.</li>
+</ul>
+<p>Leia o agregado:</p>
+<div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/admin/exchanges/accounts/aggregates/acc-7
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">&quot;exchange&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;accounts&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;aggregate_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;acc-7&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;snapshot&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;version&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">120</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;content_type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;application/json&quot;</span><span class="p">,</span>
+<span class="w">               </span><span class="nt">&quot;payload&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;balance&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">4200</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;active&quot;</span><span class="p">}},</span>
+<span class="w">  </span><span class="nt">&quot;events&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span><span class="nt">&quot;global_offset&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">9812</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;version&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">121</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;routing_key&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;account.debited&quot;</span><span class="p">,</span>
+<span class="w">     </span><span class="nt">&quot;timestamp_ms&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1764720000000</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;message_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;m-121&quot;</span><span class="p">,</span>
+<span class="w">     </span><span class="nt">&quot;content_type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;application/json&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;payload&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;amount&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">200</span><span class="p">}}</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<ul>
+<li>Sem <code>from_version</code>, a resposta traz o snapshot mais recente (ou <code>null</code>) e os eventos depois dele.</li>
+<li>Com <code>from_version</code>, o snapshot é pulado (<code>null</code>) e os eventos começam naquela versão, então <code>from_version=1</code> reconstrói desde o início.</li>
+<li><code>limit</code>: eventos por chamada, 1000 por padrão, no máximo 100000. Peça de novo com <code>from_version</code> = última versão + 1 para ler o resto.</li>
+<li>Os payloads aparecem como JSON quando o content type é JSON, como string quando são texto UTF-8, e como <code>{"hex": "..."}</code> nos outros casos.</li>
+</ul>
+<h2 id="queues">Filas<a class="anchor" href="#queues" title="Permanent link">#</a></h2>
+<table>
+<thead>
+<tr>
+<th>Rota</th>
+<th>O quê</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /admin/queues/{q}/inspect</code></td>
+<td>Snapshot: subfilas, entregas em voo, consumidores, DLQ (nada é consumido)</td>
+</tr>
+<tr>
+<td><code>GET /admin/queues/{q}/pending</code></td>
+<td>Eventos pendentes em ordem de entrega (<code>aggregate</code>, <code>skip</code>, <code>limit</code>)</td>
+</tr>
+<tr>
+<td><code>POST /admin/queues/{q}/purge</code></td>
+<td>Descarta os eventos pendentes</td>
+</tr>
+<tr>
+<td><code>POST /admin/queues/{q}/redrive</code></td>
+<td>Faz o redrive da DLQ; opcional <code>{"aggregate_id": "..."}</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="consumer-groups">Grupos de consumidores<a class="anchor" href="#consumer-groups" title="Permanent link">#</a></h2>
+<table>
+<thead>
+<tr>
+<th>Rota</th>
+<th>O quê</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /admin/consumer-groups</code></td>
+<td>Grupos, membros, donos das partições, posições e lag</td>
+</tr>
+<tr>
+<td><code>PUT /admin/consumer-groups/{g}/offsets</code></td>
+<td><code>{"exchange": "...", "partition": n?, "offset": "first" \| "last" \| "next" \| N \| {"timestamp_ms": T}}</code></td>
+</tr>
+<tr>
+<td><code>DELETE /admin/consumer-groups/{g}?exchange=X</code></td>
+<td>Esquece um grupo sem membros</td>
+</tr>
+</tbody>
+</table>
+<h2 id="backups">Backups<a class="anchor" href="#backups" title="Permanent link">#</a></h2>
+<table>
+<thead>
+<tr>
+<th>Rota</th>
+<th>O quê</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST /admin/backup</code></td>
+<td>Backup incremental em <code>--backup-dir/&lt;name&gt;</code> (corpo <code>{"name": "..."}</code>, padrão <code>default</code>)</td>
+</tr>
+<tr>
+<td><code>GET /admin/backups</code></td>
+<td>Os backups e o conteúdo deles</td>
+</tr>
+</tbody>
+</table>
+<h2 id="cluster">Cluster<a class="anchor" href="#cluster" title="Permanent link">#</a></h2>
+<table>
+<thead>
+<tr>
+<th>Rota</th>
+<th>O quê</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /admin/cluster</code></td>
+<td>Líder e época; no Multi-Raft, cada grupo com líder, termo, índices e réplicas</td>
+</tr>
+<tr>
+<td><code>GET /admin/cluster/members</code></td>
+<td>Membros do Raft: líder, votantes, learners, operações em andamento</td>
+</tr>
+<tr>
+<td><code>POST /admin/cluster/members</code></td>
+<td>Adiciona um nó: <code>{"node_id", "raft", "amqp", "admin", "grpc"}</code> (responde 202)</td>
+</tr>
+<tr>
+<td><code>DELETE /admin/cluster/members/{id}</code></td>
+<td>Remove um nó (recusado sem uma maioria viva)</td>
+</tr>
+<tr>
+<td><code>POST /admin/cluster/members/{id}/resync</code></td>
+<td>Ressincroniza a réplica de um nó</td>
+</tr>
+<tr>
+<td><code>GET</code>, <code>POST /admin/groups/{g}/members</code>, <code>DELETE</code>, <code>POST .../{id}/resync</code></td>
+<td>O mesmo por grupo, no Multi-Raft</td>
+</tr>
+<tr>
+<td><code>GET /admin/placement/{name}</code></td>
+<td>Multi-Raft: hash tag, grupo e líder de um nome</td>
+</tr>
+<tr>
+<td><code>POST /admin/groups/{g}/transfer-leader/{node}</code></td>
+<td>Multi-Raft: move o líder de um grupo</td>
+</tr>
+</tbody>
+</table></article>
+    <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/admin-api.md">Editar esta página no GitHub</a></div>
+    <nav class="pager"><a class="prev" href="arguments.html"><span>Anterior</span>Argumentos e headers</a><span></span></nav>
+  </main>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#health-and-metrics">Saúde e métricas</a></li><li><a href="#topology-and-stats">Topologia e estatísticas</a></li><li><a href="#exchanges-and-events">Exchanges e eventos</a></li><li class="sub"><a href="#aggregate-snapshots">Snapshots de agregado</a></li><li><a href="#queues">Filas</a></li><li><a href="#consumer-groups">Grupos de consumidores</a></li><li><a href="#backups">Backups</a></li><li><a href="#cluster">Cluster</a></li></ul></aside>
+</div>
+<footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
+
+<script src="../assets/app.js"></script>
+
+</body>
+</html>

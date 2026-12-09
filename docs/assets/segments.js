@@ -60,6 +60,15 @@
     ["The cold cache keeps that download for the next readers: up to <code>--tiering-cache-bytes</code> (512 MiB) for all exchanges, least recently used out first. Nothing is written back as a segment file, so local disk stays bounded.", [], ["seg", "disk"], "s3"],
   ];
 
+  // Translated pages load assets/i18n/<lang>.js first (texts keyed by English).
+  const t = (s) => (window.GMQ_T && window.GMQ_T[s]) || s;
+  for (const n of Object.values(NODES)) {
+    n.label = t(n.label); n.tech = t(n.tech); n.body = t(n.body); n.desc = n.desc.map(t);
+  }
+  BOUNDARIES.forEach((b) => { b.label = t(b.label); });
+  EDGES.forEach((e) => { e[2] = t(e[2]); });
+  STEPS.forEach((st) => { st[0] = t(st[0]); });
+
   const state = { cold: false, s3: true };
   let playing = false, busy = false, selected = null, cursor = 0;
 
@@ -82,18 +91,18 @@
   // ---- build ----
   root.classList.add("c4");
   root.innerHTML = `
-    <div class="arch-bar" role="toolbar" aria-label="Diagram controls">
-      <button class="primary" id="segPlay" type="button">▶ Play the life of a segment</button>
-      <button id="segStep" type="button">Next step</button>
-      <button id="segReset" type="button">Reset</button>
+    <div class="arch-bar" role="toolbar" aria-label="${t("Diagram controls")}">
+      <button class="primary" id="segPlay" type="button">▶ ${t("Play the life of a segment")}</button>
+      <button id="segStep" type="button">${t("Next step")}</button>
+      <button id="segReset" type="button">${t("Reset")}</button>
       <span class="grow"></span>
-      <div class="seg" role="group" aria-label="Cold codec">
-        <button id="segColdOff" type="button">Cold codec: none</button>
+      <div class="seg" role="group" aria-label="${t("Cold codec")}">
+        <button id="segColdOff" type="button">${t("Cold codec: none")}</button>
         <button id="segColdOn" type="button">zstd</button>
       </div>
-      <div class="seg" role="group" aria-label="S3 tiering">
-        <button id="segS3Off" type="button">S3 tiering: off</button>
-        <button id="segS3On" type="button">on</button>
+      <div class="seg" role="group" aria-label="${t("S3 tiering")}">
+        <button id="segS3Off" type="button">${t("S3 tiering: off")}</button>
+        <button id="segS3On" type="button">${t("on")}</button>
       </div>
     </div>
     <div class="arch-main">
@@ -101,12 +110,12 @@
       <aside class="arch-info" id="segInfo" aria-live="polite"></aside>
     </div>
     <div class="c4-legend" aria-hidden="true">
-      <span><i class="person"></i>Person</span><span><i class="component"></i>Component</span>
-      <span><i class="db"></i>Container (data)</span><span><i class="external"></i>External system</span>
-      <span><i class="boundary"></i>Boundary</span><span><i class="read"></i>Read</span>
+      <span><i class="person"></i>${t("Person")}</span><span><i class="component"></i>${t("Component")}</span>
+      <span><i class="db"></i>${t("Container (data)")}</span><span><i class="external"></i>${t("External system")}</span>
+      <span><i class="boundary"></i>${t("Boundary")}</span><span><i class="read"></i>${t("Read")}</span>
     </div>
     <div class="arch-caption" id="segCaption" aria-live="polite"></div>`;
-  const svg = el("svg", { viewBox: "20 0 1100 590", role: "img", "aria-label": "C4 component diagram of fs_log segments: exchange, segment manager, background round, local disk and S3" }, root.querySelector(".arch-canvas"));
+  const svg = el("svg", { viewBox: "20 0 1100 590", role: "img", "aria-label": t("C4 component diagram of fs_log segments: exchange, segment manager, background round, local disk and S3") }, root.querySelector(".arch-canvas"));
   const defs = el("defs", {}, svg);
   const mk = el("marker", { id: "seg-arrow", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, defs);
   el("path", { d: "M0,0 L10,5 L0,10 z", class: "arch-arrowhead" }, mk);
@@ -162,16 +171,16 @@
     selected = id;
     const n = NODES[id];
     Object.entries(nodeEls).forEach(([k, g]) => g.classList.toggle("selected", k === id));
-    info.innerHTML = `<h3>${n.label} <span class="c4-kind">[${n.tech}]</span></h3><p>${n.body}</p><a href="${n.link}">Read more →</a>`;
+    info.innerHTML = `<h3>${n.label} <span class="c4-kind">[${n.tech}]</span></h3><p>${n.body}</p><a href="${n.link}">${t("Read more →")}</a>`;
   }
   function idleInfo() {
-    info.innerHTML = `<h3>How to read it</h3><p>A C4 component view of one exchange on <code>fs_log</code>: solid arrows write, dashed arrows read. Click any box.</p><p>The switches show the defaults (no codec) and what each option changes. <strong>Play</strong> walks through the dynamic view: the life of one segment.</p>`;
+    info.innerHTML = `<h3>${t("How to read it")}</h3><p>${t("A C4 component view of one exchange on <code>fs_log</code>: solid arrows write, dashed arrows read. Click any box.")}</p><p>${t("The switches show the defaults (no codec) and what each option changes. <strong>Play</strong> walks through the dynamic view: the life of one segment.")}</p>`;
   }
   function idleCaption() {
-    const what = !state.s3 ? "Without S3, segments never leave the local disk."
-      : state.cold ? "With a cold codec, segments are recompressed before they go to S3."
-      : "Default codecs: segments go to S3 exactly as they were written, uncompressed.";
-    caption.innerHTML = `${what} Press <strong>Play</strong> to follow one segment.`;
+    const what = !state.s3 ? t("Without S3, segments never leave the local disk.")
+      : state.cold ? t("With a cold codec, segments are recompressed before they go to S3.")
+      : t("Default codecs: segments go to S3 exactly as they were written, uncompressed.");
+    caption.innerHTML = `${what} ${t("Press <strong>Play</strong> to follow one segment.")}`;
   }
 
   function applyState() {
@@ -183,7 +192,7 @@
       disk: [state.cold ? "closed segments recompressed" : "closed segments as written", state.s3 ? "newest 4 kept, older on S3" : "all segments, all the time"],
       s3: state.s3 ? [state.cold ? "recompressed segments" : "segments as written,", state.cold ? "only after the cold codec" : "uncompressed by default"] : ["not configured", ""],
     };
-    for (const [id, l] of Object.entries(lines)) descEls[id].forEach((t, i) => (t.textContent = l[i]));
+    for (const [id, l] of Object.entries(lines)) descEls[id].forEach((e, i) => (e.textContent = t(l[i])));
     if (selected === "s3" && !state.s3) { selected = null; idleInfo(); nodeEls.s3.classList.remove("selected"); }
   }
 

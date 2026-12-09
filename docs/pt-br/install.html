@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Instalação | GuaraMQ</title>
+<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/install.html">
+<link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/install.html">
+<link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/install.html">
+<link rel="icon" href="../assets/favicon.png">
+<script>
+  // Theme before first paint: saved choice, else the system preference.
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem("gmq-theme"); } catch (e) {}
+    if (!t) t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", t);
+    // A language picked in the menu sticks: English pages send to the
+    // same page in that language (translated pages never redirect).
+    var l = null;
+    try { l = localStorage.getItem("gmq-lang"); } catch (e) {}
+    if ("pt-BR" === "en" && l && ["pt-br"].indexOf(l) >= 0) {
+      location.replace(l + "/" + (location.pathname.split("/").pop() || "index.html") + location.search + location.hash);
+    }
+  })();
+</script>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/pygments.css">
+<script src="../assets/i18n/pt-br.js"></script>
+</head>
+<body>
+<header class="top">
+  <button class="menu" aria-label="Menu" aria-controls="sidebar" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html"><img src="../assets/logo.png" alt="" width="34" height="34"><span>Guara<b>MQ</b></span></a>
+  <nav class="top-links">
+    <a href="index.html">Docs</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a href="admin-api.html">API</a>
+  </nav>
+  <span class="grow"></span>
+  <div class="search">
+    <input id="q" type="search" placeholder="Buscar na documentação" aria-label="Buscar na documentação" autocomplete="off">
+    <kbd>/</kbd>
+    <div id="results" role="listbox" hidden></div>
+  </div>
+  <details class="lang"><summary aria-label="Idioma: Português (Brasil)" title="Idioma"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#009c3b"/><path d="M15 2.2 27.6 10 15 17.8 2.4 10z" fill="#ffdf00"/><circle cx="15" cy="10" r="4.9" fill="#002776"/><path d="M10.3 8.9c3.1-.6 6.6.1 9.3 1.9l-.3.8c-2.6-1.7-5.9-2.4-8.9-1.8z" fill="#fff"/></svg><span class="code">PT-BR</span></summary><div class="lang-list" role="menu"><a href="../install.html" hreflang="en" lang="en" data-lang="en"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#fff"/><path d="M0 0h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0z" fill="#b22234"/><rect width="13" height="10.77" fill="#3c3b6e"/><g fill="#fff"><circle cx="2.2" cy="2" r=".6"/><circle cx="5.4" cy="2" r=".6"/><circle cx="8.6" cy="2" r=".6"/><circle cx="11" cy="2" r=".6"/><circle cx="3.8" cy="4.4" r=".6"/><circle cx="7" cy="4.4" r=".6"/><circle cx="10.2" cy="4.4" r=".6"/><circle cx="2.2" cy="6.8" r=".6"/><circle cx="5.4" cy="6.8" r=".6"/><circle cx="8.6" cy="6.8" r=".6"/><circle cx="11" cy="6.8" r=".6"/><circle cx="3.8" cy="9" r=".6"/><circle cx="7" cy="9" r=".6"/><circle cx="10.2" cy="9" r=".6"/></g></svg>English</a><a href="install.html" hreflang="pt-BR" lang="pt-BR" data-lang="pt-br" aria-current="true"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#009c3b"/><path d="M15 2.2 27.6 10 15 17.8 2.4 10z" fill="#ffdf00"/><circle cx="15" cy="10" r="4.9" fill="#002776"/><path d="M10.3 8.9c3.1-.6 6.6.1 9.3 1.9l-.3.8c-2.6-1.7-5.9-2.4-8.9-1.8z" fill="#fff"/></svg>Português (Brasil)</a></div></details>
+  <button class="theme" id="theme" aria-label="Alternar modo escuro" title="Alternar modo escuro">
+    <svg class="i-moon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M20.7 14.6A8.6 8.6 0 0 1 9.4 3.3a.8.8 0 0 0-1-1A10.2 10.2 0 1 0 21.7 15.6a.8.8 0 0 0-1-1z"/></svg>
+    <svg class="i-sun" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g></svg>
+  </button>
+  <a class="gh" href="https://github.com/VictorCarlquist/GuaraMQ" aria-label="Repositório no GitHub">GitHub</a>
+</header>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar"><details open><summary>Primeiros passos</summary><ul><li><a href="index.html">Visão geral</a></li><li><a href="install.html" class="on" aria-current="page">Instalação</a></li><li><a href="tutorial.html">Tutorial: sua primeira aplicação</a></li></ul></details><details><summary>Conceitos</summary><ul><li><a href="architecture.html">Arquitetura (interativa)</a></li><li><a href="exchanges.html">Exchanges são logs</a></li><li><a href="queues.html">Filas e agregados</a></li><li><a href="delivery.html">Entrega e confirmações (acks)</a></li><li><a href="dead-letters.html">Dead letters e redrive</a></li><li><a href="idempotency.html">Publicação idempotente</a></li></ul></details><details><summary>Recursos</summary><ul><li><a href="routing.html">Tipos de exchange e roteamento</a></li><li><a href="partitions.html">Partições</a></li><li><a href="retention.html">Retenção</a></li><li><a href="streams.html">Streams e grupos de consumidores</a></li><li><a href="transactions.html">Transações</a></li></ul></details><details><summary>Clientes e protocolos</summary><ul><li><a href="amqp091.html">AMQP 0-9-1 (Pika)</a></li><li><a href="amqp10.html">AMQP 1.0</a></li><li><a href="consumer-middleware.html">Middleware de consumidor em Python</a></li></ul></details><details><summary>Operação</summary><ul><li><a href="configuration.html">Configuração</a></li><li><a href="storage.html">Backends de armazenamento</a></li><li><a href="data.html">Diretório de dados e volumes</a></li><li><a href="security.html">Usuários, permissões e TLS</a></li><li><a href="console.html">Console web</a></li><li><a href="monitoring.html">Monitoramento e autoscaling</a></li><li><a href="backup.html">Backup e restauração</a></li><li><a href="integrity.html">Integridade do log</a></li><li><a href="kubernetes.html">Kubernetes</a></li><li><a href="releases.html">Versões e atualizações</a></li></ul></details><details><summary>Cluster</summary><ul><li><a href="clustering.html">Visão geral do cluster</a></li><li><a href="raft.html">Raft</a></li><li><a href="multi-raft.html">Multi-Raft</a></li><li><a href="membership.html">Membros e ressincronização</a></li></ul></details><details><summary>Referência</summary><ul><li><a href="arguments.html">Argumentos e headers</a></li><li><a href="admin-api.html">API HTTP de administração</a></li></ul></details></aside>
+  <main class="content">
+    <div class="crumb">Primeiros passos</div>
+    <article><h1 id="installation">Instalação<a class="anchor" href="#installation" title="Permanent link">#</a></h1>
+<p>O GuaraMQ é um único binário escrito em Rust. Sem JVM, sem Erlang, sem banco de dados externo (a menos que você queira um).</p>
+<h2 id="build-from-source">Compilar a partir do código-fonte<a class="anchor" href="#build-from-source" title="Permanent link">#</a></h2>
+<p>Você precisa de um toolchain recente de Rust (o <a href="https://rustup.rs">rustup</a> é o jeito mais fácil).</p>
+<div class="hl"><pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/VictorCarlquist/GuaraMQ.git
+<span class="nb">cd</span><span class="w"> </span>GuaraMQ
+cargo<span class="w"> </span>build<span class="w"> </span>--release
+./target/release/guaramq<span class="w"> </span>--data-dir<span class="w"> </span>./data
+</code></pre></div>
+
+<p>É isso: um nó único usando o armazenamento <code>fs_log</code>, ouvindo nas portas padrão.</p>
+<h2 id="docker">Docker<a class="anchor" href="#docker" title="Permanent link">#</a></h2>
+<div class="hl"><pre><span></span><code>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>guaramq<span class="w"> </span>-p<span class="w"> </span><span class="m">5672</span>:5672<span class="w"> </span>-p<span class="w"> </span><span class="m">8080</span>:8080<span class="w"> </span>-v<span class="w"> </span>guaramq-data:/data<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:latest
+docker<span class="w"> </span>logs<span class="w"> </span>-f<span class="w"> </span>guaramq<span class="w">   </span><span class="c1"># wait for &quot;GuaraMQ v0.2.0 pronto&quot;; Ctrl+C stops following, not the broker</span>
+</code></pre></div>
+
+<p><code>docker stop guaramq</code> para o broker e <code>docker start guaramq</code> o traz de volta com os mesmos dados. Sem <code>-d</code>, o broker roda em primeiro plano naquele terminal, o que também serve: é só abrir outro para o <a href="tutorial.html">tutorial</a>.</p>
+<p>A imagem guarda os dados em <code>/data</code>, então monte um volume ali se quiser que eles sobrevivam ao contêiner. Um diretório do host precisa de <code>chown 65532:65532</code> antes (a imagem não roda como root); os detalhes, um <code>compose.yaml</code> de produção e a configuração no Kubernetes estão em <a href="data.html">Diretório de dados e volumes</a>. Ela é distroless (sem shell), roda como usuário não root e é assinada; fixe uma versão em produção. Tags e verificação: <a href="releases.html">Versões e atualizações</a>.</p>
+<p>Para compilar a imagem você mesmo: <code>docker build -t guaramq .</code></p>
+<div class="admonition note">
+<p class="admonition-title">Descritores de arquivo</p>
+<p>Cada conexão e cada segmento aberto usam um descritor de arquivo. O broker eleva o seu <code>RLIMIT_NOFILE</code> soft até o limite hard do contêiner e registra isso no log ao iniciar (<code>file descriptor limit</code>). Se ele avisar que o limite está baixo, aumente-o no runtime: <code>docker run --ulimit nofile=1048576:1048576 ...</code>.</p>
+</div>
+<h2 id="ports">Portas<a class="anchor" href="#ports" title="Permanent link">#</a></h2>
+<table>
+<thead>
+<tr>
+<th>Porta</th>
+<th>O quê</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>5672</td>
+<td>AMQP 0-9-1 e AMQP 1.0 (o broker detecta o protocolo)</td>
+</tr>
+<tr>
+<td>5671</td>
+<td>AMQPS, quando o TLS está ligado (veja <a href="security.html">Segurança</a>)</td>
+</tr>
+<tr>
+<td>8080</td>
+<td>API de administração, <a href="console.html">console web</a>, Prometheus <code>/metrics</code>, scaler HTTP do KEDA</td>
+</tr>
+<tr>
+<td>9090</td>
+<td>KEDA External Scaler (gRPC); passe um <code>--grpc-addr</code> vazio para desligá-lo</td>
+</tr>
+</tbody>
+</table>
+<h2 id="every-option">Todas as opções<a class="anchor" href="#every-option" title="Permanent link">#</a></h2>
+<div class="hl"><pre><span></span><code>./target/release/guaramq<span class="w"> </span>--help
+</code></pre></div>
+
+<p>Toda opção também funciona como variável de ambiente: <code>--data-dir</code> vira <code>GUARAMQ_DATA_DIR</code>, <code>--storage-backend</code> vira <code>GUARAMQ_STORAGE_BACKEND</code>, e assim por diante. A linha de comando vence o ambiente. A lista completa está em <a href="configuration.html">Configuração</a>.</p>
+<h2 id="check-that-it-is-alive">Confira se está de pé<a class="anchor" href="#check-that-it-is-alive" title="Permanent link">#</a></h2>
+<div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/health<span class="w">          </span><span class="c1"># ok</span>
+open<span class="w"> </span>http://localhost:8080/ui<span class="w">       </span><span class="c1"># the web console</span>
+</code></pre></div>
+
+<div class="admonition tip">
+<p class="admonition-title">Dica</p>
+<p>Sem <code>--users-file</code>, o broker roda em modo de desenvolvimento: um usuário (<code>guest</code>/<code>guest</code>) com acesso total e a porta de administração aberta. Tudo bem no seu notebook, não em produção. Veja <a href="security.html">Usuários, permissões e TLS</a>.</p>
+</div>
+<p>Próximo: <a href="tutorial.html">publique e consuma os seus primeiros eventos</a>.</p></article>
+    <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/install.md">Editar esta página no GitHub</a></div>
+    <nav class="pager"><a class="prev" href="index.html"><span>Anterior</span>Visão geral</a><a class="next" href="tutorial.html"><span>Próxima</span>Tutorial: sua primeira aplicação</a></nav>
+  </main>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#build-from-source">Compilar a partir do código-fonte</a></li><li><a href="#docker">Docker</a></li><li><a href="#ports">Portas</a></li><li><a href="#every-option">Todas as opções</a></li><li><a href="#check-that-it-is-alive">Confira se está de pé</a></li></ul></aside>
+</div>
+<footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
+
+<script src="../assets/app.js"></script>
+
+</body>
+</html>
