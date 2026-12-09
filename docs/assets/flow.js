@@ -76,6 +76,9 @@
     [40.6, "As orders finish, active aggregates drop and consumers follow: one more consumer than active aggregates would sit idle. When the queue is empty, back to zero."],
     [46.4, "<b>Zoom out.</b> Billing is empty, audit still points at all 14 events, and the log keeps every one of them: a new queue can replay from offset 1."],
   ];
+  // Translated pages load assets/i18n/<lang>.js first (texts keyed by English).
+  const tr = (s) => (window.GMQ_T && window.GMQ_T[s]) || s;
+  CAPTIONS.forEach((c) => { c[1] = tr(c[1]); });
 
   // ---------------------------------------------------------------- layout
   const PUB = { x: 30, y: 270, w: 130, h: 80 };
@@ -115,16 +118,16 @@
   root.innerHTML = `
     <div class="arch-canvas"></div>
     <div class="f30-controls">
-      <button type="button" class="f30-play" aria-label="Pause"></button>
+      <button type="button" class="f30-play" aria-label="${tr("Pause")}"></button>
       <div class="f30-seek-wrap">
-        <input type="range" class="f30-seek" min="0" max="${LOOP * 10}" step="1" value="0" aria-label="Animation time">
+        <input type="range" class="f30-seek" min="0" max="${LOOP * 10}" step="1" value="0" aria-label="${tr("Animation time")}">
         <div class="f30-ticks" aria-hidden="true">${CAPTIONS.map(([t0]) => `<span style="left:${(100 * t0 / LOOP).toFixed(2)}%"></span>`).join("")}</div>
       </div>
       <span class="f30-time" aria-hidden="true"></span>
     </div>
     <div class="arch-caption f30-caption" aria-hidden="true"></div>`;
   const svg = el("svg", { viewBox: VIEWS.wide.join(" "), role: "img",
-    "aria-label": "Animation: publishers write events to an exchange log; queues keep pointers grouped by aggregate; consumers scale up and down with active aggregates." }, root.querySelector(".arch-canvas"));
+    "aria-label": tr("Animation: publishers write events to an exchange log; queues keep pointers grouped by aggregate; consumers scale up and down with active aggregates.") }, root.querySelector(".arch-canvas"));
   const caption = root.querySelector(".f30-caption");
   const seek = root.querySelector(".f30-seek");
   const playBtn = root.querySelector(".f30-play");
@@ -153,45 +156,45 @@
 
   // Publisher
   el("rect", { x: PUB.x, y: PUB.y, width: PUB.w, height: PUB.h, rx: 14, class: "f30-box client" }, stage);
-  el("text", { x: PUB.x + PUB.w / 2, y: PUB.y + 36, class: "f30-title", "text-anchor": "middle" }, stage, "Publisher");
-  el("text", { x: PUB.x + PUB.w / 2, y: PUB.y + 56, class: "f30-sub", "text-anchor": "middle" }, stage, "AMQP client");
+  el("text", { x: PUB.x + PUB.w / 2, y: PUB.y + 36, class: "f30-title", "text-anchor": "middle" }, stage, tr("Publisher"));
+  el("text", { x: PUB.x + PUB.w / 2, y: PUB.y + 56, class: "f30-sub", "text-anchor": "middle" }, stage, tr("AMQP client"));
   // Exchange and its log
-  box(EX, "store", "Exchange orders.log", "an append-only log on disk");
+  box(EX, "store", tr("Exchange orders.log"), tr("an append-only log on disk"));
   for (let off = 1; off <= events.length; off++) {
     el("rect", { x: cellX(off) - 17, y: CELL_Y - 24, width: 34, height: 48, rx: 6, class: "f30-cell" }, stage);
     el("text", { x: cellX(off), y: CELL_Y - 31, class: "f30-off", "text-anchor": "middle" }, stage, off);
   }
-  el("text", { x: EX.x + 16, y: CELL_Y + 50, class: "f30-mono" }, stage, "segment 00000000000000000001.log");
+  el("text", { x: EX.x + 16, y: CELL_Y + 50, class: "f30-mono" }, stage, tr("segment") + " 00000000000000000001.log");
   const fsync = el("g", { opacity: 0 }, stage);
   el("rect", { x: 640, y: 214, width: 104, height: 28, rx: 14, class: "f30-pill ok" }, fsync);
   el("text", { x: 692, y: 233, class: "f30-pill-text", "text-anchor": "middle" }, fsync, "fsync ✓");
   // Queues
-  box(BILL, "queue", "Queue billing", "pointers, one sub-queue per order");
+  box(BILL, "queue", tr("Queue billing"), tr("pointers, one sub-queue per order"));
   for (const a of AGGS) {
     el("rect", { x: BILL.x + 16, y: rowY(a) - 6, width: 12, height: 12, rx: 3, class: `f30-swatch agg-${a}` }, stage);
     el("text", { x: BILL.x + 34, y: rowY(a) + 5, class: "f30-row" }, stage, `order-${a}`);
     el("line", { x1: 896, y1: rowY(a) + 18, x2: 1056, y2: rowY(a) + 18, class: "f30-rowline" }, stage);
   }
-  box(AUD, "queue", "Queue audit", "no consumer: pointers just wait");
+  box(AUD, "queue", tr("Queue audit"), tr("no consumer: pointers just wait"));
   // Edges
-  edge(PUB.x + PUB.w, 310, EX.x - 2, 310, "publishes", 180, 296);
-  edge(EX.x + EX.w, 270, BILL.x - 2, 200, "offsets", 780, 222);
-  edge(EX.x + EX.w, 350, AUD.x - 2, 400, "offsets", 780, 364);
-  edge(BILL.x + BILL.w, 190, CONS_X - 4, 190, "delivers", 1090, 176, true);
+  edge(PUB.x + PUB.w, 310, EX.x - 2, 310, tr("publishes"), 180, 296);
+  edge(EX.x + EX.w, 270, BILL.x - 2, 200, tr("offsets"), 780, 222);
+  edge(EX.x + EX.w, 350, AUD.x - 2, 400, tr("offsets"), 780, 364);
+  edge(BILL.x + BILL.w, 190, CONS_X - 4, 190, tr("delivers"), 1090, 176, true);
   // KEDA badge
   const keda = el("g", { opacity: 0 }, stage);
   el("rect", { x: 1100, y: 6, width: 190, height: 54, rx: 12, class: "f30-pill keda" }, keda);
-  el("text", { x: 1114, y: 27, class: "f30-keda-k" }, keda, "KEDA · active aggregates");
+  el("text", { x: 1114, y: 27, class: "f30-keda-k" }, keda, tr("KEDA · active aggregates"));
   const kedaA = el("text", { x: 1276, y: 27, class: "f30-keda-n", "text-anchor": "end" }, keda, "0");
-  el("text", { x: 1114, y: 49, class: "f30-keda-k" }, keda, "consumers");
+  el("text", { x: 1114, y: 49, class: "f30-keda-k" }, keda, tr("consumers"));
   const kedaC = el("text", { x: 1276, y: 49, class: "f30-keda-n", "text-anchor": "end" }, keda, "0");
 
   // Consumers (each one fixed in its slot)
   const consG = consumers.map((c) => {
     const g = el("g", { opacity: 0 }, stage);
     el("rect", { x: -70, y: -28, width: 140, height: 56, rx: 12, class: "f30-box client" }, g);
-    el("text", { x: -58, y: -9, class: "f30-cons" }, g, `consumer ${c.n}`);
-    const status = el("text", { x: -22, y: 14, class: "f30-status" }, g, "idle");
+    el("text", { x: -58, y: -9, class: "f30-cons" }, g, `${tr("consumer")} ${c.n}`);
+    const status = el("text", { x: -22, y: 14, class: "f30-status" }, g, tr("idle"));
     el("rect", { x: -22, y: 19, width: 82, height: 4, rx: 2, class: "f30-track" }, g);
     const prog = el("rect", { x: -22, y: 19, width: 0, height: 4, rx: 2, class: "f30-prog" }, g);
     return { g, status, prog };
@@ -313,7 +316,7 @@
       else if (t >= c.tOut) text = "stopping";
       else if (job) { text = t < job.td + HOP ? "delivered" : "processing"; p = clamp((t - job.td) / (job.tk - job.td)); }
       else if (done) { text = "✓ ack"; cls += " ok"; }
-      status.textContent = text;
+      status.textContent = tr(text);
       status.setAttribute("class", cls);
       prog.setAttribute("width", (82 * p).toFixed(1));
     });
@@ -332,7 +335,8 @@
     }
     seek.value = Math.round(t * 10);
     seek.style.setProperty("--p", `${(100 * t / LOOP).toFixed(2)}%`);
-    seek.setAttribute("aria-valuetext", `${mmss(t)} of ${mmss(LOOP)}, step ${ci + 1} of ${CAPTIONS.length}`);
+    seek.setAttribute("aria-valuetext", tr("{t} of {total}, step {n} of {steps}").replace("{t}", mmss(t))
+      .replace("{total}", mmss(LOOP)).replace("{n}", ci + 1).replace("{steps}", CAPTIONS.length));
     timeLabel.textContent = `${mmss(t)} / ${mmss(LOOP)}`;
   }
 
@@ -343,7 +347,7 @@
   const setPlaying = (on) => {
     playing = on;
     playBtn.classList.toggle("paused", !on);
-    playBtn.setAttribute("aria-label", on ? "Pause" : "Play");
+    playBtn.setAttribute("aria-label", tr(on ? "Pause" : "Play"));
   };
   const seekTo = () => { clock = Math.min(seek.value / 10, LOOP - 0.01); render(clock, false); };
   playBtn.addEventListener("click", () => setPlaying(!playing));

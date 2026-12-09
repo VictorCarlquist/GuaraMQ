@@ -1,8 +1,11 @@
 "use strict";
-// GuaraMQ docs: theme toggle, mobile menu, search, copy buttons, TOC tracking.
+// GuaraMQ docs: theme toggle, language menu, mobile menu, search, copy
+// buttons, TOC tracking.
 (function () {
   const $ = (s, r = document) => r.querySelector(s);
   const root = document.documentElement;
+  // Translated pages load assets/i18n/<lang>.js first (texts keyed by English).
+  const t = (s) => (window.GMQ_T && window.GMQ_T[s]) || s;
 
   // Theme
   $("#theme").addEventListener("click", () => {
@@ -11,6 +14,18 @@
     try { localStorage.setItem("gmq-theme", next); } catch (e) {}
     document.dispatchEvent(new CustomEvent("gmq-theme", { detail: next }));
   });
+
+  // Language menu: closes on an outside click or Escape. The section
+  // (#anchor) is kept, since translations keep the English heading ids.
+  const lang = $(".lang");
+  if (lang) {
+    document.addEventListener("click", (e) => { if (!lang.contains(e.target)) lang.open = false; });
+    lang.addEventListener("keydown", (e) => { if (e.key === "Escape") { lang.open = false; lang.querySelector("summary").focus(); } });
+    lang.querySelectorAll("a[data-lang]").forEach((a) => a.addEventListener("click", () => {
+      try { localStorage.setItem("gmq-lang", a.dataset.lang); } catch (e) {}
+      if (location.hash) a.href = a.href.split("#")[0] + location.hash;
+    }));
+  }
 
   // Mobile sidebar
   const menu = $(".menu"), side = $("#sidebar");
@@ -32,13 +47,13 @@
   // Copy buttons on code blocks
   document.querySelectorAll(".hl").forEach((block) => {
     const b = document.createElement("button");
-    b.className = "copy"; b.type = "button"; b.textContent = "Copy";
+    b.className = "copy"; b.type = "button"; b.textContent = t("Copy");
     b.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(block.querySelector("pre").innerText);
-        b.textContent = "Copied";
-      } catch (e) { b.textContent = "Select and copy"; }
-      setTimeout(() => (b.textContent = "Copy"), 1500);
+        b.textContent = t("Copied");
+      } catch (e) { b.textContent = t("Select and copy"); }
+      setTimeout(() => (b.textContent = t("Copy")), 1500);
     });
     block.appendChild(b);
   });
@@ -90,7 +105,7 @@
     sel = -1;
     box.innerHTML = hits.length
       ? hits.map(({ p }) => `<a href="${p.url}"><div class="s">${esc(p.section)}</div><div class="t">${esc(p.title)}</div><div class="x">${snippet(p.text, terms)}</div></a>`).join("")
-      : `<div class="none">Nothing found. Try another word ;)</div>`;
+      : `<div class="none">${esc(t("Nothing found. Try another word ;)"))}</div>`;
     box.hidden = false;
   }
   q.addEventListener("input", run);

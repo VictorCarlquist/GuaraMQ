@@ -83,6 +83,14 @@
     ["Acks come back. The queue persists its progress and unlocks the next event of order-42.", [["consumerA", "billing", "qstate"], ["consumerB", "audit"]], ["billing", "audit", "qstate"]],
   ];
 
+  // Translated pages load assets/i18n/<lang>.js first (texts keyed by English).
+  const t = (s) => (window.GMQ_T && window.GMQ_T[s]) || s;
+  for (const n of Object.values(NODES)) {
+    n.label = t(n.label); n.title = t(n.title); n.body = t(n.body); n.sub = n.sub.map(t);
+  }
+  EDGES.forEach((e) => { e[2] = t(e[2]); });
+  STEPS.forEach((s) => { s[0] = t(s[0]); });
+
   let cluster = false, playing = false, busy = false, selected = null;
   const center = (n) => ({ x: n.x + n.w / 2, y: n.y + n.h / 2 });
 
@@ -108,22 +116,22 @@
 
   // ---- build ----
   root.innerHTML = `
-    <div class="arch-bar" role="toolbar" aria-label="Diagram controls">
-      <button class="primary" id="archPlay" type="button">▶ Play a publish</button>
-      <button id="archStep" type="button">Next step</button>
-      <button id="archReset" type="button">Reset</button>
+    <div class="arch-bar" role="toolbar" aria-label="${t("Diagram controls")}">
+      <button class="primary" id="archPlay" type="button">▶ ${t("Play a publish")}</button>
+      <button id="archStep" type="button">${t("Next step")}</button>
+      <button id="archReset" type="button">${t("Reset")}</button>
       <span class="grow"></span>
-      <div class="seg" role="group" aria-label="Deployment">
-        <button id="archSingle" type="button" aria-pressed="true">Single node</button>
-        <button id="archCluster" type="button" aria-pressed="false">Raft cluster</button>
+      <div class="seg" role="group" aria-label="${t("Deployment")}">
+        <button id="archSingle" type="button" aria-pressed="true">${t("Single node")}</button>
+        <button id="archCluster" type="button" aria-pressed="false">${t("Raft cluster")}</button>
       </div>
     </div>
     <div class="arch-main">
       <div class="arch-canvas"></div>
       <aside class="arch-info" id="archInfo" aria-live="polite"></aside>
     </div>
-    <div class="arch-caption" id="archCaption" aria-live="polite">Click any box to read about it, or press <strong>Play</strong>.</div>`;
-  const svg = el("svg", { viewBox: "0 88 1140 512", role: "img", "aria-label": "GuaraMQ architecture diagram" }, root.querySelector(".arch-canvas"));
+    <div class="arch-caption" id="archCaption" aria-live="polite">${t("Click any box to read about it, or press <strong>Play</strong>.")}</div>`;
+  const svg = el("svg", { viewBox: "0 88 1140 512", role: "img", "aria-label": t("GuaraMQ architecture diagram") }, root.querySelector(".arch-canvas"));
   const defs = el("defs", {}, svg);
   const mk = el("marker", { id: "arch-arrow", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, defs);
   el("path", { d: "M0,0 L10,5 L0,10 z", class: "arch-arrowhead" }, mk);
@@ -131,7 +139,7 @@
   const edgeLayer = el("g", { class: "arch-edges" }, svg);
   const nodeLayer = el("g", { class: "arch-nodes" }, svg);
   const dotLayer = el("g", { class: "arch-dots" }, svg);
-  const clusterLabel = el("text", { x: 10, y: 398, class: "arch-cluster-label" }, svg, "Raft: confirmed only after a quorum");
+  const clusterLabel = el("text", { x: 10, y: 398, class: "arch-cluster-label" }, svg, t("Raft: confirmed only after a quorum"));
 
   const edgeEls = EDGES.map(([a, b, label, style, clusterOnly]) => {
     const [p, q] = ends(a, b);
@@ -162,10 +170,10 @@
     selected = id;
     const n = NODES[id];
     Object.entries(nodeEls).forEach(([k, g]) => g.classList.toggle("selected", k === id));
-    info.innerHTML = `<h3>${n.title}</h3><p>${n.body}</p><a href="${n.link}">Read more →</a>`;
+    info.innerHTML = `<h3>${n.title}</h3><p>${n.body}</p><a href="${n.link}">${t("Read more →")}</a>`;
   }
   function idleInfo() {
-    info.innerHTML = `<h3>How to read it</h3><p>Solid arrows are the write and delivery path. Dashed arrows are reads and background work.</p><p>Every box is clickable.</p>`;
+    info.innerHTML = `<h3>${t("How to read it")}</h3><p>${t("Solid arrows are the write and delivery path. Dashed arrows are reads and background work.")}</p><p>${t("Every box is clickable.")}</p>`;
   }
 
   function setCluster(on) {
@@ -225,7 +233,7 @@
     }
     playing = false;
     root.querySelector("#archPlay").disabled = false;
-    if (cursor >= steps().length) { caption.innerHTML = "Done. One event, written once, delivered to two queues, in order. Press <strong>Play</strong> again or click a box."; cursor = 0; }
+    if (cursor >= steps().length) { caption.innerHTML = t("Done. One event, written once, delivered to two queues, in order. Press <strong>Play</strong> again or click a box."); cursor = 0; }
   }
   async function step() {
     if (playing || busy) return;
@@ -238,7 +246,7 @@
     root.querySelector("#archPlay").disabled = false;
     dotLayer.replaceChildren();
     lit([]);
-    caption.innerHTML = "Click any box to read about it, or press <strong>Play</strong>.";
+    caption.innerHTML = t("Click any box to read about it, or press <strong>Play</strong>.");
   }
 
   root.querySelector("#archPlay").addEventListener("click", play);

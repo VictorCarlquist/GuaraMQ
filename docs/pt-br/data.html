@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diretório de dados e volumes | GuaraMQ</title>
+<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/data.html">
+<link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/data.html">
+<link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/data.html">
+<link rel="icon" href="../assets/favicon.png">
+<script>
+  // Theme before first paint: saved choice, else the system preference.
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem("gmq-theme"); } catch (e) {}
+    if (!t) t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", t);
+    // A language picked in the menu sticks: English pages send to the
+    // same page in that language (translated pages never redirect).
+    var l = null;
+    try { l = localStorage.getItem("gmq-lang"); } catch (e) {}
+    if ("pt-BR" === "en" && l && ["pt-br"].indexOf(l) >= 0) {
+      location.replace(l + "/" + (location.pathname.split("/").pop() || "index.html") + location.search + location.hash);
+    }
+  })();
+</script>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/pygments.css">
+<script src="../assets/i18n/pt-br.js"></script>
+</head>
+<body>
+<header class="top">
+  <button class="menu" aria-label="Menu" aria-controls="sidebar" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html"><img src="../assets/logo.png" alt="" width="34" height="34"><span>Guara<b>MQ</b></span></a>
+  <nav class="top-links">
+    <a href="index.html">Docs</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a href="admin-api.html">API</a>
+  </nav>
+  <span class="grow"></span>
+  <div class="search">
+    <input id="q" type="search" placeholder="Buscar na documentação" aria-label="Buscar na documentação" autocomplete="off">
+    <kbd>/</kbd>
+    <div id="results" role="listbox" hidden></div>
+  </div>
+  <details class="lang"><summary aria-label="Idioma: Português (Brasil)" title="Idioma"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#009c3b"/><path d="M15 2.2 27.6 10 15 17.8 2.4 10z" fill="#ffdf00"/><circle cx="15" cy="10" r="4.9" fill="#002776"/><path d="M10.3 8.9c3.1-.6 6.6.1 9.3 1.9l-.3.8c-2.6-1.7-5.9-2.4-8.9-1.8z" fill="#fff"/></svg><span class="code">PT-BR</span></summary><div class="lang-list" role="menu"><a href="../data.html" hreflang="en" lang="en" data-lang="en"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#fff"/><path d="M0 0h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0zm0 3.08h30v1.54H0z" fill="#b22234"/><rect width="13" height="10.77" fill="#3c3b6e"/><g fill="#fff"><circle cx="2.2" cy="2" r=".6"/><circle cx="5.4" cy="2" r=".6"/><circle cx="8.6" cy="2" r=".6"/><circle cx="11" cy="2" r=".6"/><circle cx="3.8" cy="4.4" r=".6"/><circle cx="7" cy="4.4" r=".6"/><circle cx="10.2" cy="4.4" r=".6"/><circle cx="2.2" cy="6.8" r=".6"/><circle cx="5.4" cy="6.8" r=".6"/><circle cx="8.6" cy="6.8" r=".6"/><circle cx="11" cy="6.8" r=".6"/><circle cx="3.8" cy="9" r=".6"/><circle cx="7" cy="9" r=".6"/><circle cx="10.2" cy="9" r=".6"/></g></svg>English</a><a href="data.html" hreflang="pt-BR" lang="pt-BR" data-lang="pt-br" aria-current="true"><svg class="flag" viewBox="0 0 30 20" width="21" height="14" aria-hidden="true"><rect width="30" height="20" fill="#009c3b"/><path d="M15 2.2 27.6 10 15 17.8 2.4 10z" fill="#ffdf00"/><circle cx="15" cy="10" r="4.9" fill="#002776"/><path d="M10.3 8.9c3.1-.6 6.6.1 9.3 1.9l-.3.8c-2.6-1.7-5.9-2.4-8.9-1.8z" fill="#fff"/></svg>Português (Brasil)</a></div></details>
+  <button class="theme" id="theme" aria-label="Alternar modo escuro" title="Alternar modo escuro">
+    <svg class="i-moon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M20.7 14.6A8.6 8.6 0 0 1 9.4 3.3a.8.8 0 0 0-1-1A10.2 10.2 0 1 0 21.7 15.6a.8.8 0 0 0-1-1z"/></svg>
+    <svg class="i-sun" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g></svg>
+  </button>
+  <a class="gh" href="https://github.com/VictorCarlquist/GuaraMQ" aria-label="Repositório no GitHub">GitHub</a>
+</header>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar"><details><summary>Primeiros passos</summary><ul><li><a href="index.html">Visão geral</a></li><li><a href="install.html">Instalação</a></li><li><a href="tutorial.html">Tutorial: sua primeira aplicação</a></li></ul></details><details><summary>Conceitos</summary><ul><li><a href="architecture.html">Arquitetura (interativa)</a></li><li><a href="exchanges.html">Exchanges são logs</a></li><li><a href="queues.html">Filas e agregados</a></li><li><a href="delivery.html">Entrega e confirmações (acks)</a></li><li><a href="dead-letters.html">Dead letters e redrive</a></li><li><a href="idempotency.html">Publicação idempotente</a></li></ul></details><details><summary>Recursos</summary><ul><li><a href="routing.html">Tipos de exchange e roteamento</a></li><li><a href="partitions.html">Partições</a></li><li><a href="retention.html">Retenção</a></li><li><a href="streams.html">Streams e grupos de consumidores</a></li><li><a href="transactions.html">Transações</a></li></ul></details><details><summary>Clientes e protocolos</summary><ul><li><a href="amqp091.html">AMQP 0-9-1 (Pika)</a></li><li><a href="amqp10.html">AMQP 1.0</a></li><li><a href="consumer-middleware.html">Middleware de consumidor em Python</a></li></ul></details><details open><summary>Operação</summary><ul><li><a href="configuration.html">Configuração</a></li><li><a href="storage.html">Backends de armazenamento</a></li><li><a href="data.html" class="on" aria-current="page">Diretório de dados e volumes</a></li><li><a href="security.html">Usuários, permissões e TLS</a></li><li><a href="console.html">Console web</a></li><li><a href="monitoring.html">Monitoramento e autoscaling</a></li><li><a href="backup.html">Backup e restauração</a></li><li><a href="integrity.html">Integridade do log</a></li><li><a href="kubernetes.html">Kubernetes</a></li><li><a href="releases.html">Versões e atualizações</a></li></ul></details><details><summary>Cluster</summary><ul><li><a href="clustering.html">Visão geral do cluster</a></li><li><a href="raft.html">Raft</a></li><li><a href="multi-raft.html">Multi-Raft</a></li><li><a href="membership.html">Membros e ressincronização</a></li></ul></details><details><summary>Referência</summary><ul><li><a href="arguments.html">Argumentos e headers</a></li><li><a href="admin-api.html">API HTTP de administração</a></li></ul></details></aside>
+  <main class="content">
+    <div class="crumb">Operação</div>
+    <article><h1 id="data-directory-and-volumes">Diretório de dados e volumes<a class="anchor" href="#data-directory-and-volumes" title="Permanent link">#</a></h1>
+<p>Tudo o que o GuaraMQ guarda fica em um diretório: <code>--data-dir</code>, que é <code>/data</code> na imagem. Perca-o e você perde os dados do broker. Por isso, num contêiner, <code>/data</code> precisa ser um volume.</p>
+<h2 id="what-is-inside">O que tem dentro<a class="anchor" href="#what-is-inside" title="Permanent link">#</a></h2>
+<div class="hl"><pre><span></span><code>/data
+├── exchanges/&lt;name&gt;/segments/        the logs: every event, in order
+├── exchanges/&lt;name&gt;/aggregate_idx/   index of aggregate versions
+├── queues/                           queue state: pointers, acks, consumer group positions
+├── kv/                               exchanges on the embedded_kv backend
+├── cluster/                          topology (exchanges, queues, bindings) and epochs
+├── raft/                             Raft log and state machine (raft mode)
+└── groups/&lt;n&gt;/                       one of the above per Raft group (Multi-Raft)
+</code></pre></div>
+
+<p>As filas guardam ponteiros, não cópias, então o tamanho do diretório é basicamente o tamanho dos logs das suas exchanges. Planeje o disco a partir da sua taxa de publicação × <a href="retention.html">retenção</a>.</p>
+<blockquote>
+<p>no modo <code>postgres</code>, os eventos ficam no PostgreSQL, então os pods do broker não precisam de volume.</p>
+</blockquote>
+<h2 id="docker-on-your-laptop">Docker, no seu notebook<a class="anchor" href="#docker-on-your-laptop" title="Permanent link">#</a></h2>
+<p>Um volume nomeado é o jeito fácil:</p>
+<div class="hl"><pre><span></span><code>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>guaramq<span class="w"> </span>-p<span class="w"> </span><span class="m">5672</span>:5672<span class="w"> </span>-p<span class="w"> </span><span class="m">8080</span>:8080<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-v<span class="w"> </span>guaramq-data:/data<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:latest
+</code></pre></div>
+
+<p>O Docker cria <code>guaramq-data</code> na primeira execução e o mantém quando o contêiner é removido. <code>docker rm guaramq</code> é seguro; <code>docker volume rm guaramq-data</code> apaga os dados.</p>
+<h3 id="a-host-directory">Um diretório do host<a class="anchor" href="#a-host-directory" title="Permanent link">#</a></h3>
+<p>Se você quer os arquivos num diretório que você escolhe (um disco dedicado, por exemplo), cuidado com o dono. A imagem roda com o uid <strong>65532</strong>, não como root, então um diretório criado por você não tem permissão de escrita e o broker para ao iniciar:</p>
+<div class="hl"><pre><span></span><code>ERROR guaramq: falha fatal: local_epoch.meta: Permission denied (os error 13)
+</code></pre></div>
+
+<p>Passe o diretório para esse uid uma vez:</p>
+<div class="hl"><pre><span></span><code>sudo<span class="w"> </span>mkdir<span class="w"> </span>-p<span class="w"> </span>/srv/guaramq
+sudo<span class="w"> </span>chown<span class="w"> </span><span class="m">65532</span>:65532<span class="w"> </span>/srv/guaramq
+docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>-v<span class="w"> </span>/srv/guaramq:/data<span class="w"> </span>...<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:latest
+</code></pre></div>
+
+<p>Ou rode o contêiner como o dono do diretório: <code>docker run --user "$(id -u):$(id -g)" -v "$PWD/data:/data" ...</code>.</p>
+<h2 id="docker-in-production">Docker em produção<a class="anchor" href="#docker-in-production" title="Permanent link">#</a></h2>
+<p>Um <code>compose.yaml</code> para um nó:</p>
+<div class="hl"><pre><span></span><code><span class="nt">services</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">guaramq</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/victorcarlquist/guaramq:0.2.0</span><span class="w">   </span><span class="c1"># a version, never :latest</span>
+<span class="w">    </span><span class="nt">restart</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">unless-stopped</span>
+<span class="w">    </span><span class="nt">stop_grace_period</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30s</span>
+<span class="w">    </span><span class="nt">ports</span><span class="p">:</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">&quot;5672:5672&quot;</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">&quot;8080:8080&quot;</span>
+<span class="w">    </span><span class="nt">volumes</span><span class="p">:</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">guaramq-data:/data</span>
+<span class="w">    </span><span class="nt">ulimits</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">nofile</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> soft</span><span class="p">:</span><span class="w"> </span><span class="nv">1048576</span><span class="p p-Indicator">,</span><span class="nt"> hard</span><span class="p">:</span><span class="w"> </span><span class="nv">1048576</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">environment</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">GUARAMQ_USERS_FILE</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/etc/guaramq/users.json</span>
+<span class="w">    </span><span class="nt">configs</span><span class="p">:</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">source</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">users</span>
+<span class="w">        </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/etc/guaramq/users.json</span>
+
+<span class="nt">configs</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">users</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./users.json</span><span class="w">   </span><span class="c1"># see Users, permissions and TLS</span>
+
+<span class="nt">volumes</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">guaramq-data</span><span class="p">:</span>
+</code></pre></div>
+
+<p>Para que serve cada linha:</p>
+<ul>
+<li><strong><code>ulimits.nofile</code></strong>: cada conexão e cada segmento aberto é um descritor de arquivo. O broker registra o seu limite ao iniciar (<code>file descriptor limit nofile=1048576</code>) e avisa quando ele está baixo.</li>
+<li><strong><code>stop_grace_period</code></strong>: no <code>SIGTERM</code>, o broker para de forma limpa. Tudo o que foi confirmado já está em disco, então um kill também é seguro, só que a recuperação demora mais.</li>
+<li><strong><code>GUARAMQ_USERS_FILE</code></strong>: sem ele, o broker roda em modo de desenvolvimento, com <code>guest</code>/<code>guest</code> e a porta de administração aberta. Veja <a href="security.html">Usuários, permissões e TLS</a>.</li>
+<li><strong>Sem <code>healthcheck</code></strong>: a imagem não tem shell nem <code>curl</code> para rodar um. Verifique <code>GET /health</code> na porta 8080 de fora (pelo seu load balancer ou monitoramento).</li>
+</ul>
+<p>Para guardar os dados num disco seu, troque o volume nomeado pelo diretório do host da seção anterior (com o <code>chown</code>).</p>
+<h2 id="kubernetes">Kubernetes<a class="anchor" href="#kubernetes" title="Permanent link">#</a></h2>
+<p>Use um <strong>StatefulSet</strong> com um <code>volumeClaimTemplate</code>: cada pod ganha o seu próprio PersistentVolumeClaim, e o mantém (junto com a sua identidade) quando é reagendado. Um Deployment com um volume compartilhado é errado para o GuaraMQ.</p>
+<div class="hl"><pre><span></span><code><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">apps/v1</span>
+<span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">StatefulSet</span>
+<span class="nt">metadata</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">guaramq</span>
+<span class="nt">spec</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">serviceName</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">guaramq</span>
+<span class="w">  </span><span class="nt">replicas</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="w">  </span><span class="nt">selector</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">matchLabels</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> app</span><span class="p">:</span><span class="w"> </span><span class="nv">guaramq</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">template</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">metadata</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">labels</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> app</span><span class="p">:</span><span class="w"> </span><span class="nv">guaramq</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">spec</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">terminationGracePeriodSeconds</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30</span>
+<span class="w">      </span><span class="nt">securityContext</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">runAsNonRoot</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">        </span><span class="nt">fsGroup</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">65532</span><span class="w">          </span><span class="c1"># makes the volume writable for the image&#39;s user</span>
+<span class="w">      </span><span class="nt">containers</span><span class="p">:</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">guaramq</span>
+<span class="w">          </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/victorcarlquist/guaramq:0.2.0</span>
+<span class="w">          </span><span class="nt">ports</span><span class="p">:</span>
+<span class="w">            </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> containerPort</span><span class="p">:</span><span class="w"> </span><span class="nv">5672</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">            </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> containerPort</span><span class="p">:</span><span class="w"> </span><span class="nv">8080</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">          </span><span class="nt">readinessProbe</span><span class="p">:</span>
+<span class="w">            </span><span class="nt">httpGet</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">/health</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="nv">8080</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">          </span><span class="nt">volumeMounts</span><span class="p">:</span>
+<span class="w">            </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">data</span><span class="p p-Indicator">,</span><span class="nt"> mountPath</span><span class="p">:</span><span class="w"> </span><span class="nv">/data</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">volumeClaimTemplates</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">metadata</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">data</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">spec</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">storageClassName</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">guaramq-xfs</span>
+<span class="w">        </span><span class="nt">accessModes</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">&quot;ReadWriteOnce&quot;</span><span class="p p-Indicator">]</span>
+<span class="w">        </span><span class="nt">resources</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> requests</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> storage</span><span class="p">:</span><span class="w"> </span><span class="nv">200Gi</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</code></pre></div>
+
+<p>O exemplo completo, com a StorageClass XFS, o init container de <code>vm.max_map_count</code> e o Secret de credenciais, está em <a href="https://github.com/VictorCarlquist/GuaraMQ/blob/main/deploy/kubernetes/guaramq-single-node.yaml"><code>deploy/kubernetes/guaramq-single-node.yaml</code></a>.</p>
+<p>O que importa aqui:</p>
+<ul>
+<li><strong><code>fsGroup: 65532</code></strong>: o Kubernetes entrega o volume a esse grupo, para o broker conseguir gravar nele. Sem isso, o pod falha com o mesmo <code>Permission denied</code> do exemplo do Docker.</li>
+<li><strong><code>ReadWriteOnce</code></strong>: um pod por volume. Nunca monte o mesmo volume em dois pods.</li>
+<li><strong>A StorageClass</strong>: no exemplo, é XFS em gp3 (<code>ebs.csi.aws.com</code>); troque o provisioner pelo seu. Defina <code>reclaimPolicy: Retain</code> nela se apagar o PVC por engano não pode apagar o disco.</li>
+<li><strong>Raft e Multi-Raft</strong>: o mesmo template com <code>replicas: 3</code> (ou 5). Cada nó guarda a própria cópia dos dados no próprio PVC; um nó que volta com o volume vazio entra de novo no cluster e se <a href="membership.html">ressincroniza</a> a partir dos outros.</li>
+<li><strong>Aumentando o disco</strong>: se a StorageClass tiver <code>allowVolumeExpansion: true</code>, edite o pedido <code>storage</code> do PVC; a maioria dos drivers CSI aumenta o volume online.</li>
+</ul>
+<h2 id="the-disk">O disco<a class="anchor" href="#the-disk" title="Permanent link">#</a></h2>
+<ul>
+<li><strong>Armazenamento em bloco local</strong>: SSD ou NVMe, ou volumes de bloco na nuvem (EBS, Persistent Disk, Azure Disk). Cada confirmação espera um fsync, então a latência do disco é a latência da publicação.</li>
+<li><strong>XFS</strong> é o sistema de arquivos recomendado (inodes dinâmicos, bom com arquivos grandes append-only); ext4 também funciona.</li>
+<li><strong>Nada de sistemas de arquivos de rede</strong> (NFS, EFS, SMB): o fsync neles é lento, e o travamento e a consistência deles não são o que um log espera.</li>
+<li><strong>Um broker por diretório.</strong> Dois brokers no mesmo diretório de dados o corrompem, e nada impede você de fazer isso.</li>
+<li><strong>Deixe espaço</strong>: acima de 85% de uso do disco (<code>--disk-circuit-breaker-pct</code>), as publicações são recusadas até haver espaço de novo. Crie um alerta para <code>broker_disk_usage_pct</code> (veja <a href="monitoring.html">Monitoramento</a>).</li>
+<li><strong>Defina um limite de memória</strong>: cada fila mantém até <code>--queue-resident-limit</code> ponteiros pendentes na RAM (o resto é lido de volta do log). Com um limite de memória no contêiner, as publicações são recusadas a 80% dele, em vez de o broker ser morto por OOM (veja <a href="queues.html#memory">Memória</a>).</li>
+</ul>
+<h2 id="backups">Backups<a class="anchor" href="#backups" title="Permanent link">#</a></h2>
+<p>Uma cópia do volume feita com o broker rodando não é um backup consistente. Use o <a href="backup.html">backup</a> do próprio broker (incremental, com restauração para um ponto no tempo) para um diretório ou volume separado, ou tire um snapshot do volume com o broker parado.</p></article>
+    <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/data.md">Editar esta página no GitHub</a></div>
+    <nav class="pager"><a class="prev" href="storage.html"><span>Anterior</span>Backends de armazenamento</a><a class="next" href="security.html"><span>Próxima</span>Usuários, permissões e TLS</a></nav>
+  </main>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#what-is-inside">O que tem dentro</a></li><li><a href="#docker-on-your-laptop">Docker, no seu notebook</a></li><li class="sub"><a href="#a-host-directory">Um diretório do host</a></li><li><a href="#docker-in-production">Docker em produção</a></li><li><a href="#kubernetes">Kubernetes</a></li><li><a href="#the-disk">O disco</a></li><li><a href="#backups">Backups</a></li></ul></aside>
+</div>
+<footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
+
+<script src="../assets/app.js"></script>
+
+</body>
+</html>
