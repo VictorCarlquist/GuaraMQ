@@ -47,7 +47,9 @@ A new queue normally starts with the events published after the bind. To get his
 ch.queue_bind("audit", "orders", "order.paid", arguments={"x-replay-from": 1})
 ```
 
-The queue gets every matching event from offset 1 on, in order, and then keeps up with new ones. Replays read the log in the background; `--replay-io-limit-mbps` keeps them from hurting live traffic.
+The queue gets every matching event from offset 1 on, in order, and then keeps up with new ones. Replays read the log in the background, in the historical read lane: at most `--io-historical-reads` historical reads run at once on the broker, however many queues replay, so publishing and live deliveries keep their pace (see [Writes, live reads and history](storage.html#writes-live-reads-and-history)). `--replay-io-limit-mbps` also caps their bytes per second.
+
+Many replays at once share that lane, first come, first served: each one goes slower, and none of them slows the write path. Watch `broker_storage_reads_waiting{lane="historical"}` to see them queue.
 
 On a queue that already consumed part of that history, the replay delivers it again: a queue does not remember every event it acknowledged, only what it still has pending.
 

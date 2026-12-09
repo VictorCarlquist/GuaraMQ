@@ -175,6 +175,25 @@ fn configure_tiering_cache(cfg: &Config) {
     guaramq::storage::connectors::fs_log::cold_cache::configure(cfg.tiering_cache_bytes, cfg.replay_io_limit_mbps);
 }
 
+/// Write threads and read budgets (#65): before any storage is opened.
+fn configure_io_lanes(cfg: &Config) {
+    use guaramq::storage::io_lanes;
+    let lanes = io_lanes::LaneConfig {
+        write_threads: cfg.io_write_threads,
+        tail_reads: cfg.io_tail_reads,
+        historical_reads: cfg.io_historical_reads,
+    };
+    if !io_lanes::configure(lanes) {
+        tracing::warn!("I/O lanes already in use; keeping their current sizes");
+    }
+    tracing::info!(
+        write_threads = lanes.write_threads,
+        tail_reads = lanes.tail_reads,
+        historical_reads = lanes.historical_reads,
+        "I/O lanes configured"
+    );
+}
+
 fn start_memory_guard(cfg: &Config) {
     use guaramq::storage::memory;
     let watermark = memory::resolve(cfg.memory_high_watermark);
@@ -201,6 +220,7 @@ async fn run(mut cfg: Config) -> Result<(), String> {
     let sec = security(&mut cfg)?;
     start_memory_guard(&cfg);
     configure_tiering_cache(&cfg);
+    configure_io_lanes(&cfg);
     if cfg.storage_backend == "postgres" {
         return run_cluster(cfg, sec).await;
     }

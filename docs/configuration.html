@@ -145,6 +145,18 @@
 <td>Throttle replays of history, and S3 downloads of tiered segments for reads; 0 = unlimited (see <a href="storage.html#reading-tiered-history">Reading tiered history</a>)</td>
 </tr>
 <tr>
+<td><code>--io-write-threads</code> (512)</td>
+<td>Most threads that run only writes: log appends and fsyncs, queue WAL, Raft log; started on demand (see <a href="storage.html#writes-live-reads-and-history">Writes, live reads and history</a>)</td>
+</tr>
+<tr>
+<td><code>--io-tail-reads</code> (128)</td>
+<td>Reads near the head of a log running at the same time: live deliveries, publish-path lookups; 0 = unlimited</td>
+</tr>
+<tr>
+<td><code>--io-historical-reads</code> (one per 4 CPUs, at least 1)</td>
+<td>Historical reads running at the same time: replays, queues that fell behind, tiered segments; 0 = unlimited</td>
+</tr>
+<tr>
 <td><code>--retention-interval-ms</code> (30000)</td>
 <td>How often <a href="retention.html">retention</a> runs</td>
 </tr>

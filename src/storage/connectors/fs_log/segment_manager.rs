@@ -1185,6 +1185,15 @@ impl ExchangeLog {
         self.state.read().unwrap().next_offset - 1
     }
 
+    /// Whether a read from `from` lands near the head of the log: in the
+    /// active segment or the newest closed one. Those reads serve live
+    /// deliveries; anything older is history (replays, lagging queues).
+    pub fn reads_tail(&self, from: u64) -> bool {
+        let st = self.state.read().unwrap();
+        let floor = st.closed.keys().next_back().copied().unwrap_or(st.active_base);
+        from >= floor
+    }
+
     pub fn latest_version(&self, aggregate_id: &str) -> Result<Option<u64>, StorageError> {
         self.agg_index.latest_version(aggregate_id)
     }
@@ -1995,6 +2004,23 @@ mod tests {
         );
         // Versions are untouched by pruning.
         assert_eq!(log.latest_version("a").unwrap(), Some(1));
+    }
+
+    #[test]
+    fn reads_tail_covers_the_active_and_newest_closed_segment() {
+        let d = tempfile::tempdir().unwrap();
+        let (log, _) = ExchangeLog::open(&d.path().join("segments"), cfg(MIN_SEGMENT_BYTES, 4)).unwrap();
+        assert!(log.reads_tail(1), "a single segment is all tail");
+        let mut last = 0;
+        while log.segment_count() < 4 {
+            last = log.append(vec![ev("a", last + 1)]).unwrap()[0].global_offset;
+        }
+        let bases: Vec<u64> = log.state.read().unwrap().closed.keys().copied().collect();
+        let newest_closed = *bases.last().unwrap();
+        assert!(log.reads_tail(last), "active segment");
+        assert!(log.reads_tail(newest_closed), "newest closed segment");
+        assert!(!log.reads_tail(newest_closed - 1), "older segments are history");
+        assert!(!log.reads_tail(1));
     }
 
     #[test]

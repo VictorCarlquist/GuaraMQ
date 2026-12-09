@@ -124,6 +124,26 @@ The cache is watched with the `broker_tiering_*` metrics (see [Monitoring](monit
 
 Retention deletes whole segments, including their copy on S3 (see [Retention](retention.html)).
 
+### Writes, live reads and history
+
+A replay of a large history reads as fast as the machine allows. Without limits, a few dozen replays can take the CPU and the I/O threads that publishing needs. GuaraMQ keeps three lanes apart:
+
+| Lane | What runs there | Size |
+|---|---|---|
+| Writes | Appends and fsyncs of the log, the queue WAL and the Raft log, snapshots, truncation | Dedicated threads, started on demand, at most `--io-write-threads` (512). Never shared with reads |
+| Tail reads | Reads in the active segment or the newest closed one: deliveries of a queue that keeps up, idempotency lookups on the publish path, aggregate reads of 16 events or fewer | `--io-tail-reads` (128) reads at the same time |
+| Historical reads | Everything older: `x-replay-from` replays and their deliveries, backlog of a queue that fell behind, tiered segments (S3 downloads included), larger aggregate reads, the cold compaction round | `--io-historical-reads` (one per 4 CPUs, at least 1) reads at the same time |
+
+**A read waits for a permit of its lane**, first come, first served, and holds it for that one read. A replay storm then queues behind the historical lane, while writes and tail deliveries go on. Replays get slower; publishing does not. `0` lifts the limit of a read lane.
+
+**The budgets are per broker.** Every exchange shares them, and so does every Raft group of a Multi-Raft node. The CPU count honours the container's CPU limit: a pod limited to 2 CPUs gets 1 historical read at a time.
+
+**`--replay-io-limit-mbps` still applies**: the lanes cap how many historical reads run at once, the throttle caps their bytes per second. Use both on a broker whose disk is the bottleneck.
+
+The lanes are watched with the `broker_storage_*` metrics (see [Monitoring](monitoring.html)). `broker_storage_reads_waiting{lane="historical"}` above zero means replays are queuing; that is the lane doing its job. The same number on the tail lane means live deliveries wait: raise `--io-tail-reads`.
+
+For example, on a 12-thread laptop publishing 1 KiB events with confirms, 64 consumers replaying 550k events cut publishing from 82k to 5k events/s, with p99 at 250 ms, before the lanes. With the lanes and their defaults (3 historical reads on that machine) it stays at about 47k events/s with p99 at 37 ms; with `--io-historical-reads 1`, at 66k events/s. Replays pay for it: together they deliver about 1.2k events/s instead of 4.5k (see `bench/replay_storm.py`).
+
 ## Mixing backends
 
 In single-node mode, each exchange can choose its own backend:

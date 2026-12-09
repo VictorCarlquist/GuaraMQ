@@ -236,6 +236,39 @@
 <p>For example, reading the 3 latest events of an aggregate whose history is in old segments fetches a few KB per segment where the aggregate appears. Replaying 10 GiB of tiered history with the defaults downloads each 64 MiB segment once, and never has much more than 512 MiB of downloads on disk at the same time.</p>
 <p>The cache is watched with the <code>broker_tiering_*</code> metrics (see <a href="monitoring.html">Monitoring</a>). Rebuilding summaries and the aggregate index at boot streams tiered segments through the same kind of temporary file, one at a time, without the cache.</p>
 <p>Retention deletes whole segments, including their copy on S3 (see <a href="retention.html">Retention</a>).</p>
+<h3 id="writes-live-reads-and-history">Writes, live reads and history<a class="anchor" href="#writes-live-reads-and-history" title="Permanent link">#</a></h3>
+<p>A replay of a large history reads as fast as the machine allows. Without limits, a few dozen replays can take the CPU and the I/O threads that publishing needs. GuaraMQ keeps three lanes apart:</p>
+<table>
+<thead>
+<tr>
+<th>Lane</th>
+<th>What runs there</th>
+<th>Size</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Writes</td>
+<td>Appends and fsyncs of the log, the queue WAL and the Raft log, snapshots, truncation</td>
+<td>Dedicated threads, started on demand, at most <code>--io-write-threads</code> (512). Never shared with reads</td>
+</tr>
+<tr>
+<td>Tail reads</td>
+<td>Reads in the active segment or the newest closed one: deliveries of a queue that keeps up, idempotency lookups on the publish path, aggregate reads of 16 events or fewer</td>
+<td><code>--io-tail-reads</code> (128) reads at the same time</td>
+</tr>
+<tr>
+<td>Historical reads</td>
+<td>Everything older: <code>x-replay-from</code> replays and their deliveries, backlog of a queue that fell behind, tiered segments (S3 downloads included), larger aggregate reads, the cold compaction round</td>
+<td><code>--io-historical-reads</code> (one per 4 CPUs, at least 1) reads at the same time</td>
+</tr>
+</tbody>
+</table>
+<p><strong>A read waits for a permit of its lane</strong>, first come, first served, and holds it for that one read. A replay storm then queues behind the historical lane, while writes and tail deliveries go on. Replays get slower; publishing does not. <code>0</code> lifts the limit of a read lane.</p>
+<p><strong>The budgets are per broker.</strong> Every exchange shares them, and so does every Raft group of a Multi-Raft node. The CPU count honours the container's CPU limit: a pod limited to 2 CPUs gets 1 historical read at a time.</p>
+<p><strong><code>--replay-io-limit-mbps</code> still applies</strong>: the lanes cap how many historical reads run at once, the throttle caps their bytes per second. Use both on a broker whose disk is the bottleneck.</p>
+<p>The lanes are watched with the <code>broker_storage_*</code> metrics (see <a href="monitoring.html">Monitoring</a>). <code>broker_storage_reads_waiting{lane="historical"}</code> above zero means replays are queuing; that is the lane doing its job. The same number on the tail lane means live deliveries wait: raise <code>--io-tail-reads</code>.</p>
+<p>For example, on a 12-thread laptop publishing 1 KiB events with confirms, 64 consumers replaying 550k events cut publishing from 82k to 5k events/s, with p99 at 250 ms, before the lanes. With the lanes and their defaults (3 historical reads on that machine) it stays at about 47k events/s with p99 at 37 ms; with <code>--io-historical-reads 1</code>, at 66k events/s. Replays pay for it: together they deliver about 1.2k events/s instead of 4.5k (see <code>bench/replay_storm.py</code>).</p>
 <h2 id="mixing-backends">Mixing backends<a class="anchor" href="#mixing-backends" title="Permanent link">#</a></h2>
 <p>In single-node mode, each exchange can choose its own backend:</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">exchange_declare</span><span class="p">(</span><span class="s2">&quot;audit&quot;</span><span class="p">,</span> <span class="s2">&quot;direct&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">arguments</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-storage-backend&quot;</span><span class="p">:</span> <span class="s2">&quot;postgres&quot;</span><span class="p">})</span>
@@ -247,7 +280,7 @@
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/storage.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="configuration.html"><span>Previous</span>Configuration</a><a class="next" href="data.html"><span>Next</span>Data directory and volumes</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#fs_log">fs_log</a></li><li class="sub"><a href="#where-a-segment-lives">Where a segment lives</a></li><li class="sub"><a href="#compression">Compression</a></li><li class="sub"><a href="#s3-tiering">S3 tiering</a></li><li class="sub"><a href="#reading-tiered-history">Reading tiered history</a></li><li><a href="#mixing-backends">Mixing backends</a></li><li><a href="#disk-full">Disk full</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#fs_log">fs_log</a></li><li class="sub"><a href="#where-a-segment-lives">Where a segment lives</a></li><li class="sub"><a href="#compression">Compression</a></li><li class="sub"><a href="#s3-tiering">S3 tiering</a></li><li class="sub"><a href="#reading-tiered-history">Reading tiered history</a></li><li class="sub"><a href="#writes-live-reads-and-history">Writes, live reads and history</a></li><li><a href="#mixing-backends">Mixing backends</a></li><li><a href="#disk-full">Disk full</a></li></ul></aside>
 </div>
 <footer class="foot">GuaraMQ is open source. Found something wrong? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Open an issue</a> ;)</footer>
 

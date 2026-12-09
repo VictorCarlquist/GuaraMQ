@@ -146,6 +146,13 @@ data/exchanges/{exchange}/
   deleted locally only after the remote copy is verified. Reads hydrate them on demand.
 - **Bounded memory:** the aggregate index is on disk with a 32 MiB page cache; an LRU pool bounds
   open file handles. 10 million aggregates boot in ~0.4 s with ~38 MiB RSS.
+- **I/O lanes** (`storage::io_lanes`): writes of the log, the queue WAL and the Raft log run on
+  dedicated threads (`--io-write-threads`), never queued behind reads on tokio's blocking pool.
+  Reads take a FIFO semaphore permit first: the *tail* lane (active or newest closed segment,
+  point lookups) is large, the *historical* lane (replays, lagging backlogs, tiered segments,
+  cold compaction) small, one read per 4 CPUs by default. A permit covers one storage call and
+  is never nested; it moves into the blocking task, so a caller that goes away cannot leak it or
+  let the lane over-admit. Budgets are per process, shared by every exchange and Raft group.
 
 ### 5.2 Segment summaries
 

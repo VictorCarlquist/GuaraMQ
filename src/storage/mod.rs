@@ -5,6 +5,7 @@ pub mod cold_compactor;
 pub mod memory;
 pub mod compression;
 pub mod connectors;
+pub mod io_lanes;
 pub mod payload_serde;
 pub mod s3;
 pub mod traits;
