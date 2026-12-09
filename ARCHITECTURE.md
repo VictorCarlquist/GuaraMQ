@@ -146,6 +146,15 @@ data/exchanges/{exchange}/
   deleted locally only after the remote copy is verified. Reads hydrate them on demand.
 - **Bounded memory:** the aggregate index is on disk with a 32 MiB page cache; an LRU pool bounds
   open file handles. 10 million aggregates boot in ~0.4 s with ~38 MiB RSS.
+- **Zero-copy payloads:** bodies are `bytes::Bytes` from the socket to the log to the consumer.
+  An AMQP 0-9-1 body that fits in one frame is a slice of the read buffer; the batch encoder
+  copies it once, into the batch buffer, and writes header and records from that one buffer.
+  Reads slice payloads out of the decompressed batch and decode only the records asked for (the
+  others are skipped by length). The batch cache (`fs_log::batch_cache`, `--batch-cache-bytes`)
+  keeps decompressed batches keyed by (log id, generation, base offset): appends fill it, so live
+  deliveries never touch the disk; a reset bumps the generation, so reused offsets never meet an
+  old batch. On-disk, Raft and backup formats are unchanged (`payload_serde` encodes `Bytes`
+  exactly like the former `Vec<u8>`).
 - **I/O lanes** (`storage::io_lanes`): writes of the log, the queue WAL and the Raft log run on
   dedicated threads (`--io-write-threads`), never queued behind reads on tokio's blocking pool.
   Reads take a FIFO semaphore permit first: the *tail* lane (active or newest closed segment,

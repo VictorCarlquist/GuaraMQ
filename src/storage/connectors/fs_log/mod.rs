@@ -9,6 +9,7 @@
 //! └── queues/{queue}/wal/queue_state.wal, snapshots/snapshot.bin
 //! ```
 
+pub mod batch_cache;
 pub mod cold_cache;
 pub mod aggregate_idx;
 pub mod master_log;
@@ -442,7 +443,7 @@ pub mod conformance {
             message_id: Some(format!("{agg}-{v}")),
             routing_key: rk.into(),
             properties: p,
-            payload: format!("{agg}:{v}").into_bytes(),
+            payload: format!("{agg}:{v}").into_bytes().into(),
             dead_letter_copy: false,
         }
     }
@@ -480,7 +481,7 @@ pub mod conformance {
         assert_eq!(all.len(), 3);
         assert_eq!(all[1].routing_key, "y");
         assert_eq!(all[1].message_id.as_deref(), Some("b-1"));
-        assert_eq!(all[1].payload, b"b:1");
+        assert_eq!(&all[1].payload[..], b"b:1");
         assert_eq!(
             all[1].properties.headers.get("regiao"),
             Some(&FieldValue::str("br"))
@@ -538,7 +539,7 @@ pub mod conformance {
             message_id: Some(m.into()),
             routing_key: "lane".into(),
             properties: Default::default(),
-            payload: b"l".to_vec(),
+            payload: bytes::Bytes::from_static(b"l"),
             dead_letter_copy: false,
         };
         let mut dl = ev("a", 1, "x");

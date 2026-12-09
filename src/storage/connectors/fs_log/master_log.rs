@@ -17,6 +17,7 @@
 use crate::core::message::MessageProperties;
 use crate::storage::compression::{self, CompressionPolicy};
 use crate::storage::traits::{NewEvent, StorageError, StoredEvent};
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -74,7 +75,23 @@ pub fn encode_batch(
     max_raw: u32,
     policy: &CompressionPolicy,
 ) -> Result<Vec<u8>, StorageError> {
-    let mut raw = Vec::with_capacity(events.iter().map(|e| e.payload.len() + 128).sum());
+    Ok(encode_batch_shared(base_offset, events, max_raw, policy)?.0.to_vec())
+}
+
+/// Like [`encode_batch`], returning `(framed batch, decompressed records)`.
+///
+/// The records are built once, after room for the header: uncompressed
+/// (the default), the header is filled in place and both results share that
+/// one buffer, with no further copy. The records can go straight to the
+/// batch cache.
+pub fn encode_batch_shared(
+    base_offset: u64,
+    events: &[NewEvent],
+    max_raw: u32,
+    policy: &CompressionPolicy,
+) -> Result<(Bytes, Bytes), StorageError> {
+    let mut buf = Vec::with_capacity(BATCH_HEADER_LEN + events.iter().map(|e| e.payload.len() + 128).sum::<usize>());
+    buf.resize(BATCH_HEADER_LEN, 0);
     for (i, e) in events.iter().enumerate() {
         let meta = RecordMeta {
             global_offset: base_offset + i as u64,
@@ -86,18 +103,38 @@ pub fn encode_batch(
             properties: e.properties.clone(),
             dead_letter_copy: e.dead_letter_copy,
         };
-        let meta = postcard::to_stdvec(&meta).map_err(|e| StorageError::Codec(e.to_string()))?;
-        raw.extend_from_slice(&(meta.len() as u32).to_le_bytes());
-        raw.extend_from_slice(&meta);
-        raw.extend_from_slice(&(e.payload.len() as u32).to_le_bytes());
-        raw.extend_from_slice(&e.payload);
+        let at = buf.len();
+        buf.extend_from_slice(&[0; 4]);
+        let buf_after = postcard::to_extend(&meta, buf).map_err(|e| StorageError::Codec(e.to_string()))?;
+        buf = buf_after;
+        let mlen = (buf.len() - at - 4) as u32;
+        buf[at..at + 4].copy_from_slice(&mlen.to_le_bytes());
+        buf.extend_from_slice(&(e.payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&e.payload);
     }
-    if raw.len() as u64 > max_raw as u64 {
-        return Err(StorageError::BatchTooLarge(raw.len() as u64));
+    let raw_len = buf.len() - BATCH_HEADER_LEN;
+    if raw_len as u64 > max_raw as u64 {
+        return Err(StorageError::BatchTooLarge(raw_len as u64));
     }
-    let raw_size = raw.len() as u32;
-    let (codec, stored) = compression::encode(raw, policy);
-    Ok(frame_batch(base_offset, raw_size, codec, &stored))
+    let raw_size = raw_len as u32;
+    let compressible = policy.hot != compression::Codec::None && raw_len >= policy.min_batch_bytes as usize;
+    if compressible {
+        let raw = Bytes::from(buf).slice(BATCH_HEADER_LEN..);
+        // The codec may still store it raw (adaptive bypass).
+        let (codec, stored) = compression::encode(raw.to_vec(), policy);
+        return Ok((Bytes::from(frame_batch(base_offset, raw_size, codec, &stored)), raw));
+    }
+    let header = BatchHeader {
+        codec: compression::CODEC_NONE,
+        crc32: crc32fast::hash(&buf[BATCH_HEADER_LEN..]),
+        base_offset,
+        raw_size,
+        stored_size: raw_size,
+    };
+    buf[..BATCH_HEADER_LEN].copy_from_slice(&header.encode());
+    let all = Bytes::from(buf);
+    let raw = all.slice(BATCH_HEADER_LEN..);
+    Ok((all, raw))
 }
 
 /// Prepends the 21-byte header (CRC32 over the stored bytes).
@@ -115,8 +152,17 @@ pub fn frame_batch(base_offset: u64, raw_size: u32, codec: u8, stored: &[u8]) ->
     out
 }
 
-/// Decodes the records of a batch's decompressed payload.
-pub fn decode_records(raw: &[u8], base_offset: u64) -> Result<Vec<StoredEvent>, StorageError> {
+/// Decodes every record of a batch's decompressed payload.
+pub fn decode_records(raw: Bytes, base_offset: u64) -> Result<Vec<StoredEvent>, StorageError> {
+    decode_range(raw, base_offset, 0, usize::MAX)
+}
+
+/// Decodes up to `limit` records of a batch, from offset `from` on.
+///
+/// Records are consecutive offsets from `base_offset`, so those before `from`
+/// are skipped by their lengths, without decoding their metadata. Payloads
+/// are slices of `raw`: the records share its buffer, nothing is copied.
+pub fn decode_range(raw: Bytes, base_offset: u64, from: u64, limit: usize) -> Result<Vec<StoredEvent>, StorageError> {
     let corrupt = |m: &str| StorageError::CorruptedLog(format!("lote {base_offset}: {m}"));
     let mut out = Vec::new();
     let mut p = 0usize;
@@ -127,20 +173,24 @@ pub fn decode_records(raw: &[u8], base_offset: u64) -> Result<Vec<StoredEvent>, 
         *p += 4;
         Ok(u32::from_le_bytes(s.try_into().unwrap()) as usize)
     };
-    while p < raw.len() {
+    let mut offset = base_offset;
+    while p < raw.len() && out.len() < limit {
         let mlen = take_u32(&mut p)?;
-        let mbytes = raw
-            .get(p..p + mlen)
-            .ok_or_else(|| corrupt("meta truncada"))?;
-        p += mlen;
-        let meta: RecordMeta =
-            postcard::from_bytes(mbytes).map_err(|e| corrupt(&format!("meta inválida: {e}")))?;
+        let mstart = p;
+        p = p.checked_add(mlen).filter(|&e| e <= raw.len()).ok_or_else(|| corrupt("meta truncada"))?;
         let plen = take_u32(&mut p)?;
-        let payload = raw
-            .get(p..p + plen)
-            .ok_or_else(|| corrupt("payload truncado"))?
-            .to_vec();
-        p += plen;
+        let pstart = p;
+        p = p.checked_add(plen).filter(|&e| e <= raw.len()).ok_or_else(|| corrupt("payload truncado"))?;
+        if offset < from {
+            offset += 1;
+            continue;
+        }
+        let meta: RecordMeta = postcard::from_bytes(&raw[mstart..mstart + mlen])
+            .map_err(|e| corrupt(&format!("meta inválida: {e}")))?;
+        if meta.global_offset != offset {
+            return Err(corrupt(&format!("offset {} fora de sequência (esperado {offset})", meta.global_offset)));
+        }
+        offset += 1;
         out.push(StoredEvent {
             global_offset: meta.global_offset,
             timestamp_ms: meta.timestamp_ms,
@@ -149,7 +199,7 @@ pub fn decode_records(raw: &[u8], base_offset: u64) -> Result<Vec<StoredEvent>, 
             message_id: meta.message_id,
             routing_key: meta.routing_key,
             properties: meta.properties,
-            payload,
+            payload: raw.slice(pstart..pstart + plen),
             dead_letter_copy: meta.dead_letter_copy,
         });
     }
@@ -253,7 +303,7 @@ pub fn read_batch_at<R: ReadAt + ?Sized>(file: &R, pos: u64, file_len: u64, max_
     match read_raw_batch_at(file, pos, file_len, max_raw) {
         RawBatchRead::Eof => BatchRead::Eof,
         RawBatchRead::Torn(m) => BatchRead::Torn(m),
-        RawBatchRead::Ok(header, raw, next_pos) => match decode_records(&raw, header.base_offset) {
+        RawBatchRead::Ok(header, raw, next_pos) => match decode_records(Bytes::from(raw), header.base_offset) {
             Ok(records) if !records.is_empty() => BatchRead::Ok {
                 header,
                 records,
@@ -281,6 +331,29 @@ pub fn read_batch_strict<R: ReadAt + ?Sized>(
         } => Ok(Some((header, records, next_pos))),
         BatchRead::Eof => Ok(None),
         BatchRead::Torn(m) => {
+            if m.contains("codec desconhecido") {
+                Err(StorageError::UnknownCodec(0xff))
+            } else {
+                Err(StorageError::CorruptedLog(m))
+            }
+        }
+    }
+}
+
+/// Reads and checks the batch at `pos` and returns its header and its
+/// decompressed records, undecoded (see [`decode_range`]). Invalid bytes are
+/// an error: regular readers never truncate.
+pub fn read_raw_range<R: ReadAt + ?Sized>(
+    file: &R,
+    pos: u64,
+    file_len: u64,
+    max_raw: u32,
+) -> Result<Option<(BatchHeader, Bytes)>, StorageError> {
+    match read_raw_batch_at(file, pos, file_len, max_raw) {
+        RawBatchRead::Eof => Ok(None),
+        RawBatchRead::Ok(_, raw, _) if raw.is_empty() => Err(StorageError::CorruptedLog(format!("empty batch at {pos}"))),
+        RawBatchRead::Ok(header, raw, _) => Ok(Some((header, Bytes::from(raw)))),
+        RawBatchRead::Torn(m) => {
             if m.contains("codec desconhecido") {
                 Err(StorageError::UnknownCodec(0xff))
             } else {
@@ -416,9 +489,92 @@ mod tests {
             message_id: Some(format!("m-{i}")),
             routing_key: "pedido.pago".into(),
             properties: props,
-            payload: format!("{{\"n\":{i}}}").into_bytes(),
+            payload: format!("{{\"n\":{i}}}").into_bytes().into(),
             dead_letter_copy: false,
         }
+    }
+
+    /// The batch encoder as it was before payloads became `Bytes`: the
+    /// on-disk format must not change.
+    fn legacy_encode(base_offset: u64, events: &[NewEvent], policy: &CompressionPolicy) -> Vec<u8> {
+        let mut raw = Vec::new();
+        for (i, e) in events.iter().enumerate() {
+            let meta = RecordMeta {
+                global_offset: base_offset + i as u64,
+                timestamp_ms: e.timestamp_ms,
+                aggregate_id: e.aggregate_id.clone(),
+                version: e.version,
+                message_id: e.message_id.clone(),
+                routing_key: e.routing_key.clone(),
+                properties: e.properties.clone(),
+                dead_letter_copy: e.dead_letter_copy,
+            };
+            let meta = postcard::to_stdvec(&meta).unwrap();
+            raw.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+            raw.extend_from_slice(&meta);
+            raw.extend_from_slice(&(e.payload.len() as u32).to_le_bytes());
+            raw.extend_from_slice(&e.payload);
+        }
+        let raw_size = raw.len() as u32;
+        let (codec, stored) = compression::encode(raw, policy);
+        frame_batch(base_offset, raw_size, codec, &stored)
+    }
+
+    #[test]
+    fn shared_encoder_writes_the_same_bytes_as_before() {
+        let lz4 = CompressionPolicy { hot: compression::Codec::Lz4, min_batch_bytes: 64, ..P };
+        for policy in [P, lz4] {
+            for n in [1u64, 2, 50, 300] {
+                let events = many(n);
+                let (all, raw) = encode_batch_shared(7, &events, u32::MAX, &policy).unwrap();
+                assert_eq!(&all[..], &legacy_encode(7, &events, &policy)[..], "n={n} {:?}", policy.hot);
+                let h = BatchHeader::decode(all[..BATCH_HEADER_LEN].try_into().unwrap());
+                assert_eq!(raw.len(), h.raw_size as usize);
+                assert_eq!(decode_records(raw, 7).unwrap().len(), n as usize);
+            }
+        }
+    }
+
+    #[test]
+    fn uncompressed_batches_share_one_buffer_for_disk_and_records() {
+        let (all, raw) = encode_batch_shared(1, &many(3), u32::MAX, &P).unwrap();
+        assert_eq!(raw.as_ptr(), all[BATCH_HEADER_LEN..].as_ptr(), "no copy between the two");
+    }
+
+    #[test]
+    fn decode_range_skips_without_decoding_and_slices_payloads() {
+        let events = many(10);
+        let (_, raw) = encode_batch_shared(100, &events, u32::MAX, &P).unwrap();
+        let got = decode_range(raw.clone(), 100, 104, 3).unwrap();
+        assert_eq!(got.iter().map(|e| e.global_offset).collect::<Vec<_>>(), vec![104, 105, 106]);
+        for e in &got {
+            let i = (e.global_offset - 100) as usize;
+            assert_eq!(e.payload, events[i].payload);
+            assert_eq!(e.message_id, events[i].message_id);
+            let p = e.payload.as_ptr() as usize;
+            let r = raw.as_ptr() as usize;
+            assert!(p >= r && p + e.payload.len() <= r + raw.len(), "payload is a slice of the batch");
+        }
+        assert!(decode_range(raw.clone(), 100, 200, 5).unwrap().is_empty());
+        assert_eq!(decode_range(raw.clone(), 100, 0, usize::MAX).unwrap().len(), 10);
+        // A record whose offset breaks the sequence is corruption.
+        assert!(matches!(decode_range(raw, 99, 0, 1), Err(StorageError::CorruptedLog(_))));
+    }
+
+    #[test]
+    fn decode_range_rejects_lengths_past_the_buffer() {
+        let (_, raw) = encode_batch_shared(1, &many(2), u32::MAX, &P).unwrap();
+        for cut in 1..raw.len() {
+            // Records skipped by length are still bounds-checked; a cut at a
+            // record boundary just has fewer records (the CRC catches it).
+            match decode_range(raw.slice(..cut), 1, 2, 1) {
+                Err(_) => {}
+                Ok(v) => assert!(v.is_empty(), "cut {cut} decoded a truncated record"),
+            }
+        }
+        let mut bad = raw.to_vec();
+        bad[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_range(Bytes::from(bad), 1, 2, 1).is_err());
     }
 
     fn write_tmp(bytes: &[u8]) -> (tempfile::NamedTempFile, File) {
@@ -522,7 +678,7 @@ mod tests {
     #[test]
     fn batch_too_large_is_refused_on_write() {
         let mut e = ev(1);
-        e.payload = vec![0u8; 2048];
+        e.payload = vec![0u8; 2048].into();
         assert!(matches!(
             encode_batch(1, &[e], 1024, &P),
             Err(StorageError::BatchTooLarge(_))

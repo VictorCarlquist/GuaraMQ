@@ -292,7 +292,7 @@ fn row_to_event(r: &sqlx::postgres::PgRow) -> Result<StoredEvent, StorageError> 
         message_id: r.try_get("message_id").map_err(db_err)?,
         routing_key: r.try_get("routing_key").map_err(db_err)?,
         properties,
-        payload: r.try_get("payload").map_err(db_err)?,
+        payload: r.try_get::<Vec<u8>, _>("payload").map_err(db_err)?.into(),
         dead_letter_copy: r.try_get("dead_letter_copy").map_err(db_err)?,
     })
 }
@@ -430,7 +430,7 @@ impl EventLogStore for PostgresEventLog {
             .bind(&e.routing_key)
             .bind(sqlx::types::Json(audit_headers(&e.properties.headers)))
             .bind(props)
-            .bind(&e.payload)
+            .bind(e.payload.as_ref())
             .bind(e.dead_letter_copy)
             .bind(e.timestamp_ms as i64)
             .execute(&mut *tx)

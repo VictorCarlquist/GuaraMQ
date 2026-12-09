@@ -894,7 +894,7 @@ mod tests {
         s.events.delete_exchange("orders").await.unwrap();
         s.events.open_exchange("orders", ExchangeStorageOptions::default()).await.unwrap();
         let mut e = ev("other", 1, "k");
-        e.payload = b"new history".to_vec();
+        e.payload = bytes::Bytes::from_static(b"new history");
         let mut batch = vec![e];
         for v in 2..=400 {
             batch.push(ev("other", v, "k"));

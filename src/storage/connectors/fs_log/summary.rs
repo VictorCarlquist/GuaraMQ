@@ -226,7 +226,7 @@ mod tests {
             message_id: None,
             routing_key: "k".into(),
             properties: Default::default(),
-            payload: vec![],
+            payload: bytes::Bytes::new(),
             dead_letter_copy: false,
         }
     }

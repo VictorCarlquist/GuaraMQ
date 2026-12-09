@@ -333,14 +333,17 @@ impl WireReply {
     }
 }
 
-/// `PublishRequest` with an owned payload (postcard-friendly).
+/// `PublishRequest` as it travels on the bus (postcard).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WirePublish {
     pub exchange: String,
     pub routing_key: String,
     pub mandatory: bool,
     pub properties: MessageProperties,
-    pub payload: Vec<u8>,
+    /// Same postcard bytes as the former `Vec<u8>`: nodes of both versions
+    /// talk to each other.
+    #[serde(with = "crate::storage::payload_serde")]
+    pub payload: bytes::Bytes,
     pub aggregate_id: Option<String>,
     pub expected_version: Option<u64>,
     pub message_id: Option<String>,
@@ -353,7 +356,7 @@ impl WirePublish {
             routing_key: r.routing_key.clone(),
             mandatory: r.mandatory,
             properties: r.properties.clone(),
-            payload: r.payload.to_vec(),
+            payload: r.payload.clone(),
             aggregate_id: r.aggregate_id.clone(),
             expected_version: r.expected_version,
             message_id: r.message_id.clone(),
@@ -366,7 +369,7 @@ impl WirePublish {
             routing_key: self.routing_key,
             mandatory: self.mandatory,
             properties: self.properties,
-            payload: self.payload.into(),
+            payload: self.payload,
             aggregate_id: self.aggregate_id,
             expected_version: self.expected_version,
             message_id: self.message_id,

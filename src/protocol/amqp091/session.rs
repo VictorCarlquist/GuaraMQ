@@ -86,9 +86,48 @@ fn content_frames(
     v
 }
 
+/// A delivery's method, header and body frames, serialized into one buffer.
+/// The body goes in once, straight from the event's payload: no
+/// intermediate frame copies of it.
+fn content_bytes(ch: u16, method: AMQPClass, properties: AMQPProperties, body: &[u8], frame_max: u32) -> Bytes {
+    let chunk = (frame_max as usize).saturating_sub(FRAME_OVERHEAD).max(1);
+    let frames = body.len().div_ceil(chunk);
+    let mut out = Vec::with_capacity(256 + body.len() + frames * FRAME_OVERHEAD);
+    let head = [
+        AMQPFrame::Method(ch, method),
+        AMQPFrame::Header(
+            ch,
+            AMQPContentHeader {
+                class_id: basic::CLASS_ID,
+                body_size: body.len() as u64,
+                properties,
+            },
+        ),
+    ];
+    for f in &head {
+        match cookie_factory::gen_simple(gen_frame(f), out) {
+            Ok(v) => out = v,
+            Err(e) => {
+                tracing::error!(error = ?e, frame = ?f, "falha ao serializar frame");
+                return Bytes::new();
+            }
+        }
+    }
+    for c in body.chunks(chunk) {
+        out.push(FRAME_BODY);
+        out.extend_from_slice(&ch.to_be_bytes());
+        out.extend_from_slice(&(c.len() as u32).to_be_bytes());
+        out.extend_from_slice(c);
+        out.push(FRAME_END);
+    }
+    Bytes::from(out)
+}
+
 #[allow(clippy::large_enum_variant)]
 enum Parsed {
     Frame(AMQPFrame),
+    /// A content body frame: the body is a slice of the read buffer.
+    Body(u16, Bytes),
     NeedMore,
     TooLarge(u64),
     Malformed,
@@ -109,17 +148,31 @@ fn try_parse(buf: &mut BytesMut, frame_max: u32) -> Parsed {
         return Parsed::NeedMore;
     }
     let bytes = buf.split_to(len as usize);
+    // Body frames (type 3) are sliced, not parsed: the parser would copy
+    // the body into a new Vec. Layout: type, channel u16, size u32, body, 0xCE.
+    if bytes[0] == FRAME_BODY && len >= 8 {
+        let size = u32::from_be_bytes(bytes[3..7].try_into().unwrap()) as u64;
+        if size + 8 != len || bytes[len as usize - 1] != FRAME_END {
+            return Parsed::Malformed;
+        }
+        let ch = u16::from_be_bytes(bytes[1..3].try_into().unwrap());
+        return Parsed::Body(ch, bytes.freeze().slice(7..len as usize - 1));
+    }
     match parse_frame(&bytes[..]) {
         Ok((_, f)) => Parsed::Frame(f),
         Err(_) => Parsed::Malformed,
     }
 }
 
+const FRAME_BODY: u8 = 3;
+const FRAME_END: u8 = 0xCE;
+
 async fn read_frame(rd: &mut ConnReader, buf: &mut BytesMut, frame_max: u32) -> Res<AMQPFrame> {
     loop {
         match try_parse(buf, frame_max) {
             Parsed::Frame(AMQPFrame::Heartbeat) => continue,
             Parsed::Frame(f) => return Ok(f),
+            Parsed::Body(ch, b) => return Ok(AMQPFrame::Body(ch, b.to_vec())),
             Parsed::NeedMore => {}
             Parsed::TooLarge(_) | Parsed::Malformed => {
                 return Err(End::Io(io::Error::new(
@@ -383,7 +436,52 @@ struct PendingContent {
     publish: basic::Publish,
     properties: Option<AMQPProperties>,
     body_size: u64,
-    body: Vec<u8>,
+    body: Body,
+}
+
+/// A message body as it arrives in body frames.
+#[derive(Default)]
+enum Body {
+    #[default]
+    Empty,
+    /// One frame so far: a slice of the read buffer, no copy.
+    One(Bytes),
+    /// Several frames, assembled.
+    Many(BytesMut),
+}
+
+impl Body {
+    fn received(&self) -> u64 {
+        match self {
+            Body::Empty => 0,
+            Body::One(b) => b.len() as u64,
+            Body::Many(b) => b.len() as u64,
+        }
+    }
+
+    fn push(&mut self, data: Bytes, total: u64) {
+        *self = match std::mem::take(self) {
+            Body::Empty => Body::One(data),
+            Body::One(first) => {
+                let mut buf = BytesMut::with_capacity(total as usize);
+                buf.extend_from_slice(&first);
+                buf.extend_from_slice(&data);
+                Body::Many(buf)
+            }
+            Body::Many(mut buf) => {
+                buf.extend_from_slice(&data);
+                Body::Many(buf)
+            }
+        };
+    }
+
+    fn into_bytes(self) -> Bytes {
+        match self {
+            Body::Empty => Bytes::new(),
+            Body::One(b) => b,
+            Body::Many(b) => b.freeze(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -562,6 +660,7 @@ impl Session {
         loop {
             match try_parse(buf, self.frame_max) {
                 Parsed::Frame(f) => self.on_frame(f).await?,
+                Parsed::Body(ch, b) => self.on_body(ch, b).await?,
                 Parsed::NeedMore => return Ok(()),
                 Parsed::TooLarge(n) => {
                     self.connection_error(
@@ -770,7 +869,7 @@ impl Session {
                             publish: p,
                             properties: None,
                             body_size: 0,
-                            body: Vec::new(),
+                            body: Body::Empty,
                         });
                         Ok(())
                     }
@@ -803,40 +902,46 @@ impl Session {
                     }
                 }
             }
-            AMQPFrame::Body(ch, data) => {
-                if !self.channel_usable(ch).await? {
-                    return Ok(());
-                }
-                let state = self.channels.get_mut(&ch).unwrap();
-                match &mut state.pending {
-                    Some(p) if p.properties.is_some() => {
-                        p.body.extend_from_slice(&data);
-                        if p.body.len() as u64 > p.body_size {
-                            return self
-                                .connection_error(
-                                    constants::FRAME_ERROR,
-                                    "FRAME_ERROR - corpo maior que body_size",
-                                    0,
-                                    0,
-                                )
-                                .await;
-                        }
-                        if p.body.len() as u64 == p.body_size {
-                            self.complete_publish(ch).await
-                        } else {
-                            Ok(())
-                        }
-                    }
-                    _ => {
-                        self.connection_error(
-                            constants::UNEXPECTED_FRAME,
-                            "UNEXPECTED_FRAME - content body inesperado",
+            AMQPFrame::Body(ch, data) => self.on_body(ch, Bytes::from(data)).await,
+        }
+    }
+
+    /// A content body frame. A body that fits in one frame (the common case)
+    /// is kept as the slice of the read buffer it arrived in; only bodies
+    /// split across frames are assembled into a new buffer.
+    async fn on_body(&mut self, ch: u16, data: Bytes) -> Res<()> {
+        if self.closing_since.is_some() || !self.channel_usable(ch).await? {
+            return Ok(());
+        }
+        let state = self.channels.get_mut(&ch).unwrap();
+        match &mut state.pending {
+            Some(p) if p.properties.is_some() => {
+                let received = p.body.received() + data.len() as u64;
+                if received > p.body_size {
+                    return self
+                        .connection_error(
+                            constants::FRAME_ERROR,
+                            "FRAME_ERROR - corpo maior que body_size",
                             0,
                             0,
                         )
-                        .await
-                    }
+                        .await;
                 }
+                p.body.push(data, p.body_size);
+                if received == p.body_size {
+                    self.complete_publish(ch).await
+                } else {
+                    Ok(())
+                }
+            }
+            _ => {
+                self.connection_error(
+                    constants::UNEXPECTED_FRAME,
+                    "UNEXPECTED_FRAME - content body inesperado",
+                    0,
+                    0,
+                )
+                .await
             }
         }
     }
@@ -1346,7 +1451,7 @@ impl Session {
         };
         let amqp_props = p.properties.unwrap_or_default();
         let mut props = props_from_amqp(&amqp_props);
-        let body = Bytes::from(p.body);
+        let body = p.body.into_bytes();
         let parsed: Result<PublishRequest, CoreError> = (|| {
             let aggregate_id = match props.headers.remove(control::AGGREGATE_ID) {
                 None | Some(FieldValue::Void) => None,
@@ -1503,7 +1608,7 @@ impl Session {
         state.delivery_tag += 1;
         let tag = state.delivery_tag;
         state.unacked.insert(tag, (d.queue.clone(), d.token));
-        let frames = content_frames(
+        let bytes = content_bytes(
             ch,
             AMQPClass::Basic(basic::AMQPMethod::Deliver(basic::Deliver {
                 consumer_tag: ss(&d.consumer_tag),
@@ -1516,6 +1621,70 @@ impl Session {
             &event.payload,
             self.frame_max,
         );
-        self.send(&frames).await
+        self.out.send(bytes).await.map_err(|_| End::Slow)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wire(frames: &[AMQPFrame]) -> BytesMut {
+        BytesMut::from(&encode(frames)[..])
+    }
+
+    #[test]
+    fn body_frames_are_sliced_from_the_read_buffer() {
+        let mut buf = wire(&[AMQPFrame::Body(5, b"hello".to_vec()), AMQPFrame::Body(5, Vec::new())]);
+        let base = buf.as_ptr() as usize;
+        match try_parse(&mut buf, 131072) {
+            Parsed::Body(5, b) => {
+                assert_eq!(&b[..], b"hello");
+                assert_eq!(b.as_ptr() as usize, base + 7, "a slice, not a copy");
+            }
+            _ => panic!("expected a body frame"),
+        }
+        assert!(matches!(try_parse(&mut buf, 131072), Parsed::Body(5, b) if b.is_empty()));
+        assert!(matches!(try_parse(&mut buf, 131072), Parsed::NeedMore));
+    }
+
+    #[test]
+    fn malformed_body_frames_are_rejected() {
+        let mut bad_end = wire(&[AMQPFrame::Body(1, b"abc".to_vec())]);
+        let last = bad_end.len() - 1;
+        bad_end[last] = 0;
+        assert!(matches!(try_parse(&mut bad_end, 0), Parsed::Malformed));
+        // A partial body frame waits for more bytes.
+        let full = wire(&[AMQPFrame::Body(1, b"abcdef".to_vec())]);
+        let mut part = BytesMut::from(&full[..full.len() - 2]);
+        assert!(matches!(try_parse(&mut part, 0), Parsed::NeedMore));
+    }
+
+    #[test]
+    fn bodies_assembled_from_several_frames_keep_their_bytes() {
+        let mut b = Body::Empty;
+        b.push(Bytes::from_static(b"ab"), 6);
+        assert!(matches!(b, Body::One(_)));
+        b.push(Bytes::from_static(b"cd"), 6);
+        b.push(Bytes::from_static(b"ef"), 6);
+        assert_eq!(b.received(), 6);
+        assert_eq!(&b.into_bytes()[..], b"abcdef");
+    }
+
+    #[test]
+    fn delivery_bytes_match_the_frame_encoder() {
+        let method = AMQPClass::Basic(basic::AMQPMethod::Deliver(basic::Deliver {
+            consumer_tag: ss("c"),
+            delivery_tag: 9,
+            redelivered: false,
+            exchange: ss("x"),
+            routing_key: ss("k"),
+        }));
+        let body: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        for frame_max in [4096u32, 300, 9] {
+            let fast = content_bytes(3, method.clone(), AMQPProperties::default(), &body, frame_max);
+            let reference = encode(&content_frames(3, method.clone(), AMQPProperties::default(), &body, frame_max));
+            assert_eq!(fast, reference, "frame_max {frame_max}");
+        }
     }
 }

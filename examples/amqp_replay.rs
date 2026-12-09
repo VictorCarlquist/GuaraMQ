@@ -7,8 +7,10 @@
 //!
 //! ```text
 //! cargo run --release --example amqp_replay -- \
-//!     <host:port> <exchange> <connections> <prefetch> <seconds> [queue_prefix]
+//!     <host:port> <exchange> <connections> <prefetch> <seconds> [queue_prefix] [replay_from]
 //! ```
+//! `replay_from` defaults to 1; `none` consumes the queues as they are,
+//! without binding them (a backlog filled beforehand).
 //! Prints one JSON line with the totals.
 
 use amq_protocol::frame::{AMQPFrame, frame_len, gen_frame, parse_frame};
@@ -70,7 +72,14 @@ fn method(ch: u16, m: AMQPClass) -> AMQPFrame {
     AMQPFrame::Method(ch, m)
 }
 
-async fn run_connection(addr: String, exchange: String, queue_name: String, prefetch: u16, seconds: u64) -> Res<u64> {
+async fn run_connection(
+    addr: String,
+    exchange: String,
+    queue_name: String,
+    prefetch: u16,
+    seconds: u64,
+    replay_from: Option<i64>,
+) -> Res<u64> {
     let s = TcpStream::connect(&addr).await?;
     s.set_nodelay(true)?;
     let (rd, mut wr) = s.into_split();
@@ -112,8 +121,8 @@ async fn run_connection(addr: String, exchange: String, queue_name: String, pref
     r.method().await?; // Channel.OpenOk
 
     let mut bind_args = FieldTable::default();
-    bind_args.insert(ShortString::from("x-replay-from"), AMQPValue::LongLongInt(1));
-    wr.write_all(&encode(&[
+    bind_args.insert(ShortString::from("x-replay-from"), AMQPValue::LongLongInt(replay_from.unwrap_or(1)));
+    let mut setup = vec![
         method(
             1,
             AMQPClass::Queue(queue::AMQPMethod::Declare(queue::Declare {
@@ -152,10 +161,14 @@ async fn run_connection(addr: String, exchange: String, queue_name: String, pref
                 arguments: FieldTable::default(),
             })),
         ),
-    ]))
-    .await?;
-    for _ in 0..4 {
-        r.method().await?; // DeclareOk, BindOk, QosOk, ConsumeOk
+    ];
+    if replay_from.is_none() {
+        setup.remove(1); // no Queue.Bind
+    }
+    let replies = setup.len();
+    wr.write_all(&encode(&setup)).await?;
+    for _ in 0..replies {
+        r.method().await?; // DeclareOk, [BindOk,] QosOk, ConsumeOk
     }
 
     // Ack every delivery: aggregates deliver one event at a time until it is
@@ -193,7 +206,7 @@ async fn run_connection(addr: String, exchange: String, queue_name: String, pref
 async fn main() -> Res<()> {
     let a: Vec<String> = std::env::args().collect();
     if a.len() < 6 {
-        eprintln!("usage: amqp_replay <host:port> <exchange> <connections> <prefetch> <seconds> [queue_prefix]");
+        eprintln!("usage: amqp_replay <host:port> <exchange> <connections> <prefetch> <seconds> [queue_prefix] [replay_from|none]");
         std::process::exit(2);
     }
     let (host, exchange) = (a[1].clone(), a[2].clone());
@@ -201,9 +214,14 @@ async fn main() -> Res<()> {
     let prefetch: u16 = a[4].parse()?;
     let seconds: u64 = a[5].parse()?;
     let prefix = a.get(6).cloned().unwrap_or_else(|| "replay".into());
+    let replay_from: Option<i64> = match a.get(7).map(String::as_str) {
+        None => Some(1),
+        Some("none") => None,
+        Some(n) => Some(n.parse()?),
+    };
     let started = Instant::now();
     let tasks: Vec<_> = (0..conns)
-        .map(|i| tokio::spawn(run_connection(host.clone(), exchange.clone(), format!("{prefix}-{i}"), prefetch, seconds)))
+        .map(|i| tokio::spawn(run_connection(host.clone(), exchange.clone(), format!("{prefix}-{i}"), prefetch, seconds, replay_from)))
         .collect();
     let (mut delivered, mut failed) = (0u64, 0usize);
     for (i, t) in tasks.into_iter().enumerate() {

@@ -505,6 +505,9 @@ struct LogState {
     next_offset: u64,
     /// Offset ranges whose segment is gone (see `lost_ranges.json`).
     lost: Vec<LostRange>,
+    /// Bumped by every reset: part of the batch cache key, read under this
+    /// lock together with the files a reader is about to read.
+    generation: u64,
 }
 
 impl LogState {
@@ -557,6 +560,7 @@ impl Drop for ExchangeLog {
     fn drop(&mut self) {
         // Exchange deleted or store closed: its downloads are no use to anyone.
         super::cold_cache::forget_log(self.id);
+        super::batch_cache::forget_log(self.id);
     }
 }
 
@@ -845,6 +849,7 @@ impl ExchangeLog {
                 active_len: pos,
                 next_offset,
                 lost,
+                generation: 0,
             }),
             agg_index,
             idempotency_window_ms: AtomicU64::new(window),
@@ -957,6 +962,7 @@ impl ExchangeLog {
     pub fn reset(&self, start: u64) -> Result<(), StorageError> {
         let mut w = self.writer.lock().unwrap();
         super::cold_cache::forget_log(self.id);
+        super::batch_cache::forget_log(self.id);
         let bases: Vec<u64> = list_segments(&self.dir)?.keys().copied().collect();
         let mut retired = read_retired(&self.root);
         for &b in &bases {
@@ -992,6 +998,7 @@ impl ExchangeLog {
         };
         let mut st = self.state.write().unwrap();
         st.closed.clear();
+        st.generation += 1;
         st.active_base = start;
         st.active_reader = Arc::new(File::open(&log_path)?);
         st.active_index.clear();
@@ -1555,7 +1562,7 @@ impl ExchangeLog {
             st.next_offset
         };
         let (segment_max, policy) = *self.tunables.read().unwrap();
-        let bytes = master_log::encode_batch(base, &events, self.cfg.max_batch_raw_bytes, &policy)?;
+        let (bytes, raw) = master_log::encode_batch_shared(base, &events, self.cfg.max_batch_raw_bytes, &policy)?;
         if w.len > 0 && w.len + bytes.len() as u64 > segment_max {
             self.rotate(&mut w, base)?;
         }
@@ -1578,6 +1585,8 @@ impl ExchangeLog {
             w.summary.add_new(base + i as u64, e);
         }
         let mut st = self.state.write().unwrap();
+        // Live consumers read this batch next: serve them from memory.
+        super::batch_cache::put(self.id, st.generation, base, raw);
         st.active_index.push((base, pos));
         st.active_len = w.len;
         st.next_offset = base + events.len() as u64;
@@ -1740,6 +1749,7 @@ impl ExchangeLog {
         &self,
         base: u64,
         next_base: u64,
+        generation: u64,
         cursor: &mut u64,
         limit: usize,
         out: &mut Vec<StoredEvent>,
@@ -1774,7 +1784,7 @@ impl ExchangeLog {
             .ok_or_else(|| StorageError::CorruptedLog(format!("tiered segment {base} missing in S3")))?;
         super::cold_cache::record_range_read(bytes.len() as u64);
         let buf = master_log::RangeBuf { start, bytes };
-        read_entries(&buf, end, &index[first..last], cursor, limit, out, self.cfg.max_batch_raw_bytes)?;
+        read_entries((self.id, generation), &buf, end, &index[first..last], cursor, limit, out, self.cfg.max_batch_raw_bytes)?;
         if out.len() < limit {
             // Everything before the first batch not fetched has been read.
             *cursor = (*cursor).max(index.get(last).map(|e| e.0).unwrap_or(next_base));
@@ -1817,12 +1827,13 @@ impl ExchangeLog {
                     .collect();
                 let file = st.active_reader.clone();
                 let len = st.active_len;
+                let generation = st.generation;
                 drop(st);
                 if entries.is_empty() {
                     break;
                 }
                 let before = out.len();
-                read_entries(file.as_ref(), len, &entries, &mut cursor, limit, &mut out, max_raw)?;
+                read_entries((self.id, generation), file.as_ref(), len, &entries, &mut cursor, limit, &mut out, max_raw)?;
                 if out.len() == before {
                     break;
                 }
@@ -1838,13 +1849,14 @@ impl ExchangeLog {
                     },
                 };
                 let next_base = st.segment_end(base);
+                let generation = st.generation;
                 drop(st);
                 if base >= next_base {
                     cursor = next_base;
                     continue;
                 }
                 if self.wants_range_read(base, limit - out.len())
-                    && self.range_read(base, next_base, &mut cursor, limit, &mut out)?
+                    && self.range_read(base, next_base, generation, &mut cursor, limit, &mut out)?
                 {
                     continue;
                 }
@@ -1852,6 +1864,7 @@ impl ExchangeLog {
                 let i = offset_index::locate(&seg.index, cursor);
                 let entries: Vec<(u64, u64)> = seg.index[i..].to_vec();
                 read_entries(
+                    (self.id, generation),
                     &seg.file,
                     seg.len,
                     &entries,
@@ -1869,7 +1882,12 @@ impl ExchangeLog {
     }
 }
 
+/// Reads the events of the batches at `entries` (`(base offset, position)`),
+/// from `cursor` on, up to `limit`. Batches come from the batch cache when
+/// they are there, and go into it when they are read.
+#[allow(clippy::too_many_arguments)]
 fn read_entries<R: master_log::ReadAt + ?Sized>(
+    cache: (u64, u64),
     file: &R,
     len: u64,
     entries: &[(u64, u64)],
@@ -1878,12 +1896,23 @@ fn read_entries<R: master_log::ReadAt + ?Sized>(
     out: &mut Vec<StoredEvent>,
     max_raw: u32,
 ) -> Result<(), StorageError> {
-    for &(_, pos) in entries {
+    for &(base, pos) in entries {
         if out.len() >= limit {
             break;
         }
-        match master_log::read_batch_strict(file, pos, len, max_raw)? {
-            Some((_, records, _)) => {
+        let want = limit - out.len();
+        let records = match super::batch_cache::get(cache.0, cache.1, base) {
+            Some(raw) => Some(master_log::decode_range(raw, base, *cursor, want)?),
+            None => match master_log::read_raw_range(file, pos, len, max_raw)? {
+                Some((header, raw)) => {
+                    super::batch_cache::put(cache.0, cache.1, header.base_offset, raw.clone());
+                    Some(master_log::decode_range(raw, header.base_offset, *cursor, want)?)
+                }
+                None => None,
+            },
+        };
+        match records {
+            Some(records) => {
                 for r in records {
                     if r.global_offset >= *cursor && out.len() < limit {
                         *cursor = r.global_offset + 1;
@@ -1922,7 +1951,7 @@ mod tests {
             message_id: None,
             routing_key: "k".into(),
             properties: MessageProperties::default(),
-            payload: vec![b'x'; 200],
+            payload: vec![b'x'; 200].into(),
             dead_letter_copy: false,
         }
     }
@@ -2004,6 +2033,41 @@ mod tests {
         );
         // Versions are untouched by pruning.
         assert_eq!(log.latest_version("a").unwrap(), Some(1));
+    }
+
+    #[test]
+    fn cached_batches_read_like_the_disk_and_never_outlive_a_reset() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("segments");
+        let ev_with = |agg: &str, v: u64, body: &str| NewEvent { payload: body.as_bytes().to_vec().into(), ..ev(agg, v) };
+        let expected: Vec<Vec<u8>>;
+        {
+            let (log, _) = ExchangeLog::open(&dir, cfg(MIN_SEGMENT_BYTES, 4)).unwrap();
+            for b in 0..20u64 {
+                let batch: Vec<NewEvent> =
+                    (0..5).map(|i| ev_with(&format!("a{b}-{i}"), 1, &format!("p{b}-{i}:{}", "x".repeat(300)))).collect();
+                log.append(batch).unwrap();
+            }
+            assert!(log.segment_count() > 2);
+            // Served from the batch cache (appends fill it), one event at a time.
+            let one_by_one: Vec<StoredEvent> = (1..=100).map(|o| log.read_from(o, 1).unwrap().remove(0)).collect();
+            expected = one_by_one.iter().map(|e| e.payload.to_vec()).collect();
+            assert!(expected[7].starts_with(b"p1-2:"));
+            assert_eq!(log.read_from(1, 100).unwrap().iter().map(|e| e.payload.to_vec()).collect::<Vec<_>>(), expected);
+            // Two events of one batch share its buffer.
+            let pair = log.read_from(11, 2).unwrap();
+            let gap = pair[1].payload.as_ptr() as usize - pair[0].payload.as_ptr() as usize;
+            assert!(gap < 4096, "same batch buffer");
+        }
+        // Reopened: a new log id, so every read goes to disk.
+        let (log, _) = ExchangeLog::open(&dir, cfg(MIN_SEGMENT_BYTES, 4)).unwrap();
+        let from_disk: Vec<Vec<u8>> = (1..=100).map(|o| log.read_from(o, 1).unwrap().remove(0).payload.to_vec()).collect();
+        assert_eq!(from_disk, expected);
+        // A reset reuses offsets: new events must never be answered with old batches.
+        log.reset(1).unwrap();
+        log.append((0..5).map(|i| ev_with(&format!("new{i}"), 1, &format!("new-{i}"))).collect()).unwrap();
+        let after: Vec<Vec<u8>> = log.read_from(1, 10).unwrap().iter().map(|e| e.payload.to_vec()).collect();
+        assert_eq!(after, (0..5).map(|i| format!("new-{i}").into_bytes()).collect::<Vec<_>>());
     }
 
     #[test]

@@ -513,7 +513,7 @@ impl ExchangeActor {
                 message_id: req.message_id.clone(),
                 routing_key: req.routing_key.clone(),
                 properties: req.properties.clone(),
-                payload: req.payload.to_vec(),
+                payload: req.payload.clone(),
                 dead_letter_copy: req.dead_letter_copy_version.is_some(),
             });
             accepted.push(Accepted {

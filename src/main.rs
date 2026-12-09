@@ -221,6 +221,7 @@ async fn run(mut cfg: Config) -> Result<(), String> {
     start_memory_guard(&cfg);
     configure_tiering_cache(&cfg);
     configure_io_lanes(&cfg);
+    guaramq::storage::connectors::fs_log::batch_cache::configure(cfg.batch_cache_bytes);
     if cfg.storage_backend == "postgres" {
         return run_cluster(cfg, sec).await;
     }

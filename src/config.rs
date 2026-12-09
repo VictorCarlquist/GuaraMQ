@@ -77,6 +77,8 @@ pub struct Config {
     pub replay_io_limit_mbps: u64,
     /// Dedicated threads for log, queue WAL and Raft log writes.
     pub io_write_threads: usize,
+    /// Decoded log batches kept in memory for deliveries (0 disables).
+    pub batch_cache_bytes: u64,
     /// Concurrent reads near the head of a log (0 = unlimited).
     pub io_tail_reads: usize,
     /// Concurrent historical reads: replays, lagging queues, tiered
@@ -187,6 +189,7 @@ impl Default for Config {
             storage_backend: "fs_log".into(),
             replay_io_limit_mbps: 0,
             io_write_threads: 512,
+            batch_cache_bytes: crate::storage::connectors::fs_log::batch_cache::DEFAULT_CAPACITY,
             io_tail_reads: 128,
             io_historical_reads: crate::storage::io_lanes::default_historical_reads(),
             postgres_url: String::new(),
@@ -256,6 +259,7 @@ Opções (ou variáveis GUARAMQ_<NOME>, ex.: GUARAMQ_DATA_DIR):
   --wal-snapshot-every <n>          Transições entre snapshots do WAL (10000)
   --cold-compaction-interval-ms <ms> Rodadas de compactação Zstd fria (30000; 0 desliga)
   --replay-io-limit-mbps <n>        I/O throttling de replays e downloads do S3 (0 = ilimitado)
+  --batch-cache-bytes <bytes>       Lotes do log decodificados mantidos em memória para as entregas (64 MiB; 0 desliga)
   --io-write-threads <n>            Threads dedicadas às escritas (log, WAL das filas, log do Raft) (512)
   --io-tail-reads <n>               Leituras simultâneas perto do fim do log (128; 0 = ilimitado)
   --io-historical-reads <n>         Leituras históricas simultâneas: replays, filas atrasadas, S3 (CPUs/4, mín. 1; 0 = ilimitado)
@@ -384,6 +388,7 @@ impl Config {
                 "storage-backend" => c.storage_backend = v.clone(),
                 "replay-io-limit-mbps" => c.replay_io_limit_mbps = num!(u64),
                 "io-write-threads" => c.io_write_threads = num!(usize).max(1),
+                "batch-cache-bytes" => c.batch_cache_bytes = num!(u64),
                 "io-tail-reads" => c.io_tail_reads = num!(usize),
                 "io-historical-reads" => c.io_historical_reads = num!(usize),
                 "postgres-url" => c.postgres_url = v.clone(),

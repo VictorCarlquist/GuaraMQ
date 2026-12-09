@@ -37,6 +37,7 @@ The command line wins over the environment. `guaramq --help` prints the full lis
 | `--wal-snapshot-every` (10000) | Queue state transitions between snapshots |
 | `--cold-compaction-interval-ms` (30000) | Interval of the background round that recompresses closed segments (exchanges with `x-cold-compression-codec`), and uploads them to S3. At most 4 segments per round. 0 turns the round off, uploads to S3 included (see [S3 tiering](storage.html#s3-tiering)) |
 | `--replay-io-limit-mbps` (0) | Throttle replays of history, and S3 downloads of tiered segments for reads; 0 = unlimited (see [Reading tiered history](storage.html#reading-tiered-history)) |
+| `--batch-cache-bytes` (64 MiB) | Log batches kept in memory, decompressed, for the deliveries that read them; 0 turns it off (see [Batches in memory](storage.html#batches-in-memory)) |
 | `--io-write-threads` (512) | Most threads that run only writes: log appends and fsyncs, queue WAL, Raft log; started on demand (see [Writes, live reads and history](storage.html#writes-live-reads-and-history)) |
 | `--io-tail-reads` (128) | Reads near the head of a log running at the same time: live deliveries, publish-path lookups; 0 = unlimited |
 | `--io-historical-reads` (one per 4 CPUs, at least 1) | Historical reads running at the same time: replays, queues that fell behind, tiered segments; 0 = unlimited |

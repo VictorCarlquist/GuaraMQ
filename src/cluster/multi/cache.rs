@@ -94,7 +94,7 @@ mod tests {
             message_id: None,
             routing_key: String::new(),
             properties: Default::default(),
-            payload: vec![0; n],
+            payload: vec![0; n].into(),
             dead_letter_copy: false,
         }
     }

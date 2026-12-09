@@ -13,6 +13,7 @@
 //! 4. Routing: [`exchange::router::ExchangeRouter`].
 
 pub mod admin;
+pub mod alloc_stats;
 pub mod auth;
 pub mod backup;
 pub mod cluster;
