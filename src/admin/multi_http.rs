@@ -207,6 +207,7 @@ async fn metrics(State(n): State<Arc<MultiNode>>) -> Response {
         memory::is_tripped() as u8
     );
     crate::storage::connectors::fs_log::cold_cache::write_metrics(&mut out);
+    crate::storage::io_lanes::write_metrics(&mut out);
     ([("content-type", "text/plain; version=0.0.4")], out).into_response()
 }
 

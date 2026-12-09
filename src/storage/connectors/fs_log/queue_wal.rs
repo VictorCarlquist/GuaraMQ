@@ -189,6 +189,15 @@ impl FsQueueStateStore {
             .await
             .map_err(|e| StorageError::Io(format!("tarefa de I/O falhou: {e}")))?
     }
+
+    /// WAL appends and fsyncs run on the dedicated write threads.
+    async fn write<T: Send + 'static>(
+        f: impl FnOnce() -> Result<T, StorageError> + Send + 'static,
+    ) -> Result<T, StorageError> {
+        crate::storage::io_lanes::write(f)
+            .await
+            .map_err(|e| StorageError::Io(e.to_string()))?
+    }
 }
 
 #[async_trait]
@@ -198,7 +207,7 @@ impl QueueStateStore for FsQueueStateStore {
             return Ok(());
         }
         let wals: Vec<_> = self.wals.lock().unwrap().values().cloned().collect();
-        Self::blocking(move || {
+        Self::write(move || {
             for w in wals {
                 w.lock().unwrap().file.sync_data()?;
             }
@@ -213,7 +222,7 @@ impl QueueStateStore for FsQueueStateStore {
         }
         let wal = self.wal(queue)?;
         let (every, sync) = (self.snapshot_every, self.sync_appends);
-        Self::blocking(move || wal.lock().unwrap().append(&changes, every, sync)).await
+        Self::write(move || wal.lock().unwrap().append(&changes, every, sync)).await
     }
 
     async fn load_recovered_state(&self, queue: &str) -> Result<QueueRecoveredState, StorageError> {

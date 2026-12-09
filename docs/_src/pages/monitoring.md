@@ -21,6 +21,9 @@ Scrape `http://<broker>:8080/metrics`. The ones worth a dashboard:
 | `broker_disk_usage_pct`, `broker_disk_circuit_breaker_tripped` | Disk |
 | `broker_tiering_cache_bytes`, `broker_tiering_cache_segments`, `broker_tiering_cache_capacity_bytes` | Tiered segments downloaded and kept for reads, and `--tiering-cache-bytes` (see [Reading tiered history](storage.html#reading-tiered-history)) |
 | `broker_tiering_downloads_total`, `broker_tiering_range_reads_total`, `broker_tiering_downloaded_bytes_total`, `broker_tiering_cache_hits_total` | Reads of tiered history: whole segments downloaded, range requests, bytes from S3, and reads served by the cache |
+| `broker_storage_reads_in_flight{lane}`, `broker_storage_reads_waiting{lane}`, `broker_storage_read_permits{lane}` | Storage reads running and waiting for a permit, and the lane's budget; `lane` is `tail` or `historical` (see [Writes, live reads and history](storage.html#writes-live-reads-and-history)) |
+| `broker_storage_read_wait_seconds{lane}`, `broker_storage_reads_total{lane}` | Histogram of the time reads waited for a permit, and reads since start |
+| `broker_storage_writes_in_flight`, `broker_storage_write_threads`, `broker_storage_writes_total`, `broker_storage_write_queue_seconds` | Writes running on the dedicated threads, their number, writes since start, and a histogram of the time a write waited for a thread |
 | `broker_memory_anon_rss_bytes`, `broker_memory_high_watermark_bytes`, `broker_memory_circuit_breaker_tripped` | Memory (see [Memory](queues.html#memory)) |
 | `broker_leader_epoch` | Current leadership epoch |
 | `broker_raft_group_leader`, `broker_raft_group_term`, `broker_raft_groups_led` | Raft groups |

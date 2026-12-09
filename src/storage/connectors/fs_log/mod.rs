@@ -21,6 +21,7 @@ pub use queue_wal::FsQueueStateStore;
 use segment_manager::{ExchangeLog, MAX_SEGMENT_BYTES, MIN_SEGMENT_BYTES, SegmentConfig};
 
 use crate::storage::fs_name;
+use crate::storage::io_lanes::{self, Lane};
 use crate::storage::traits::{
     AggregateSnapshot, AppendReceipt, EventLogStore, ExchangeStorageOptions, MessageHit,
     MessageKey, NewEvent, StorageError, StoredEvent, TopologySnapshot, TopologyStore,
@@ -113,6 +114,25 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| StorageError::Io(format!("tarefa de I/O falhou: {e}")))?
 }
 
+/// Writes run on the dedicated write threads (see `io_lanes`).
+async fn write<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, StorageError> + Send + 'static,
+) -> Result<T, StorageError> {
+    io_lanes::write(f).await.map_err(|e| StorageError::Io(e.to_string()))?
+}
+
+/// Reads wait for a permit of their lane (see `io_lanes`).
+async fn read<T: Send + 'static>(
+    lane: Lane,
+    f: impl FnOnce() -> Result<T, StorageError> + Send + 'static,
+) -> Result<T, StorageError> {
+    io_lanes::read(lane, f).await.map_err(|e| StorageError::Io(e.to_string()))?
+}
+
+/// Aggregate reads up to this many events are point lookups (the publish
+/// path reads one event to check idempotency): they use the tail lane.
+const SMALL_AGGREGATE_READ: usize = 16;
+
 #[async_trait]
 impl EventLogStore for FsLogStore {
     async fn sync_all(&self) -> Result<(), StorageError> {
@@ -120,7 +140,7 @@ impl EventLogStore for FsLogStore {
             return Ok(());
         }
         let logs: Vec<Arc<ExchangeLog>> = self.logs.read().unwrap().values().cloned().collect();
-        blocking(move || logs.iter().try_for_each(|l| l.sync())).await
+        write(move || logs.iter().try_for_each(|l| l.sync())).await
     }
 
     async fn open_exchange(
@@ -207,7 +227,9 @@ impl EventLogStore for FsLogStore {
                 break;
             }
             let budget = max_segments - total;
-            total += blocking(move || {
+            // Bulk background work: it takes a historical permit, so it
+            // competes with replays and never with the write path.
+            total += read(Lane::Historical, move || {
                 // Cold layer first (Zstd), then tiering of old segments to S3.
                 let compacted = log.compact_cold(budget)?;
                 let tiered = log.tier_segments(budget.saturating_sub(compacted).max(1))?;
@@ -235,7 +257,7 @@ impl EventLogStore for FsLogStore {
         batch: Vec<NewEvent>,
     ) -> Result<Vec<AppendReceipt>, StorageError> {
         let log = self.log(exchange)?;
-        blocking(move || log.append(batch)).await
+        write(move || log.append(batch)).await
     }
 
     async fn read_from(
@@ -245,7 +267,8 @@ impl EventLogStore for FsLogStore {
         limit: usize,
     ) -> Result<Vec<StoredEvent>, StorageError> {
         let log = self.log(exchange)?;
-        blocking(move || log.read_from(from_offset, limit)).await
+        let lane = if log.reads_tail(from_offset) { Lane::Tail } else { Lane::Historical };
+        read(lane, move || log.read_from(from_offset, limit)).await
     }
 
     async fn latest_version(
@@ -255,7 +278,7 @@ impl EventLogStore for FsLogStore {
     ) -> Result<Option<u64>, StorageError> {
         let log = self.log(exchange)?;
         let agg = aggregate_id.to_string();
-        blocking(move || log.latest_version(&agg)).await
+        read(Lane::Tail, move || log.latest_version(&agg)).await
     }
 
     async fn latest_global_offset(&self, exchange: &str) -> Result<u64, StorageError> {
@@ -264,7 +287,7 @@ impl EventLogStore for FsLogStore {
 
     async fn truncate_before(&self, exchange: &str, before: u64) -> Result<u64, StorageError> {
         let log = self.log(exchange)?;
-        blocking(move || log.truncate_before(before)).await
+        write(move || log.truncate_before(before)).await
     }
 
     async fn log_start(&self, exchange: &str) -> Result<u64, StorageError> {
@@ -273,7 +296,7 @@ impl EventLogStore for FsLogStore {
 
     async fn reset_log(&self, exchange: &str, start: u64) -> Result<(), StorageError> {
         let log = self.log(exchange)?;
-        blocking(move || log.reset(start)).await
+        write(move || log.reset(start)).await
     }
 
     async fn segment_sizes(&self, exchange: &str) -> Result<Vec<(u64, u64, u64)>, StorageError> {
@@ -287,7 +310,7 @@ impl EventLogStore for FsLogStore {
     async fn seed_versions(&self, exchange: &str, versions: &[(String, u64)]) -> Result<(), StorageError> {
         let log = self.log(exchange)?;
         let versions = versions.to_vec();
-        blocking(move || log.seed_versions(&versions)).await
+        write(move || log.seed_versions(&versions)).await
     }
 
     async fn storage_health(
@@ -302,7 +325,7 @@ impl EventLogStore for FsLogStore {
         exchange: &str,
     ) -> Result<crate::storage::traits::StorageHealth, StorageError> {
         let log = self.log(exchange)?;
-        blocking(move || log.accept_data_loss()).await
+        write(move || log.accept_data_loss()).await
     }
 
     async fn find_message_ids(
@@ -316,7 +339,7 @@ impl EventLogStore for FsLogStore {
         }
         let log = self.log(exchange)?;
         let keys = keys.to_vec();
-        blocking(move || log.find_message_ids(&keys, window_ms)).await
+        read(Lane::Tail, move || log.find_message_ids(&keys, window_ms)).await
     }
 
     async fn read_aggregate(
@@ -328,7 +351,8 @@ impl EventLogStore for FsLogStore {
     ) -> Result<Vec<StoredEvent>, StorageError> {
         let log = self.log(exchange)?;
         let agg = aggregate_id.to_string();
-        blocking(move || log.read_aggregate(&agg, from_version, limit)).await
+        let lane = if limit <= SMALL_AGGREGATE_READ { Lane::Tail } else { Lane::Historical };
+        read(lane, move || log.read_aggregate(&agg, from_version, limit)).await
     }
 
     async fn save_snapshot(
@@ -339,7 +363,7 @@ impl EventLogStore for FsLogStore {
     ) -> Result<(), StorageError> {
         let log = self.log(exchange)?;
         let agg = aggregate_id.to_string();
-        blocking(move || log.save_snapshot(&agg, &snapshot)).await
+        write(move || log.save_snapshot(&agg, &snapshot)).await
     }
 
     async fn load_snapshot(
@@ -349,7 +373,7 @@ impl EventLogStore for FsLogStore {
     ) -> Result<Option<AggregateSnapshot>, StorageError> {
         let log = self.log(exchange)?;
         let agg = aggregate_id.to_string();
-        blocking(move || log.load_snapshot(&agg)).await
+        read(Lane::Tail, move || log.load_snapshot(&agg)).await
     }
 }
 

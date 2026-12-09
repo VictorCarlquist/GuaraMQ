@@ -107,6 +107,18 @@ impl RaftLog {
             .await
             .map_err(io_err)?
     }
+
+    /// Log writes (append, truncate, purge, vote) run on the dedicated write
+    /// threads, never behind reads on the shared blocking pool.
+    async fn write<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&RaftLog) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        let me = self.clone();
+        crate::storage::io_lanes::write(move || f(&me))
+            .await
+            .map_err(|e| io::Error::other(e.to_string()))?
+    }
 }
 
 impl RaftLogReader<TypeConfig> for RaftLog {
@@ -174,14 +186,14 @@ impl RaftLogStorage<TypeConfig> for RaftLog {
 
     async fn save_vote(&mut self, vote: &VoteOf<TypeConfig>) -> Result<(), io::Error> {
         let vote = *vote;
-        self.blocking(move |me| me.put_meta("vote", &vote)).await
+        self.write(move |me| me.put_meta("vote", &vote)).await
     }
 
     async fn save_committed(
         &mut self,
         committed: Option<LogIdOf<TypeConfig>>,
     ) -> Result<(), io::Error> {
-        self.blocking(move |me| me.put_meta("committed", &committed))
+        self.write(move |me| me.put_meta("committed", &committed))
             .await
     }
 
@@ -207,7 +219,7 @@ impl RaftLogStorage<TypeConfig> for RaftLog {
             .map(|e| Ok((e.index(), super::wire::encode(&e)?)))
             .collect::<io::Result<_>>()?;
         let res = self
-            .blocking(move |me| {
+            .write(move |me| {
                 // Immediate durability: fsync before acknowledging the append.
                 let tx = me.db.begin_write().map_err(io_err)?;
                 {
@@ -236,7 +248,7 @@ impl RaftLogStorage<TypeConfig> for RaftLog {
         last_log_id: Option<LogIdOf<TypeConfig>>,
     ) -> Result<(), io::Error> {
         let from = last_log_id.map(|l| l.index() + 1).unwrap_or(0);
-        self.blocking(move |me| {
+        self.write(move |me| {
             let tx = me.db.begin_write().map_err(io_err)?;
             tx.open_table(LOG)
                 .map_err(io_err)?
@@ -248,7 +260,7 @@ impl RaftLogStorage<TypeConfig> for RaftLog {
     }
 
     async fn purge(&mut self, log_id: LogIdOf<TypeConfig>) -> Result<(), io::Error> {
-        self.blocking(move |me| {
+        self.write(move |me| {
             me.put_meta("purged", &Some(log_id))?;
             let tx = me.db.begin_write().map_err(io_err)?;
             tx.open_table(LOG)

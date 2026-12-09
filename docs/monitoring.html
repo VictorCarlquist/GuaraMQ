@@ -116,6 +116,18 @@
 <td>Reads of tiered history: whole segments downloaded, range requests, bytes from S3, and reads served by the cache</td>
 </tr>
 <tr>
+<td><code>broker_storage_reads_in_flight{lane}</code>, <code>broker_storage_reads_waiting{lane}</code>, <code>broker_storage_read_permits{lane}</code></td>
+<td>Storage reads running and waiting for a permit, and the lane's budget; <code>lane</code> is <code>tail</code> or <code>historical</code> (see <a href="storage.html#writes-live-reads-and-history">Writes, live reads and history</a>)</td>
+</tr>
+<tr>
+<td><code>broker_storage_read_wait_seconds{lane}</code>, <code>broker_storage_reads_total{lane}</code></td>
+<td>Histogram of the time reads waited for a permit, and reads since start</td>
+</tr>
+<tr>
+<td><code>broker_storage_writes_in_flight</code>, <code>broker_storage_write_threads</code>, <code>broker_storage_writes_total</code>, <code>broker_storage_write_queue_seconds</code></td>
+<td>Writes running on the dedicated threads, their number, writes since start, and a histogram of the time a write waited for a thread</td>
+</tr>
+<tr>
 <td><code>broker_memory_anon_rss_bytes</code>, <code>broker_memory_high_watermark_bytes</code>, <code>broker_memory_circuit_breaker_tripped</code></td>
 <td>Memory (see <a href="queues.html#memory">Memory</a>)</td>
 </tr>
