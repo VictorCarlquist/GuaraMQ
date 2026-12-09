@@ -143,7 +143,7 @@ fn decode_event(exchange_offset: u64, bytes: &[u8]) -> Result<StoredEvent, Stora
         message_id: r.message_id,
         routing_key: r.routing_key,
         properties: r.properties,
-        payload: r.payload,
+        payload: r.payload.into(),
         dead_letter_copy: r.dead_letter_copy,
     })
 }
@@ -475,7 +475,7 @@ impl EventLogStore for KvEventLog {
                             message_id: ev.message_id,
                             routing_key: ev.routing_key,
                             properties: ev.properties,
-                            payload: ev.payload,
+                            payload: ev.payload.to_vec(),
                             dead_letter_copy: ev.dead_letter_copy,
                         };
                         let bytes = postcard::to_stdvec(&rec).map_err(codec_err)?;

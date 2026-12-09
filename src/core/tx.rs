@@ -150,7 +150,7 @@ impl Broker {
             message_id: Some(id.to_string()),
             routing_key: kind.to_string(),
             properties: MessageProperties::default(),
-            payload,
+            payload: payload.into(),
             dead_letter_copy: false,
         };
         let r = self.inner.events.append(TX_LOG, vec![ev]).await?;
@@ -277,7 +277,7 @@ impl Broker {
             Err(e) => return Err(e.into()),
         };
         let mut from = ev.log_start(TX_LOG).await.unwrap_or(1);
-        let mut intents: BTreeMap<u64, (String, Vec<u8>)> = BTreeMap::new();
+        let mut intents: BTreeMap<u64, (String, bytes::Bytes)> = BTreeMap::new();
         let mut closed: std::collections::HashSet<String> = Default::default();
         while from <= head {
             let page = ev.read_from(TX_LOG, from, 1024).await?;

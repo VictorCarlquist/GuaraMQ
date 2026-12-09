@@ -1,4 +1,4 @@
-//! Serde codec for event payloads (`Vec<u8>`).
+//! Serde codec for event payloads (`Bytes` or `Vec<u8>`).
 //!
 //! Binary formats (postcard) get raw bytes — the same wire layout postcard
 //! uses for a byte sequence, so stored data is unchanged. Human-readable
@@ -98,12 +98,13 @@ impl<'de> Visitor<'de> for PayloadVisitor {
     }
 }
 
-pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-    if d.is_human_readable() {
+pub fn deserialize<'de, D: Deserializer<'de>, T: From<Vec<u8>>>(d: D) -> Result<T, D::Error> {
+    let v = if d.is_human_readable() {
         d.deserialize_any(PayloadVisitor)
     } else {
         d.deserialize_bytes(PayloadVisitor)
-    }
+    }?;
+    Ok(T::from(v))
 }
 
 #[cfg(test)]
@@ -140,5 +141,16 @@ mod tests {
         );
         let back: E = postcard::from_bytes(&postcard::to_stdvec(&e).unwrap()).unwrap();
         assert_eq!(back, e);
+        // A `Bytes` field has the very same encodings as a `Vec<u8>` one.
+        #[derive(Serialize, Deserialize, PartialEq, Debug)]
+        struct B {
+            #[serde(with = "super")]
+            payload: bytes::Bytes,
+        }
+        let b = B { payload: bytes::Bytes::from_static(b"hello world") };
+        assert_eq!(serde_json::to_string(&b).unwrap(), json);
+        assert_eq!(postcard::to_stdvec(&b).unwrap(), postcard::to_stdvec(&e).unwrap());
+        assert_eq!(serde_json::from_str::<B>(legacy).unwrap(), b);
+        assert_eq!(postcard::from_bytes::<B>(&postcard::to_stdvec(&e).unwrap()).unwrap(), b);
     }
 }

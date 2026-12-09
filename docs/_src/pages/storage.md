@@ -124,6 +124,16 @@ The cache is watched with the `broker_tiering_*` metrics (see [Monitoring](monit
 
 Retention deletes whole segments, including their copy on S3 (see [Retention](retention.html)).
 
+### Batches in memory
+
+The log stores events in batches, up to thousands of events per write under load, while a queue delivers one event at a time. A delivery would otherwise read, check and decompress the whole batch again for each event.
+
+**Recent batches stay in memory, decompressed.** An append keeps the batch it just wrote, so consumers that keep up never read the disk. A read keeps the batch it had to fetch, so the next deliveries from it find it there. The events of one batch share its buffer: a delivery passes a slice of it to the socket, without copying the body.
+
+**`--batch-cache-bytes` (64 MiB) bounds it for the whole broker**, across all exchanges, least recently used batches out first. A batch larger than a quarter of the budget is not kept. `0` turns the cache off: every read goes to the log files, as before.
+
+The cache is lost on restart, which loses nothing: the log is the source of truth. Watch it with the `broker_batch_cache_*` metrics (see [Monitoring](monitoring.html)): hits well below deliveries mean consumers read history, or the budget is too small for the exchanges in use.
+
 ### Writes, live reads and history
 
 A replay of a large history reads as fast as the machine allows. Without limits, a few dozen replays can take the CPU and the I/O threads that publishing needs. GuaraMQ keeps three lanes apart:

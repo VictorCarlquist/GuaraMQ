@@ -11,7 +11,6 @@ use crate::core::message::control;
 use crate::core::value::FieldValue;
 use crate::exchange::ExchangeMsg;
 use crate::storage::traits::EventLogStore;
-use bytes::Bytes;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot};
@@ -159,7 +158,7 @@ async fn publish_copy(
             .unwrap_or_else(|| ev.routing_key.clone()),
         mandatory: false,
         properties,
-        payload: Bytes::from(ev.payload),
+        payload: ev.payload,
         aggregate_id: (!lane).then(|| job.aggregate_id.clone()),
         expected_version: None,
         message_id: ev.message_id.clone(),

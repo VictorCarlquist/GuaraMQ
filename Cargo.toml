@@ -43,3 +43,7 @@ tempfile = "3.27.0"
 [build-dependencies]
 protox = "0.10"
 tonic-prost-build = "0.14"
+
+[features]
+# Counts heap allocations and exposes them at /metrics (benchmarks only).
+alloc-stats = []

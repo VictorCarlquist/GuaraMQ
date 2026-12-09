@@ -57,7 +57,7 @@ fn main() {
                         message_id: None,
                         routing_key: "evento.criado".into(),
                         properties: Default::default(),
-                        payload: br#"{"tipo":"criado","valor":1}"#.to_vec(),
+                        payload: bytes::Bytes::from_static(br#"{"tipo":"criado","valor":1}"#),
                         dead_letter_copy: false,
                     })
                     .collect();

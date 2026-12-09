@@ -145,6 +145,10 @@
 <td>Throttle replays of history, and S3 downloads of tiered segments for reads; 0 = unlimited (see <a href="storage.html#reading-tiered-history">Reading tiered history</a>)</td>
 </tr>
 <tr>
+<td><code>--batch-cache-bytes</code> (64 MiB)</td>
+<td>Log batches kept in memory, decompressed, for the deliveries that read them; 0 turns it off (see <a href="storage.html#batches-in-memory">Batches in memory</a>)</td>
+</tr>
+<tr>
 <td><code>--io-write-threads</code> (512)</td>
 <td>Most threads that run only writes: log appends and fsyncs, queue WAL, Raft log; started on demand (see <a href="storage.html#writes-live-reads-and-history">Writes, live reads and history</a>)</td>
 </tr>

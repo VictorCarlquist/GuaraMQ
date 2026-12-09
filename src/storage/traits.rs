@@ -6,6 +6,7 @@ use crate::core::command::ExchangeKind;
 use crate::core::message::MessageProperties;
 use crate::core::value::HeaderMap;
 use async_trait::async_trait;
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use thiserror::Error;
@@ -62,8 +63,9 @@ pub struct NewEvent {
     pub message_id: Option<String>,
     pub routing_key: String,
     pub properties: MessageProperties,
+    /// Shared, immutable bytes: cloning never copies the body.
     #[serde(with = "crate::storage::payload_serde")]
-    pub payload: Vec<u8>,
+    pub payload: Bytes,
     /// Copy routed to a dead-letter exchange: keeps the original version but
     /// does not take part in the aggregate's version control.
     pub dead_letter_copy: bool,
@@ -79,8 +81,10 @@ pub struct StoredEvent {
     pub message_id: Option<String>,
     pub routing_key: String,
     pub properties: MessageProperties,
+    /// A slice of the batch buffer it was read from: events read together
+    /// share that buffer, and nothing is copied on the way to the consumer.
     #[serde(with = "crate::storage::payload_serde")]
-    pub payload: Vec<u8>,
+    pub payload: Bytes,
     pub dead_letter_copy: bool,
 }
 
