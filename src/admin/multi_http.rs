@@ -17,7 +17,7 @@
 
 use crate::cluster::multi::node::MultiNode;
 use crate::cluster::multi::placement;
-use crate::admin::dashboard::DashboardBackend;
+use crate::admin::dashboard::{DashboardBackend, is_internal_exchange, is_listed_exchange};
 use crate::cluster::multi::bus::{AdminOp, AdminResult};
 use crate::core::CoreError;
 use crate::core::api::BrokerApi;
@@ -380,6 +380,7 @@ impl DashboardBackend for MultiBackend {
     async fn overview(&self) -> serde_json::Value {
         let n = &self.0;
         let mut exchanges = Vec::new();
+        let mut internal_exchanges = Vec::new();
         let mut queues = Vec::new();
         for slot in &n.slots {
             let Ok(topo) = slot.local.topology.load().await else { continue };
@@ -396,7 +397,7 @@ impl DashboardBackend for MultiBackend {
                         state = h.state;
                     }
                 }
-                exchanges.push(json!({
+                let entry = json!({
                     "name": e.name,
                     "kind": e.kind.to_string(),
                     "durable": e.durable,
@@ -406,7 +407,12 @@ impl DashboardBackend for MultiBackend {
                     "storage": state,
                     "group": slot.id,
                     "leader": leader,
-                }));
+                });
+                if is_internal_exchange(&e.name) {
+                    internal_exchanges.push(entry);
+                } else {
+                    exchanges.push(entry);
+                }
             }
             for q in &topo.queues {
                 let metrics = n.router.queue_metrics(&q.name).await;
@@ -441,6 +447,7 @@ impl DashboardBackend for MultiBackend {
             "node_id": n.me,
             "groups": groups_json(n),
             "exchanges": exchanges,
+            "internal_exchanges": internal_exchanges,
             "queues": queues,
         })
     }
@@ -496,7 +503,7 @@ impl DashboardBackend for MultiBackend {
         let mut heads = Vec::new();
         for slot in &n.slots {
             let Ok(topo) = slot.local.topology.load().await else { continue };
-            for e in topo.exchanges.iter().filter(|e| !e.name.contains('~')) {
+            for e in topo.exchanges.iter().filter(|e| is_listed_exchange(&e.name, false)) {
                 let mut head = 0;
                 for p in physical_of(n, &e.name).await.unwrap_or_else(|_| vec![e.name.clone()]) {
                     head += slot.local.events.latest_global_offset(&p).await.unwrap_or(0);
