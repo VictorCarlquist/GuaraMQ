@@ -17,7 +17,7 @@ use crate::core::error::CoreError;
 use crate::core::value::{arg_string, arg_u64};
 use crate::exchange::router::BindingFilter;
 use crate::storage::traits::{
-    EventLogStore, QueueDef, QueueRecoveredState, QueueStateChange, QueueStateStore,
+    EventLogStore, QueueDef, QueueRecoveredState, QueueStateChange, QueueStateStore, StorageError,
 };
 use dlq::{DeadLetterJob, DlqPolicy, ExchangeResolver};
 use engine::{DispatchMode, Effect, PageRequest, QueueConfig, QueueEngine, QueueStats};
@@ -32,6 +32,9 @@ use tokio::time::Instant;
 
 const MAX_MSGS_PER_TURN: usize = 512;
 const REPLAY_PAGE: usize = 512;
+/// How long a queue that lost its group's leadership waits for the broker's
+/// fence before falling back to fail-stop.
+const FENCE_GRACE: Duration = Duration::from_secs(10);
 
 /// Event pointer in a queue (zero payload duplication).
 /// Durable identity of a delivery (what an ack persists), recorded in
@@ -368,6 +371,7 @@ pub fn spawn(
         sweeper_interval: rt.sweeper_interval,
         replay_throttle: rt.replay_throttle.clone(),
         shutdown: None,
+        leadership_lost: None,
         filters: initial.filters,
         purge_replies: Vec::new(),
     };
@@ -388,6 +392,10 @@ struct QueueActor {
     sweeper_interval: Duration,
     replay_throttle: Arc<crate::storage::IoThrottle>,
     shutdown: Option<oneshot::Sender<u32>>,
+    /// Set when the replicated store refused a write because another node
+    /// leads the group now: the queue stops taking effect and waits for
+    /// `QueueMsg::Fence` (see `persist`).
+    leadership_lost: Option<Instant>,
     /// Binding filters per exchange, kept up to date by `Bound`/`Unbound`.
     filters: HashMap<String, Vec<BindingFilter>>,
     /// `queue.purge` replies held until the purged part of the backlog that
@@ -416,14 +424,21 @@ impl QueueActor {
                 _ = tick.tick() => {
                     self.engine.on_tick(Instant::now());
                     ticked = true;
+                    if self.leadership_lost.is_some_and(|since| since.elapsed() >= FENCE_GRACE) {
+                        // The node lost the group but nothing fenced this
+                        // broker: do not keep a queue that can neither persist
+                        // nor step down.
+                        tracing::error!(queue = %self.name, "leadership lost and no fence arrived; stopping the broker (fail-stop)");
+                        std::process::exit(70);
+                    }
                 }
             }
-            if self.shutdown.is_none() {
+            if self.serving() {
                 self.engine.dispatch(Instant::now());
             }
             self.engine.maybe_checkpoint(ticked);
             self.flush(post).await;
-            if self.shutdown.is_none() {
+            if self.serving() {
                 self.page_backlog();
             }
             if !self.purge_replies.is_empty() && !self.engine.discarding() {
@@ -648,14 +663,36 @@ impl QueueActor {
         }
     }
 
-    async fn persist(&self, changes: Vec<QueueStateChange>) {
+    /// Neither shutting down nor waiting for the fence after a leadership loss.
+    fn serving(&self) -> bool {
+        self.shutdown.is_none() && self.leadership_lost.is_none()
+    }
+
+    /// Makes `changes` durable before any external effect of the turn.
+    /// Returns `false` once the group's leadership is lost: the caller then
+    /// drops the turn's effects.
+    async fn persist(&mut self, changes: Vec<QueueStateChange>) -> bool {
+        if self.leadership_lost.is_some() {
+            return false;
+        }
         if changes.is_empty() {
-            return;
+            return true;
         }
         let mut attempt = 0;
         loop {
             match self.state.apply(&self.name, changes.clone()).await {
-                Ok(()) => return,
+                Ok(()) => return true,
+                Err(StorageError::NotLeader) => {
+                    // Raft refused the write: another node leads the group
+                    // now (a balancing move, an election). Retrying cannot
+                    // succeed, and exiting would take down every other group
+                    // this node serves. The new leader recovers the committed
+                    // state and redelivers what these changes would have
+                    // acked (at-least-once); this queue waits for the fence.
+                    tracing::warn!(queue = %self.name, "leadership lost while persisting the queue state; waiting for the fence");
+                    self.leadership_lost = Some(Instant::now());
+                    return false;
+                }
                 Err(e) if attempt < 3 => {
                     attempt += 1;
                     tracing::error!(queue = %self.name, error = %e, attempt, "falha ao gravar queue_state.wal; repetindo");
@@ -692,7 +729,12 @@ impl QueueActor {
                     Effect::DeadLetter(j) => jobs.push(j),
                 }
             }
-            self.persist(persists).await;
+            if !self.persist(persists).await {
+                // Nothing of this turn may take effect: no delivery, reply or
+                // DLQ copy may rest on state that was not persisted. Dropped
+                // replies fail their callers.
+                return;
+            }
             if let Some(post) = post.take() {
                 for p in post {
                     p();

@@ -64,12 +64,17 @@ def still_local(b):
 
 
 def wait_tiered(b, at_least=3):
+    # Decide and assert on the same sample: tiering keeps running after
+    # `at_least` markers exist, so a fresh look could catch the next segment
+    # in its marker-written/.log-not-yet-removed window.
     deadline = time.time() + 20
-    while time.time() < deadline and (len(segs(b, "s3")) < at_least or still_local(b)):
+    while True:
+        markers, local = segs(b, "s3"), still_local(b)
+        if (len(markers) >= at_least and not local) or time.time() > deadline:
+            break
         time.sleep(0.2)
-    markers = segs(b, "s3")
     assert len(markers) >= at_least, "old closed segments must be tiered"
-    assert not still_local(b), "local copy removed only after verified upload"
+    assert not local, "local copy removed only after verified upload"
     return markers
 
 

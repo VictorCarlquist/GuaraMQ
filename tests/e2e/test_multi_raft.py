@@ -261,6 +261,94 @@ def test_consumer_follows_the_group_leader_transparently(multi3):
     conn.close()
 
 
+def test_leadership_moves_with_acks_in_flight_keep_every_node_up():
+    """Handing a group to another node while its queue is persisting acks
+    must only fence the old leader's broker: the process keeps serving its
+    other groups (no fail-stop), and the consumer keeps going on the new
+    leader without seeing the move."""
+    c = MultiCluster(3, extra=("--raft-balance-interval-ms", "0"))
+    try:
+        g = 0
+        leaders = c.leaders()
+        entry = next(n for n in c.nodes if n is not leaders[g])
+        t = c.tag_for(entry, g)
+        conn = connect_retry(entry)
+        ch = conn.channel()
+        declare_group(ch, t)
+        published, errors, stop = set(), [], threading.Event()
+
+        def producer():
+            pconn, pch, i = None, None, 0
+            while not stop.is_set():
+                try:
+                    if pch is None:
+                        pconn = connect_retry(entry)
+                        pch = pconn.channel()
+                        pch.confirm_delivery()
+                    body = f"m{i}"
+                    # One aggregate per message: a retry is idempotent (expected version).
+                    publish(pch, f"{{{t}}}.log", "k", body.encode(), agg=body, expected=0)
+                    published.add(body)
+                    i += 1
+                except Exception as e:
+                    # Leadership moving: reconnect and retry the same message.
+                    errors.append(repr(e))
+                    try:
+                        pconn.close()
+                    except Exception:
+                        pass
+                    pconn, pch = None, None
+                    time.sleep(0.1)
+            if pconn is not None:
+                pconn.close()
+
+        received, cancelled = set(), []
+        ch.add_on_cancel_callback(lambda *_: cancelled.append(1))
+        ch.basic_qos(prefetch_count=50)
+
+        def on_msg(chan, method, props, body):
+            received.add(body.decode())
+            chan.basic_ack(method.delivery_tag)
+
+        def pump(seconds):
+            end = time.time() + seconds
+            while time.time() < end:
+                conn.process_data_events(time_limit=0.1)
+
+        ch.basic_consume(f"{{{t}}}.q", on_msg)
+        th = threading.Thread(target=producer, daemon=True)
+        th.start()
+        for _ in range(4):
+            # Traffic flows for a while, then the group moves under it.
+            pump(1.5)
+            cur = c.leaders()[g]
+            to = next(n for n in c.nodes if n is not cur)
+            status, body = cur.http(f"/admin/groups/{g}/transfer-leader/{to.raft_id}", method="POST", body={})
+            assert status == 200, body
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                pump(0.3)
+                try:
+                    if c.leaders(timeout=1)[g] is to:
+                        break
+                except AssertionError:
+                    pass
+        stop.set()
+        th.join(timeout=30)
+        deadline = time.time() + 30
+        while not published <= received and time.time() < deadline:
+            pump(0.2)
+        dead = [n.raft_id for n in c.nodes if n.proc.poll() is not None]
+        assert not dead, f"nodes {dead} exited: " + "".join(c.by_id(i).log()[-2000:] for i in dead)
+        assert not any("fail-stop" in n.log() for n in c.nodes), "a leadership move must not fail-stop the node"
+        assert len(published) > 50, f"the producer kept publishing: {errors[-3:]}"
+        assert published <= received, f"{len(published - received)} published messages never delivered"
+        assert not cancelled, "the consumer followed the leader transparently"
+        conn.close()
+    finally:
+        c.close()
+
+
 def test_partition_of_one_group_is_isolated(multi3):
     leaders = multi3.leaders()
     g_part = 1
@@ -382,7 +470,10 @@ def test_shared_raft_log_batches_groups_and_survives_a_full_crash():
     the whole cluster is killed mid-round, every confirmed event is back, in
     order, and no group holds another group's events."""
     groups = 6
-    c = MultiCluster(3, groups=groups)
+    # No leader balancing: a group moving during the final drain would
+    # redeliver an event whose ack was in flight (at-least-once), which this
+    # test would mistake for a duplicate in the recovered log.
+    c = MultiCluster(3, groups=groups, extra=("--raft-balance-interval-ms", "0"))
     try:
         c.leaders()
         entry = c.nodes[0]
