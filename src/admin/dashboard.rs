@@ -39,6 +39,20 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const UI: &str = include_str!("ui/index.html");
+
+/// Internal exchanges (e.g. the `amq.gmq.tx` transaction intent log) are
+/// broker machinery, not user topology: the console lists them separately
+/// from user exchanges and excludes them from the counters. The default
+/// exchange (`""`) holds user events and is not internal.
+pub(crate) fn is_internal_exchange(name: &str) -> bool {
+    name.starts_with("amq.gmq.")
+}
+
+/// A logical exchange shown in the console: not a physical partition
+/// (`name~pN`) and, unless `internal` is set, not broker-internal.
+pub(crate) fn is_listed_exchange(name: &str, internal: bool) -> bool {
+    !name.contains('~') && is_internal_exchange(name) == internal
+}
 const MAX_LIMIT: usize = 500;
 const DEFAULT_SCAN: usize = 20_000;
 const MAX_SCAN: usize = 500_000;
@@ -521,6 +535,7 @@ impl DashboardBackend for BrokerBackend {
         let topo = b.topology().await;
         let metrics = b.all_queue_metrics();
         let mut exchanges = Vec::new();
+        let mut internal_exchanges = Vec::new();
         for e in topo.exchanges.iter().filter(|e| !e.name.contains('~')) {
             let physical = b.physical_exchanges(&e.name);
             let mut head = 0;
@@ -535,7 +550,7 @@ impl DashboardBackend for BrokerBackend {
                     .unwrap_or_else(|| "healthy".into());
                 json!(worst)
             });
-            exchanges.push(json!({
+            let entry = json!({
                 "name": e.name,
                 "kind": e.kind.to_string(),
                 "durable": e.durable,
@@ -543,7 +558,12 @@ impl DashboardBackend for BrokerBackend {
                 "partitions": physical.len(),
                 "head": head,
                 "storage": health,
-            }));
+            });
+            if is_internal_exchange(&e.name) {
+                internal_exchanges.push(entry);
+            } else {
+                exchanges.push(entry);
+            }
         }
         let queues: Vec<Value> = topo
             .queues
@@ -580,6 +600,7 @@ impl DashboardBackend for BrokerBackend {
             "leader_epoch": b.leader_epoch(),
             "groups": [],
             "exchanges": exchanges,
+            "internal_exchanges": internal_exchanges,
             "queues": queues,
         })
     }
@@ -618,7 +639,7 @@ impl DashboardBackend for BrokerBackend {
         let b = &self.0;
         let topo = b.topology().await;
         let mut heads = Vec::new();
-        for e in topo.exchanges.iter().filter(|e| !e.name.contains('~')) {
+        for e in topo.exchanges.iter().filter(|e| is_listed_exchange(&e.name, false)) {
             let mut head = 0;
             for p in b.physical_exchanges(&e.name) {
                 head += b.event_store().latest_global_offset(&p).await.unwrap_or(0);
@@ -626,5 +647,26 @@ impl DashboardBackend for BrokerBackend {
             heads.push((e.name.clone(), head));
         }
         (b.all_queue_metrics(), heads)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_internal_exchange, is_listed_exchange};
+
+    #[test]
+    fn internal_exchanges_are_separated_from_user_exchanges() {
+        assert!(is_internal_exchange("amq.gmq.tx"));
+        assert!(!is_internal_exchange(""));
+        assert!(!is_internal_exchange("amq.direct"));
+        assert!(!is_internal_exchange("orders"));
+
+        assert!(is_listed_exchange("orders", false));
+        assert!(is_listed_exchange("", false));
+        assert!(!is_listed_exchange("amq.gmq.tx", false));
+        assert!(is_listed_exchange("amq.gmq.tx", true));
+        // Physical partitions are never listed, internal or not.
+        assert!(!is_listed_exchange("orders~p0", false));
+        assert!(!is_listed_exchange("amq.gmq.tx~p0", true));
     }
 }

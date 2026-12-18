@@ -141,6 +141,13 @@ def test_overview_includes_default_exchange(broker):
     assert len(default) == 1, "default exchange must stay in /admin/overview"
     assert default[0]["storage"] == "healthy"
     assert "one.x" in [e["name"] for e in ov["exchanges"]]
+    # The transaction intent log is broker-internal: kept out of the user
+    # exchange list (and its counters), but its storage state stays visible.
+    assert "amq.gmq.tx" not in [e["name"] for e in ov["exchanges"]]
+    internal = [e for e in ov["internal_exchanges"] if e["name"] == "amq.gmq.tx"]
+    assert len(internal) == 1 and internal[0]["storage"] == "healthy"
+    latest = get(broker, "/admin/stats/latest")
+    assert "amq.gmq.tx" not in latest["exchanges"]
 
 
 def test_partitioned_exchange_and_overview(broker):

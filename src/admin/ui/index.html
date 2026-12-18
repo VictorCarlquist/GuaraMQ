@@ -404,18 +404,22 @@ function exchangesView() {
     setModeChip(o);
     const multi = o.mode === "multi-raft";
     const rate = (n) => { const r = (latest.exchanges || {})[n]; return r && r.publish != null ? fmtVal(r.publish, "/s") : "—"; };
-    $("#app").innerHTML = `
-      <h1>Exchanges <span class="chip">${fmt(o.exchanges.length)}</span></h1>
-      <div class="panel tablewrap"><table>
-        <thead><tr><th>Name</th><th>Type</th><th class="num">Partitions</th><th class="num">Events (head)</th><th class="num">Publish</th><th>Integrity</th>${multi ? "<th>Group</th><th>Leader</th>" : ""}<th>Arguments</th></tr></thead>
-        <tbody>${o.exchanges.map((x) => `
+    const row = (x) => `
           <tr class="click" data-href="#/x/${enc(x.name)}">
             <td><strong>${esc(x.name || "(default)")}</strong></td><td>${esc(x.kind)}</td>
             <td class="num">${fmt(x.partitions)}</td><td class="num">${fmt(x.head)}</td><td class="num">${rate(x.name)}</td>
             <td>${stateBadge(x.storage || "healthy")}</td>
             ${multi ? `<td>${esc(x.group)}</td><td>${esc(x.leader ?? "—")}</td>` : ""}
-            <td class="muted mono">${esc(x.arguments)}</td></tr>`).join("") || `<tr><td colspan="9" class="empty">No exchanges</td></tr>`}</tbody>
+            <td class="muted mono">${esc(x.arguments)}</td></tr>`;
+    const table = (list, empty) => `<div class="panel tablewrap"><table>
+        <thead><tr><th>Name</th><th>Type</th><th class="num">Partitions</th><th class="num">Events (head)</th><th class="num">Publish</th><th>Integrity</th>${multi ? "<th>Group</th><th>Leader</th>" : ""}<th>Arguments</th></tr></thead>
+        <tbody>${list.map(row).join("") || `<tr><td colspan="9" class="empty">${empty}</td></tr>`}</tbody>
       </table></div>`;
+    const internal = o.internal_exchanges || [];
+    $("#app").innerHTML = `
+      <h1>Exchanges <span class="chip">${fmt(o.exchanges.length)}</span></h1>
+      ${table(o.exchanges, "No exchanges")}
+      ${internal.length ? `<details><summary class="muted">Internal exchanges (${fmt(internal.length)})</summary>${table(internal, "No internal exchanges")}</details>` : ""}`;
     document.querySelectorAll("tr[data-href]").forEach((tr) => (tr.onclick = () => (location.hash = tr.dataset.href)));
   }
   return { load, refresh: load };
@@ -525,7 +529,7 @@ function exchangeView(name, openOffset, openPartition) {
     drawXCharts();
     try {
       const o = await api("/admin/overview");
-      const x = o.exchanges.find((e) => e.name === name);
+      const x = [...o.exchanges, ...(o.internal_exchanges || [])].find((e) => e.name === name);
       kind = x ? x.kind : "";
       if (kind) $("#xkind").textContent = kind;
       const bound = (o.queues || []).flatMap((q) => q.bindings.filter((b) => b.exchange === name).map((b) => ({ q: q.name, b })));
