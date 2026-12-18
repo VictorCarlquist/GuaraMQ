@@ -162,6 +162,38 @@ impl Router {
     }
 
     /// The broker serving group `g`, waiting (bounded) for an election.
+    /// Metrics of `queue` from the leader of its group: `Ok(None)` when the
+    /// queue does not exist, `Err` while its group has no reachable leader.
+    pub async fn queue_metrics_checked(&self, queue: &str) -> Result<Option<QueueMetricsSnapshot>, CoreError> {
+        let g = self.placement.group_of(queue);
+        match self.target(g).await? {
+            Target::Local(b) => Ok(b.queue_metrics(queue)),
+            Target::Remote(node) => {
+                let id = self.bus.next_id();
+                match self
+                    .bus
+                    .request(node, id, BusReq::Metrics { id, group: g, queue: queue.into() })
+                    .await
+                {
+                    // A node answers `None` for an unknown queue and also
+                    // when it no longer leads the group: only the former
+                    // is "not found".
+                    Ok(BusMsg::Metrics { metrics: None, .. }) if self.slot(g).current_leader() != Some(node) => {
+                        Err(CoreError::NotLeader(format!("raft group {g}: leader changed")))
+                    }
+                    Ok(BusMsg::Metrics { metrics, .. }) => Ok(metrics),
+                    _ => Err(CoreError::NotLeader(format!("raft group {g}: leader unreachable"))),
+                }
+            }
+        }
+    }
+
+    /// Live metrics of `queue` when this node leads its group (updated in
+    /// place, with a change notification).
+    pub fn local_queue_metrics(&self, queue: &str) -> Option<Arc<crate::queue::metrics::QueueMetrics>> {
+        self.slot(self.placement.group_of(queue)).leader_broker()?.queue_metrics_handle(queue)
+    }
+
     async fn target(&self, g: GroupId) -> Result<Target, CoreError> {
         let deadline = Instant::now() + self.leader_wait;
         loop {
@@ -641,21 +673,7 @@ impl BrokerApi for Arc<Router> {
     }
 
     async fn queue_metrics(&self, queue: &str) -> Option<QueueMetricsSnapshot> {
-        let g = self.placement.group_of(queue);
-        match self.target(g).await.ok()? {
-            Target::Local(b) => b.queue_metrics(queue),
-            Target::Remote(node) => {
-                let id = self.bus.next_id();
-                match self
-                    .bus
-                    .request(node, id, BusReq::Metrics { id, group: g, queue: queue.into() })
-                    .await
-                {
-                    Ok(BusMsg::Metrics { metrics, .. }) => metrics,
-                    _ => None,
-                }
-            }
-        }
+        self.queue_metrics_checked(queue).await.ok().flatten()
     }
 
     /// Remote deliveries carry their event (parked in the cache); otherwise

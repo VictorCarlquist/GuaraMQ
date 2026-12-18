@@ -568,8 +568,14 @@ floors carried by the manifest.
   storage integrity (`/admin/exchanges/{x}/storage`), and the RabbitMQ management API subset used by
   KEDA's `rabbitmq` scaler.
 - **Admin (Multi-Raft):** `/admin/cluster` (per group: leader, term, role, log/applied index; cache
-  and router counters), `/admin/placement/{name}`, `/keda/queues/{name}` from any node, `/metrics`,
-  manual leadership transfer.
+  and router counters), `/admin/placement/{name}`, `/metrics`, manual leadership transfer, and the
+  KEDA endpoints (`/keda/queues/{name}`, the `rabbitmq` scaler subset) from any node.
+- **KEDA gRPC scaler** (`admin/keda_grpc.rs`) reads a `QueueSource`: the local broker (single node;
+  in single-group Raft and lease modes followers forward the port to the leader) or the Multi-Raft
+  router, which asks the leader of the queue's group. `StreamIsActive` waits for the queue's change
+  notification where this node holds its live metrics, and polls them every 250 ms elsewhere, so a
+  stream follows its group's leadership. Without a leader the scalers answer `UNAVAILABLE`/503,
+  never 0.
 - **Console (`/ui`):** a single-page dashboard embedded in the binary, backed by
   `admin/dashboard.rs` (`DashboardBackend`, implemented by `Broker` and by the Multi-Raft node).
   Every view is read-only: the **log browser** reads any position of a log in either direction, by
@@ -664,8 +670,6 @@ What the numbers say:
   no key compaction yet.
 - **Inter-node traffic is not encrypted** (Raft RPCs, broker bus) and the KEDA gRPC scaler has no
   authentication: keep them on an internal network.
-- **KEDA gRPC scaler** is served in single-group and lease modes; Multi-Raft exposes the HTTP
-  scaler endpoint on every node.
 - **Exclusive queues** do not survive a leader change of their group (as in RabbitMQ when the
   owning node fails).
 - **No downgrade after the shared Raft log.** Once a node runs a version with the shared log (§7),

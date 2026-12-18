@@ -89,7 +89,7 @@
 <h2 id="partial-replicas">Partial replicas<a class="anchor" href="#partial-replicas" title="Permanent link">#</a></h2>
 <p>By default every node replicates every group. With <code>--raft-replicas R</code>, each group is created on R nodes only, and a node still serves groups it does not replicate (it finds the leader through the others). Groups can grow or shrink later, see <a href="membership.html">Membership and resync</a>.</p>
 <h2 id="admin">Admin<a class="anchor" href="#admin" title="Permanent link">#</a></h2>
-<p><code>/admin/cluster</code> shows each group: leader, term, role of this node, log and applied indexes, replicas. Every node answers <code>/keda/queues/{queue}</code> and <code>/metrics</code>.</p></article>
+<p><code>/admin/cluster</code> shows each group: leader, term, role of this node, log and applied indexes, replicas. Every node answers <code>/metrics</code> and the <a href="monitoring.html#keda">KEDA</a> scalers (<code>/keda/queues/{queue}</code>, <code>/api/queues/{vhost}/{queue}</code> and gRPC on <code>--grpc-addr</code>) for queues of every group.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/multi-raft.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="raft.html"><span>Previous</span>Raft</a><a class="next" href="membership.html"><span>Next</span>Membership and resync</a></nav>
   </main>

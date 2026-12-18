@@ -1131,6 +1131,19 @@ async fn run_multi_raft(mut cfg: Config, sec: Security) -> Result<(), String> {
     tokio::spawn(async move {
         let _ = guaramq::admin::multi_http::run(admin, m2, admin_auth, https).await;
     });
+    if !cfg.grpc_addr.is_empty() {
+        // KEDA External Scaler on every node: each queue's metrics come
+        // from the leader of its group.
+        let grpc = TcpListener::bind(&cfg.grpc_addr)
+            .await
+            .map_err(|e| format!("bind {}: {e}", cfg.grpc_addr))?;
+        let router = multi.router.clone();
+        tokio::spawn(async move {
+            if let Err(e) = guaramq::admin::keda_grpc::run(grpc, router).await {
+                tracing::error!(error = %e, "KEDA gRPC server stopped");
+            }
+        });
+    }
     tracing::info!(node = me, groups, "multi-raft node started");
     shutdown_signal().await;
     tracing::info!("termination signal: stopping multi-raft node");

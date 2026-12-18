@@ -44,4 +44,4 @@ By default every node replicates every group. With `--raft-replicas R`, each gro
 
 ## Admin
 
-`/admin/cluster` shows each group: leader, term, role of this node, log and applied indexes, replicas. Every node answers `/keda/queues/{queue}` and `/metrics`.
+`/admin/cluster` shows each group: leader, term, role of this node, log and applied indexes, replicas. Every node answers `/metrics` and the [KEDA](monitoring.html#keda) scalers (`/keda/queues/{queue}`, `/api/queues/{vhost}/{queue}` and gRPC on `--grpc-addr`) for queues of every group.

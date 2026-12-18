@@ -89,7 +89,7 @@
 <h2 id="partial-replicas">Réplicas parciais<a class="anchor" href="#partial-replicas" title="Permanent link">#</a></h2>
 <p>Por padrão, todo nó replica todo grupo. Com <code>--raft-replicas R</code>, cada grupo é criado em só R nós, e um nó continua atendendo os grupos que não replica (ele encontra o líder pelos outros). Os grupos podem crescer ou diminuir depois, veja <a href="membership.html">Membros e ressincronização</a>.</p>
 <h2 id="admin">Administração<a class="anchor" href="#admin" title="Permanent link">#</a></h2>
-<p><code>/admin/cluster</code> mostra cada grupo: líder, termo, papel deste nó, índices do log e aplicados, réplicas. Todo nó responde <code>/keda/queues/{queue}</code> e <code>/metrics</code>.</p></article>
+<p><code>/admin/cluster</code> mostra cada grupo: líder, termo, papel deste nó, índices do log e aplicados, réplicas. Todo nó responde <code>/metrics</code> e os scalers do <a href="monitoring.html#keda">KEDA</a> (<code>/keda/queues/{queue}</code>, <code>/api/queues/{vhost}/{queue}</code> e gRPC em <code>--grpc-addr</code>) para filas de todos os grupos.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/multi-raft.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="raft.html"><span>Anterior</span>Raft</a><a class="next" href="membership.html"><span>Próxima</span>Membros e ressincronização</a></nav>
   </main>

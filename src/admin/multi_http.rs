@@ -5,7 +5,8 @@
 //! | `GET /health` | `ok` |
 //! | `GET /admin/cluster` | Per group: leader, term, role, log/applied index; event cache and router counters |
 //! | `GET /admin/placement/{name}` | Hash tag, owning group and its current leader |
-//! | `GET /keda/queues/{name}` | Queue metrics from the owning group's leader (any node answers) |
+//! | `GET /keda/queues/{name}` | Queue metrics from the owning group's leader (any node answers; 404 unknown queue, 503 no leader) |
+//! | `GET /api/queues/{vhost}/{name}` | The same, in the RabbitMQ management format KEDA's `rabbitmq` scaler reads |
 //! | `GET /metrics` | Prometheus: group leadership/terms, cache, router, queues led here |
 //! | `POST /admin/groups/{g}/transfer-leader/{node}` | Manual leadership hand-over (sent to the group leader) |
 //! | `POST /admin/queues/{q}/redrive` | DLQ redrive on the owning group's leader (`{"aggregate_id": ...}` optional) |
@@ -44,6 +45,7 @@ pub async fn run(
         .route("/admin/cluster", get(cluster))
         .route("/admin/placement/{name}", get(placement_of))
         .route("/keda/queues/{name}", get(keda_queue))
+        .route("/api/queues/{vhost}/{name}", get(rabbitmq_queue))
         .route("/metrics", get(metrics))
         .route("/admin/groups/{g}/transfer-leader/{to}", post(transfer))
         .route("/admin/queues/{q}/redrive", post(redrive))
@@ -125,11 +127,40 @@ async fn placement_of(State(n): State<Arc<MultiNode>>, Path(name): Path<String>)
 }
 
 async fn keda_queue(State(n): State<Arc<MultiNode>>, Path(name): Path<String>) -> Response {
-    match n.router.queue_metrics(&name).await {
-        Some(m) => Json(m).into_response(),
-        None => (
+    match n.router.queue_metrics_checked(&name).await {
+        Ok(Some(m)) => Json(m).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({"error": format!("fila '{name}' não encontrada")}))).into_response(),
+        // Never 0 without a leader: KEDA keeps the current replica count.
+        Err(e) => (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": format!("fila '{name}' indisponível (sem líder ou inexistente)")})),
+            Json(json!({"error": format!("fila '{name}' indisponível: {e}")})),
+        )
+            .into_response(),
+    }
+}
+
+/// The subset of the RabbitMQ management API that KEDA's `rabbitmq` scaler
+/// reads, as on a single node (`messages_ready` = active aggregates).
+async fn rabbitmq_queue(State(n): State<Arc<MultiNode>>, Path((vhost, name)): Path<(String, String)>) -> Response {
+    match n.router.queue_metrics_checked(&name).await {
+        Ok(Some(m)) => Json(json!({
+            "name": name,
+            "vhost": vhost,
+            "messages_ready": m.active_aggregates,
+            "messages": m.active_aggregates,
+            "messages_unacknowledged": m.in_flight,
+            "consumers": m.consumers,
+            "message_stats": {"publish_details": {"rate": 0.0}},
+        }))
+        .into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "Object Not Found", "reason": "Not Found"})),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "Service Unavailable", "reason": e.to_string()})),
         )
             .into_response(),
     }

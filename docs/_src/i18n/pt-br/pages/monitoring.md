@@ -56,6 +56,8 @@ spec:
 
 Para escalar a partir de zero na hora, use o gRPC External Scaler na porta 9090 (`type: external-push`, `scalerAddress: guaramq:9090`, `queue: billing`). O scaler `rabbitmq` do KEDA também funciona: o GuaraMQ responde o subconjunto da API de gerenciamento do RabbitMQ que ele usa (`/api/queues/{vhost}/{name}`), com `messages_ready` informando os agregados ativos.
 
+Os três funcionam em todos os modos. Num cluster Raft ou Multi-Raft, aponte o KEDA para qualquer nó: a resposta vem do líder do grupo da fila. Enquanto um grupo está sem líder, os scalers respondem com erro (`UNAVAILABLE` ou 503), nunca com 0, então o KEDA mantém o número atual de réplicas.
+
 ## Saúde {#health}
 
 `GET /health` responde `ok` e não pede login. Use-o nas liveness probes.

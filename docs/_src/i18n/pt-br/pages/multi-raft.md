@@ -1,4 +1,4 @@
-<!-- source: 497a248cf1a0 -->
+<!-- source: 26af336e7d91 -->
 # Multi-Raft {#multi-raft}
 
 Com um grupo Raft, um nó (o líder) faz toda a escrita. O Multi-Raft divide os dados em N grupos, cada um um shard completo (topologia, logs, estado das filas) com o próprio líder, e espalha os líderes entre os nós.
@@ -45,4 +45,4 @@ Por padrão, todo nó replica todo grupo. Com `--raft-replicas R`, cada grupo é
 
 ## Administração {#admin}
 
-`/admin/cluster` mostra cada grupo: líder, termo, papel deste nó, índices do log e aplicados, réplicas. Todo nó responde `/keda/queues/{queue}` e `/metrics`.
+`/admin/cluster` mostra cada grupo: líder, termo, papel deste nó, índices do log e aplicados, réplicas. Todo nó responde `/metrics` e os scalers do [KEDA](monitoring.html#keda) (`/keda/queues/{queue}`, `/api/queues/{vhost}/{queue}` e gRPC em `--grpc-addr`) para filas de todos os grupos.
