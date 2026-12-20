@@ -298,6 +298,25 @@ def test_passive_declares(broker):
     conn.close()
 
 
+def test_passive_exchange_declare_ignores_the_type(broker):
+    """A passive declare only checks existence: the Java client's
+    `exchangeDeclarePassive` (used by PerfTest `--predeclared`) sends an
+    empty type, and a different type is no mismatch either."""
+    conn = broker.connect()
+    ch = conn.channel()
+    ch.exchange_declare("x.passiva", "topic", durable=True, arguments={"x-require-aggregate-id": False})
+    ch.exchange_declare("x.passiva", "", passive=True)
+    ch.exchange_declare("x.passiva", "direct", passive=True)
+    with pytest.raises(ChannelClosedByBroker) as e:
+        ch.exchange_declare("x.nao.existe", "", passive=True)
+    assert e.value.reply_code == 404
+    ch = conn.channel()
+    with pytest.raises(ChannelClosedByBroker) as e:
+        ch.exchange_declare("x.sem.tipo", "", durable=True)
+    assert e.value.reply_code == 406
+    conn.close()
+
+
 def test_server_named_exclusive_queue(broker):
     conn = broker.connect()
     ch = conn.channel()

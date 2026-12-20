@@ -1025,7 +1025,11 @@ impl Session {
         let conn = self.conn_id;
         let result: Result<Option<AMQPClass>, CoreError> = match method {
             AMQPClass::Exchange(exchange::AMQPMethod::Declare(d)) => {
-                match ExchangeKind::parse(d.kind.as_str()) {
+                // A passive declare only checks that the exchange exists and
+                // its type is ignored (clients such as the Java one's
+                // `exchangeDeclarePassive` send an empty type).
+                let kind = ExchangeKind::parse(d.kind.as_str()).or(d.passive.then_some(ExchangeKind::Direct));
+                match kind {
                     None => Err(CoreError::PreconditionFailed(format!(
                         "tipo de exchange inválido: '{}'",
                         d.kind
