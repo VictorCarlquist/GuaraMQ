@@ -15,7 +15,20 @@ pub mod raft_storage;
 pub mod raft_wal;
 pub mod wire;
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClusterMode {
+    SingleNode,
+    Postgres,
+    Raft,
+    MultiRaft,
+}
+
 pub trait LeadershipCoordinator: Send + Sync {
+    fn cluster_mode(&self) -> ClusterMode {
+        ClusterMode::SingleNode
+    }
+
     /// Current leadership term (strictly greater than any previous term
     /// for this resource).
     fn leader_epoch(&self) -> u64;

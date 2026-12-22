@@ -61,7 +61,9 @@ Lag per partition, who owns each partition, and buttons to move a group's positi
 
 ## Cluster
 
-Raft groups, leaders, terms, log and applied indexes, and the replicas of each group (see [Multi-Raft](multi-raft.html)).
+On a single node, with a PostgreSQL lease or in [Raft](raft.html), the page shows the mode, the node serving the request, the leader and its epoch. Followers forward admin requests to the leader. In Raft the epoch is the term, and the members table shows voters, learners and their addresses.
+
+In [Multi-Raft](multi-raft.html), the page shows each group's leader, term, log and applied indexes, and replicas.
 
 ## Login
 

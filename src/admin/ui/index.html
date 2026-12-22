@@ -43,6 +43,7 @@ h2 { font-size: 15px; margin: 18px 0 8px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; box-shadow: var(--shadow); }
 .card .k { color: var(--muted); font-size: 12px; }
 .card .v { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.cluster .v { overflow-wrap: anywhere; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
 .tablewrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
@@ -459,6 +460,9 @@ function bindingText(b) {
   return `${b.exchange || "(default)"} → ${b.arguments && b.arguments.includes("x-match") ? "headers" : b.key}${args}`;
 }
 function card(k, v) { return `<div class="card"><div class="k">${esc(k)}</div><div class="v">${typeof v === "number" ? fmt(v) : esc(v)}</div></div>`; }
+function table(head, rows, empty) {
+  return `<div class="tablewrap"><table><thead><tr>${head}</tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td colspan="20" class="empty">${esc(empty)}</td></tr>`}</tbody></table></div>`;
+}
 
 // ---------------------------------------------------------------------------
 // Exchange: log browser
@@ -680,9 +684,6 @@ function queueView(name, tab) {
     if (st.tab !== "msgs") render();
     else if (!$("#tab").innerHTML) render();
   }
-  function table(head, rows, empty) {
-    return `<div class="tablewrap"><table><thead><tr>${head}</tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td colspan="20" class="empty">${esc(empty)}</td></tr>`}</tbody></table></div>`;
-  }
   function render() {
     document.querySelectorAll("#tabs button[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === st.tab));
     const d = st.data;
@@ -774,6 +775,15 @@ function queueView(name, tab) {
 // Cluster
 // ---------------------------------------------------------------------------
 function clusterView() {
+  function membersTable(m) {
+    const rows = Object.entries(m.nodes).map(([id, peer]) => {
+      const role = m.voters.includes(Number(id)) ? "Voter" : m.learners.includes(Number(id)) ? "Learner" : "—";
+      return `<tr><td>${esc(id)}${Number(id) === m.leader ? " " + badge("leader", "info") : ""}</td><td>${role}</td>
+        ${[peer.raft, peer.amqp, peer.admin, peer.grpc].map((addr) => `<td class="mono">${esc(addr || "—")}</td>`).join("")}</tr>`;
+    });
+    return `<h2>Members</h2><div class="panel">${table(
+      "<th>Node</th><th>Role</th><th>Raft</th><th>AMQP</th><th>Admin</th><th>gRPC</th>", rows, "No members")}</div>`;
+  }
   async function load() {
     let c;
     try { c = await api("/admin/cluster"); } catch (e) { return fail(e); }
@@ -787,7 +797,17 @@ function clusterView() {
           <td>${(g.voters || []).map((v) => esc("node " + v)).join(", ") || "—"}${g.replicated_here === false ? " " + badge("not replicated here", "mute") : ""}</td></tr>`).join("")}</tbody></table></div>
         <h2>Router</h2><pre>${esc(pretty(c.router))}</pre>`;
     } else {
-      $("#app").innerHTML = `<h1>Cluster</h1><div class="panel"><div class="body" style="padding:14px"><pre>${esc(pretty(c))}</pre></div></div>`;
+      const mode = { "single-node": "Single node", postgres: "PostgreSQL lease", raft: "Single-group Raft" }[c.mode] ?? c.mode ?? "Unknown mode";
+      let members = "";
+      if (c.mode === "raft") {
+        try { members = membersTable((await api("/admin/cluster/members")).members); }
+        catch (e) { members = `<div class="banner warn">Could not load Raft members: ${esc(e.message)}</div>`; }
+      }
+      if (current && current.load !== load) return;
+      $("#app").innerHTML = `<h1>Cluster · ${esc(mode)}</h1>
+        <div class="cards cluster">${card("Serving node", c.node_id ?? c.leader_node_id ?? "—")}
+          ${card("Leader", c.leader_node_id ?? "no leader")}${card(c.mode === "raft" ? "Leader epoch (term)" : "Leader epoch", c.leader_epoch ?? "—")}</div>
+        ${members}`;
     }
   }
   return { load, refresh: load };

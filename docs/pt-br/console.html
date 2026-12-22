@@ -93,7 +93,8 @@
 <p>Lag por partição, quem é dono de cada partição e botões para mover a posição de um grupo ou apagá-lo (veja <a href="streams.html">Streams</a>).</p>
 <p><img alt="A página de grupos de consumidores" class="shot" loading="lazy" src="../assets/screens/consumer-groups.png" /></p>
 <h2 id="cluster">Cluster<a class="anchor" href="#cluster" title="Permanent link">#</a></h2>
-<p>Grupos Raft, líderes, termos, índices do log e aplicados, e as réplicas de cada grupo (veja <a href="multi-raft.html">Multi-Raft</a>).</p>
+<p>Em nó único, com lease do PostgreSQL ou em <a href="raft.html">Raft</a>, a página mostra o modo, o nó que atende a requisição, o líder e sua época. Os seguidores encaminham as requisições de administração para o líder. No Raft, a época é o termo, e a tabela de membros mostra os votantes, os learners e seus endereços.</p>
+<p>No <a href="multi-raft.html">Multi-Raft</a>, a página mostra o líder, o termo, os índices do log e aplicados e as réplicas de cada grupo.</p>
 <h2 id="login">Login<a class="anchor" href="#login" title="Permanent link">#</a></h2>
 <p>Com <code>--users-file</code>, o console pede login. Usuários <code>monitoring</code> podem olhar; usuários <code>administrator</code> também podem fazer redrive, purge e mover grupos de consumidores (veja <a href="security.html">Segurança</a>).</p>
 <p>Os dados vêm da mesma <a href="admin-api.html">API HTTP de administração</a> que você pode usar em scripts.</p></article>

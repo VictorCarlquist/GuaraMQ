@@ -3,6 +3,7 @@
 //! | Route | Description |
 //! |------|-----------|
 //! | `GET /health` | Liveness |
+//! | `GET /admin/cluster` | Mode, serving node, leader and epoch (Raft term in single-group Raft) |
 //! | `GET /keda/queues/{name}` | `{"queue","active_aggregates","in_flight","quarantined",...}` |
 //! | `GET /metrics` | Prometheus gauges per queue |
 //! | `GET /api/queues/{vhost}/{name}` | RabbitMQ API emulation for legacy KEDA `rabbitmq` scalers (`messages_ready` = `active_aggregates`) |
@@ -397,7 +398,14 @@ async fn configure_exchange(
 }
 
 async fn cluster_info(State(b): State<Broker>) -> Response {
-    Json(json!({"leader_node_id": b.node_id(), "leader_epoch": b.leader_epoch()})).into_response()
+    // Lease and single-group Raft followers proxy admin requests to the leader.
+    Json(json!({
+        "mode": b.cluster_mode(),
+        "node_id": b.node_id(),
+        "leader_node_id": b.node_id(),
+        "leader_epoch": b.leader_epoch(),
+    }))
+    .into_response()
 }
 
 /// Emulates RabbitMQ's management API so legacy KEDA `rabbitmq` triggers work

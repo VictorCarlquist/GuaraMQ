@@ -1,4 +1,4 @@
-<!-- source: 7ba411921526 -->
+<!-- source: 75e1c32cbf11 -->
 # API HTTP de administração {#admin-http-api}
 
 Tudo o que o [console web](console.html) faz passa por esta API, na porta de administração (8080). Com `--users-file`, ela pede login HTTP Basic: usuários `monitoring` podem chamar `GET`, usuários `administrator` podem chamar tudo (veja [Segurança](security.html)). Requisições e respostas são JSON.
@@ -114,7 +114,7 @@ curl localhost:8080/admin/exchanges/accounts/aggregates/acc-7
 
 | Rota | O quê |
 |---|---|
-| `GET /admin/cluster` | Líder e época; no Multi-Raft, cada grupo com líder, termo, índices e réplicas |
+| `GET /admin/cluster` | Modo (`single-node`, `postgres` ou `raft`), nó que atende a requisição, líder e época (o termo do Raft); no Multi-Raft, cada grupo com líder, termo, índices e réplicas |
 | `GET /admin/cluster/members` | Membros do Raft: líder, votantes, learners, operações em andamento |
 | `POST /admin/cluster/members` | Adiciona um nó: `{"node_id", "raft", "amqp", "admin", "grpc"}` (responde 202) |
 | `DELETE /admin/cluster/members/{id}` | Remove um nó (recusado sem uma maioria viva) |

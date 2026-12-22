@@ -22,7 +22,7 @@ done
 Connect to any node: the ones that are not the leader forward AMQP and admin traffic to the leader.
 
 ```bash
-curl localhost:8081/admin/cluster        # {"leader_node_id": "1", "leader_epoch": 1}
+curl localhost:8081/admin/cluster        # {"mode": "raft", "node_id": "1", "leader_node_id": "1", "leader_epoch": 2}
 ```
 
 ## How it behaves
