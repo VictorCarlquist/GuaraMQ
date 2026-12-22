@@ -93,7 +93,8 @@
 <p>Lag per partition, who owns each partition, and buttons to move a group's position or delete it (see <a href="streams.html">Streams</a>).</p>
 <p><img alt="The consumer groups page" class="shot" loading="lazy" src="assets/screens/consumer-groups.png" /></p>
 <h2 id="cluster">Cluster<a class="anchor" href="#cluster" title="Permanent link">#</a></h2>
-<p>Raft groups, leaders, terms, log and applied indexes, and the replicas of each group (see <a href="multi-raft.html">Multi-Raft</a>).</p>
+<p>On a single node, with a PostgreSQL lease or in <a href="raft.html">Raft</a>, the page shows the mode, the node serving the request, the leader and its epoch. Followers forward admin requests to the leader. In Raft the epoch is the term, and the members table shows voters, learners and their addresses.</p>
+<p>In <a href="multi-raft.html">Multi-Raft</a>, the page shows each group's leader, term, log and applied indexes, and replicas.</p>
 <h2 id="login">Login<a class="anchor" href="#login" title="Permanent link">#</a></h2>
 <p>With <code>--users-file</code>, the console asks for a login. <code>monitoring</code> users can look; <code>administrator</code> users can also redrive, purge and move consumer groups (see <a href="security.html">Security</a>).</p>
 <p>The data comes from the same <a href="admin-api.html">Admin HTTP API</a> you can use from scripts.</p></article>

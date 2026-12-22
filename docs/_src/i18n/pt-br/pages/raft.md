@@ -1,4 +1,4 @@
-<!-- source: 158ee3c75f4f -->
+<!-- source: 7f8c21e3c0e6 -->
 # Raft {#raft}
 
 Um cluster de 3 ou 5 nós, cada um com o próprio armazenamento local, replicado com Raft. Sem banco de dados externo.
@@ -23,7 +23,7 @@ done
 Conecte-se a qualquer nó: os que não são o líder encaminham o tráfego AMQP e de administração para o líder.
 
 ```bash
-curl localhost:8081/admin/cluster        # {"leader_node_id": "1", "leader_epoch": 1}
+curl localhost:8081/admin/cluster        # {"mode": "raft", "node_id": "1", "leader_node_id": "1", "leader_epoch": 2}
 ```
 
 ## Como ele se comporta {#how-it-behaves}

@@ -8,7 +8,7 @@ use super::command::{
 };
 use super::error::CoreError;
 use super::value::{FieldValue, HeaderMap, arg_bool, arg_string, arg_u64};
-use crate::cluster::LeadershipCoordinator;
+use crate::cluster::{ClusterMode, LeadershipCoordinator};
 use crate::exchange::router::BindingFilter;
 use crate::exchange::{self, AttachedBinding, ExchangeHandle, ExchangeMsg, ExchangeOptions};
 use crate::queue::dlq::ExchangeResolver;
@@ -191,6 +191,7 @@ struct Inner {
     topology: Mutex<TopologySnapshot>,
     runtime: QueueRuntime,
     consumer_ids: ConsumerIds,
+    cluster_mode: ClusterMode,
     leader_epoch: u64,
     name_seq: AtomicU64,
     /// Set when the Raft group leadership is lost (Multi-Raft): every
@@ -532,6 +533,7 @@ impl Broker {
                 topology: Mutex::new(snap),
                 runtime,
                 consumer_ids: ConsumerIds::default(),
+                cluster_mode: coordinator.cluster_mode(),
                 leader_epoch,
                 name_seq: AtomicU64::new(0),
                 fenced: std::sync::atomic::AtomicBool::new(false),
@@ -680,6 +682,10 @@ impl Broker {
 
     pub fn node_id(&self) -> &str {
         &self.inner.settings.node_id
+    }
+
+    pub(crate) fn cluster_mode(&self) -> ClusterMode {
+        self.inner.cluster_mode
     }
 
     pub fn leader_epoch(&self) -> u64 {

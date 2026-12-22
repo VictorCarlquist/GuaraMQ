@@ -1,7 +1,7 @@
 //! GuaraMQ bootstrap: local coordination, `fs_log` connector, recovery and
 //! only then the TCP ports are opened (5672 AMQP / 8080 admin).
 
-use guaramq::cluster::LeadershipCoordinator;
+use guaramq::cluster::{ClusterMode, LeadershipCoordinator};
 use guaramq::cluster::local::LocalCoordinator;
 use guaramq::config::Config;
 use guaramq::core::Broker;
@@ -749,6 +749,10 @@ impl guaramq::cluster::proxy::LeaderSource for RaftLeaderSource {
 struct RaftEpoch(u64);
 
 impl LeadershipCoordinator for RaftEpoch {
+    fn cluster_mode(&self) -> ClusterMode {
+        ClusterMode::Raft
+    }
+
     fn leader_epoch(&self) -> u64 {
         self.0
     }

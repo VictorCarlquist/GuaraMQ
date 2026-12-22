@@ -170,12 +170,23 @@ def test_dashboard_page_is_served(broker):
     assert status == 200 and "GuaraMQ Console" in body and "<script>" in body
 
 
+def test_single_node_cluster_status(make_broker):
+    broker = make_broker("--node-id", "orders")
+    info = get(broker, "/admin/cluster")
+    assert info["mode"] == "single-node"
+    assert info["node_id"] == info["leader_node_id"] == "orders"
+    assert info["leader_epoch"] == broker.boot_epoch()
+
+
 def test_dashboard_on_multi_raft_forwards_inspection_to_the_group_leader():
     c = MultiCluster(3)
     try:
         leaders = c.leaders()
         g = 1
         entry = next(n for n in c.nodes if n is not leaders[g])
+        info = c.info(entry)
+        assert info["mode"] == "multi-raft" and info["node_id"] == entry.raft_id
+        assert len(info["groups"]) == 3
         tag = c.tag_for(entry, g)
         conn = connect_retry(entry)
         ch = conn.channel()

@@ -121,6 +121,14 @@ def connect_retry(node, attempts=50):
     raise last
 
 
+def test_lease_cluster_status(cluster):
+    leader, epoch = cluster.leader()
+    status, info = leader.http("/admin/cluster")
+    assert status == 200 and info["mode"] == "postgres"
+    assert info["node_id"] == info["leader_node_id"] == f"n{cluster.nodes.index(leader)}"
+    assert info["leader_epoch"] == epoch
+
+
 def test_three_replicas_proxy_publish_and_consume(cluster):
     leader, epoch = cluster.leader()
     a, b = cluster.followers(leader)

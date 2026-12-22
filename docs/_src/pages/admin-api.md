@@ -113,7 +113,7 @@ curl localhost:8080/admin/exchanges/accounts/aggregates/acc-7
 
 | Route | What |
 |---|---|
-| `GET /admin/cluster` | Leader and epoch; in Multi-Raft, every group with leader, term, indexes and replicas |
+| `GET /admin/cluster` | Mode (`single-node`, `postgres` or `raft`), serving node, leader and epoch (the Raft term); in Multi-Raft, every group with leader, term, indexes and replicas |
 | `GET /admin/cluster/members` | Raft membership: leader, voters, learners, operations in progress |
 | `POST /admin/cluster/members` | Add a node: `{"node_id", "raft", "amqp", "admin", "grpc"}` (answers 202) |
 | `DELETE /admin/cluster/members/{id}` | Remove a node (refused without a live majority) |

@@ -73,7 +73,7 @@
 </code></pre></div>
 
 <p>Conecte-se a qualquer nó: os que não são o líder encaminham o tráfego AMQP e de administração para o líder.</p>
-<div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8081/admin/cluster<span class="w">        </span><span class="c1"># {&quot;leader_node_id&quot;: &quot;1&quot;, &quot;leader_epoch&quot;: 1}</span>
+<div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8081/admin/cluster<span class="w">        </span><span class="c1"># {&quot;mode&quot;: &quot;raft&quot;, &quot;node_id&quot;: &quot;1&quot;, &quot;leader_node_id&quot;: &quot;1&quot;, &quot;leader_epoch&quot;: 2}</span>
 </code></pre></div>
 
 <h2 id="how-it-behaves">Como ele se comporta<a class="anchor" href="#how-it-behaves" title="Permanent link">#</a></h2>

@@ -119,6 +119,17 @@ def setup(node, queue="q.raft", qargs=None):
     return conn, ch
 
 
+def test_single_group_cluster_status(raft3):
+    leader, term = raft3.leader()
+    status, info = leader.http("/admin/cluster")
+    assert status == 200 and info["mode"] == "raft"
+    assert info["node_id"] == info["leader_node_id"] == str(leader.raft_id)
+    assert info["leader_epoch"] == term
+    status, body = leader.http("/admin/cluster/members")
+    assert status == 200 and body["members"]["leader"] == leader.raft_id
+    assert sorted(body["members"]["voters"]) == [1, 2, 3]
+
+
 def test_three_nodes_quorum_writes_through_followers(raft3):
     leader, term = raft3.leader()
     f1, f2 = raft3.followers(leader)

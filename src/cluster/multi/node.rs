@@ -16,7 +16,7 @@ use super::bus;
 use super::cache::EventCache;
 use super::placement::{GroupId, Placement};
 use super::router::{GroupSlot, Router};
-use crate::cluster::LeadershipCoordinator;
+use crate::cluster::{ClusterMode, LeadershipCoordinator};
 use crate::cluster::metadata_group::Replicated;
 use crate::cluster::raft_node::{
     self, Blocked, BusAcceptor, Command, Groups, NodeId, PeerInfo, RaftSettings,
@@ -88,6 +88,10 @@ fn restart_for_resync(dir: &Path, group: GroupId) {
 struct GroupEpoch(u64);
 
 impl LeadershipCoordinator for GroupEpoch {
+    fn cluster_mode(&self) -> ClusterMode {
+        ClusterMode::MultiRaft
+    }
+
     fn leader_epoch(&self) -> u64 {
         self.0
     }

@@ -1,4 +1,4 @@
-<!-- source: e327b370534e -->
+<!-- source: b2aa8382b903 -->
 # Console web {#web-console}
 
 Abra `http://localhost:8080/ui`. O console vem embutido no binário, funciona em todos os modos (nó único e clusters) e não precisa de mais nada instalado.
@@ -62,7 +62,9 @@ Lag por partição, quem é dono de cada partição e botões para mover a posi�
 
 ## Cluster {#cluster}
 
-Grupos Raft, líderes, termos, índices do log e aplicados, e as réplicas de cada grupo (veja [Multi-Raft](multi-raft.html)).
+Em nó único, com lease do PostgreSQL ou em [Raft](raft.html), a página mostra o modo, o nó que atende a requisição, o líder e sua época. Os seguidores encaminham as requisições de administração para o líder. No Raft, a época é o termo, e a tabela de membros mostra os votantes, os learners e seus endereços.
+
+No [Multi-Raft](multi-raft.html), a página mostra o líder, o termo, os índices do log e aplicados e as réplicas de cada grupo.
 
 ## Login {#login}
 

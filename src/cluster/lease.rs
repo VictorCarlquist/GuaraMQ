@@ -11,7 +11,7 @@
 //!   remains, the node abdicates locally (fail-stop) without waiting for the
 //!   lease to expire.
 
-use super::LeadershipCoordinator;
+use super::{ClusterMode, LeadershipCoordinator};
 use sqlx::Row;
 use sqlx::postgres::PgPool;
 use std::sync::Arc;
@@ -181,6 +181,10 @@ fn self_fence(reason: &str) -> ! {
 }
 
 impl LeadershipCoordinator for LeaseCoordinator {
+    fn cluster_mode(&self) -> ClusterMode {
+        ClusterMode::Postgres
+    }
+
     fn leader_epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
     }
