@@ -19,10 +19,37 @@ ROOT = Path(__file__).resolve().parents[2]
 BINARY = Path(os.environ.get("GUARAMQ_BIN", ROOT / "target" / "debug" / "guaramq"))
 
 
+def _ephemeral_low() -> int:
+    try:
+        return int(Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return 32768
+
+
+# Ports come from below the kernel's ephemeral range. `bind(0)` hands out an
+# ephemeral port, and once released the kernel may reuse it as the local end
+# of any outgoing connection, e.g. between two cluster nodes already running.
+# That connection then holds the port and the broker meant to listen on it
+# fails with "Address already in use" on every retry.
+_PORT_HI = _ephemeral_low() - 1
+_PORT_LO = max(1024, _PORT_HI - 12000)
+_next_port = _PORT_LO + (os.getpid() * 7919) % (_PORT_HI - _PORT_LO)
+
+
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A currently free port, never handed out twice in this process until
+    the whole range has been used."""
+    global _next_port
+    for _ in range(_PORT_HI - _PORT_LO):
+        port = _next_port
+        _next_port = _PORT_LO if _next_port >= _PORT_HI else _next_port + 1
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    raise RuntimeError("no free port below the ephemeral range")
 
 
 class BrokerProcess:
