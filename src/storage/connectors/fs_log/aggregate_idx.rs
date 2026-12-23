@@ -10,6 +10,12 @@
 //! the exchange's `x-idempotency-window-ms`, pruned in time order — so its
 //! size follows throughput x window, never the size of the log.
 //!
+//! Retention deletes the index rows of the events it deletes
+//! ([`AggregateIndex::prune_before`]): only the current versions stay for
+//! good (the version guard needs them), so the index follows the retained log
+//! instead of every event ever written. The page cache is bounded by
+//! [`configure_cache`] (32 MiB by default).
+//!
 //! Durability: the log is fsynced first, then the index is updated with a
 //! lazy (non-durable) commit; `indexed_upto` records the last offset covered.
 //! After a crash redb rolls back to its last durable commit and the segment
@@ -70,9 +76,9 @@ pub fn entries_of(records: &[StoredEvent]) -> Vec<IndexEntry> {
         })
         .collect()
 }
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
+use redb::{Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, WriteTransaction};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 const VERSIONS: TableDefinition<&str, u64> = TableDefinition::new("versions");
 const EVENTS: TableDefinition<(&str, u64), u64> = TableDefinition::new("aggregate_events");
@@ -103,7 +109,23 @@ pub const SCHEMA_VERSION: u64 = 3;
 pub const PRUNE_EVERY: u64 = 256;
 const PRUNE_BATCH: usize = 100_000;
 const DURABLE_EVERY: u64 = 64;
-const INDEX_CACHE_BYTES: usize = 32 * 1024 * 1024;
+/// Page cache of each exchange's index unless [`configure_cache`] says otherwise.
+pub const DEFAULT_INDEX_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const MIN_INDEX_CACHE_BYTES: usize = 1024 * 1024;
+static INDEX_CACHE_BYTES: AtomicUsize = AtomicUsize::new(DEFAULT_INDEX_CACHE_BYTES);
+/// Rows [`AggregateIndex::prune_before`] deletes per commit.
+pub const PRUNE_RETIRED_BATCH: usize = 50_000;
+
+/// Sets the page cache of the indexes opened from now on (`--index-cache-bytes`).
+/// The cache is per exchange and fills up to this size without ever giving
+/// memory back, so it is the index's share of the broker's resident memory.
+/// 0 keeps the default; anything below 1 MiB is raised to 1 MiB.
+pub fn configure_cache(bytes: u64) {
+    if bytes > 0 {
+        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX).max(MIN_INDEX_CACHE_BYTES);
+        INDEX_CACHE_BYTES.store(bytes, Ordering::Relaxed);
+    }
+}
 
 fn kv_err(e: impl std::fmt::Display) -> StorageError {
     StorageError::Io(format!("aggregate_idx: {e}"))
@@ -124,7 +146,7 @@ impl AggregateIndex {
         std::fs::create_dir_all(dir)?;
         // Bounded page cache: RAM must not grow with the number of aggregates.
         let db = Database::builder()
-            .set_cache_size(INDEX_CACHE_BYTES)
+            .set_cache_size(INDEX_CACHE_BYTES.load(Ordering::Relaxed))
             .create(dir.join("index.redb"))
             .map_err(kv_err)?;
         let tx = db.begin_write().map_err(kv_err)?;
@@ -406,6 +428,81 @@ impl AggregateIndex {
                 .map_err(kv_err)?;
         }
         tx.commit().map_err(kv_err)
+    }
+
+    /// Deletes the fine `(aggregate, version) -> offset` rows and the coarse
+    /// ranges of events below `log_start` (deleted by retention or a reset),
+    /// at most `budget` rows in one commit, and returns how many went. The
+    /// current versions stay: the version guard still needs them.
+    ///
+    /// One aggregate's versions only grow along the log, so in both tables
+    /// its rows are in offset order and the scan stops at its first kept row:
+    /// a pass costs the rows it deletes plus one read per aggregate, never
+    /// the retained part of the index.
+    pub fn prune_before(&self, log_start: u64, budget: usize) -> Result<usize, StorageError> {
+        let tx = self.write()?;
+        let mut deleted = 0usize;
+        {
+            let aggregates: Vec<String> = {
+                let versions = tx.open_table(VERSIONS).map_err(kv_err)?;
+                versions
+                    .iter()
+                    .map_err(kv_err)?
+                    .map(|r| r.map(|(k, _)| k.value().to_string()).map_err(kv_err))
+                    .collect::<Result<_, _>>()?
+            };
+            let mut evs = tx.open_table(EVENTS).map_err(kv_err)?;
+            let mut coarse = tx.open_table(COARSE).map_err(kv_err)?;
+            for a in &aggregates {
+                if deleted >= budget {
+                    break;
+                }
+                let a = a.as_str();
+                let mut fine = Vec::new();
+                for item in evs.range((a, 0)..=(a, u64::MAX)).map_err(kv_err)? {
+                    let (k, off) = item.map_err(kv_err)?;
+                    if off.value() >= log_start || fine.len() >= budget - deleted {
+                        break;
+                    }
+                    fine.push(k.value().1);
+                }
+                for &v in &fine {
+                    evs.remove((a, v)).map_err(kv_err)?;
+                }
+                deleted += fine.len();
+                // A coarse range names a whole segment, and retention deletes
+                // whole segments: one starting below `log_start` is gone.
+                let mut ranges = Vec::new();
+                for item in coarse.range((a, 0)..=(a, u64::MAX)).map_err(kv_err)? {
+                    let (k, v) = item.map_err(kv_err)?;
+                    if v.value().0 >= log_start || deleted + ranges.len() >= budget {
+                        break;
+                    }
+                    ranges.push(k.value().1);
+                }
+                for &first in &ranges {
+                    coarse.remove((a, first)).map_err(kv_err)?;
+                }
+                deleted += ranges.len();
+            }
+        }
+        tx.commit().map_err(kv_err)?;
+        Ok(deleted)
+    }
+
+    /// Gives the pages freed by a large [`Self::prune_before`] back to the
+    /// file system (redb otherwise only reuses them, and the file never
+    /// shrinks). Returns false when there was nothing left to compact.
+    pub fn compact(&mut self) -> Result<bool, StorageError> {
+        self.db.compact(redb::CompactionMode::Balanced).map_err(kv_err)
+    }
+
+    /// Rows of the fine and the coarse aggregate tables.
+    pub fn aggregate_rows(&self) -> Result<(u64, u64), StorageError> {
+        let tx = self.db.begin_read().map_err(kv_err)?;
+        let evs = tx.open_table(EVENTS).map_err(kv_err)?;
+        let coarse = tx.open_table(COARSE).map_err(kv_err)?;
+        Ok((evs.len().map_err(kv_err)?, coarse.len().map_err(kv_err)?))
     }
 
     /// See `auto_durable`.

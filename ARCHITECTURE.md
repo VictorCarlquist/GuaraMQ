@@ -217,6 +217,8 @@ on the leader runs a pass every `--retention-interval-ms`:
    so every replica deletes the same range; a replica catching up past deleted events restarts its
    log at the leader's log start (`reset_log`).
 
+On `fs_log` the same pass deletes the aggregate index rows of the deleted events (`(aggregate, version) -> offset` and the coarse segment ranges), keeping only each aggregate's current version; a boot finds and deletes rows an older broker left below the log start, then compacts the file.
+
 Versions of deleted aggregates stay known (`retired_versions.bin`, the PostgreSQL `retired_versions`
 table), so the version guard never reuses a version — even after an index rebuild. Reads below the
 log start skip to it: deleted on purpose is not data loss.
@@ -493,7 +495,7 @@ floors carried by the manifest.
 | Consumer | Bound |
 |---|---|
 | Local connector page caches (KV) | `--raft-cache-budget-mb` per node, split among groups |
-| Aggregate index | 32 MiB page cache per exchange log |
+| Aggregate index | `--index-cache-bytes` page cache per exchange log (32 MiB) |
 | Remote delivery payloads | `--raft-event-cache-mb` |
 | Snapshot | manifest only |
 | Snapshot catch-up | 1,024 events per pull |

@@ -5,7 +5,7 @@
 //! Every function here is blocking; [`super::FsLogStore`] runs them in
 //! `spawn_blocking`.
 
-use super::aggregate_idx::{AggregateIndex, IndexEntry, SCHEMA_VERSION, entries_of};
+use super::aggregate_idx::{AggregateIndex, IndexEntry, PRUNE_RETIRED_BATCH, SCHEMA_VERSION, entries_of};
 use super::summary::{self, SegmentSummary, SummaryBuilder};
 use super::master_log::{self, BatchRead};
 use super::offset_index;
@@ -835,7 +835,7 @@ impl ExchangeLog {
             next_offset,
         };
         let cap = NonZeroUsize::new(cfg.max_open_segments.max(1)).unwrap();
-        let me = Self {
+        let mut me = Self {
             id: super::cold_cache::next_log_id(),
             dir: dir.to_path_buf(),
             writer: Mutex::new(ActiveWriter {
@@ -866,6 +866,13 @@ impl ExchangeLog {
         };
         if upgrade {
             me.upgrade_message_ids()?;
+        }
+        // Rows of events retention deleted before it pruned the index (up to
+        // v0.2.0 it never did): a one-time cleanup, then the file shrinks.
+        let pruned = me.prune_index()?;
+        if pruned > 0 {
+            let compacted = me.agg_index.compact()?;
+            tracing::info!(dir = %me.dir.display(), pruned, compacted, "aggregate index: rows below the log start deleted");
         }
         me.agg_index.set_auto_durable(me.cfg.sync_appends);
         Ok((me, report))
@@ -957,6 +964,11 @@ impl ExchangeLog {
             }
         }
         tracing::info!(dir = %self.dir.display(), segments = victims.len(), new_start, "retention: segments deleted");
+        // The files are gone and the new start is recorded: a failure here
+        // only leaves rows the next pass (or the next boot) deletes.
+        if let Err(e) = self.prune_index() {
+            tracing::warn!(dir = %self.dir.display(), error = %e, "retention: aggregate index not pruned");
+        }
         Ok(new_start)
     }
 
@@ -1014,7 +1026,22 @@ impl ExchangeLog {
         self.pool.lock().unwrap().clear();
         self.log_start.store(start, Ordering::Relaxed);
         self.agg_index.apply_summaries(&[], None, Some(start - 1))?;
+        self.prune_index()?;
         Ok(())
+    }
+
+    /// Deletes the aggregate index rows of events below the log start, in
+    /// commits of [`PRUNE_RETIRED_BATCH`] rows; returns how many went.
+    fn prune_index(&self) -> Result<usize, StorageError> {
+        let start = self.log_start();
+        let mut total = 0;
+        loop {
+            let n = self.agg_index.prune_before(start, PRUNE_RETIRED_BATCH)?;
+            total += n;
+            if n < PRUNE_RETIRED_BATCH {
+                return Ok(total);
+            }
+        }
     }
 
     /// Versions of aggregates as of `log_start - 1`.
@@ -2664,6 +2691,82 @@ mod tests {
         let a1 = log.read_aggregate("a1", 1, 100).unwrap();
         assert_eq!(a1.iter().map(|e| e.version.unwrap()).collect::<Vec<_>>(), (1..=40).collect::<Vec<_>>());
         assert!(local_logs().is_empty());
+    }
+
+    /// Offsets the fine index still holds for `a0`..`a4`.
+    fn fine_offsets(log: &ExchangeLog) -> Vec<u64> {
+        (0..5)
+            .flat_map(|a| log.agg_index.offsets(&format!("a{a}"), 0, usize::MAX).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn retention_deletes_the_index_rows_of_what_it_deletes() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("segments");
+        let bases = multi_segment_log(&dir);
+        let log = reopen(&dir);
+        assert_eq!(log.agg_index.aggregate_rows().unwrap().0, 80);
+        let start = log.truncate_before(bases[2] + 1).unwrap();
+        let kept = fine_offsets(&log);
+        assert!(!kept.is_empty() && kept.iter().all(|&o| o >= start), "{kept:?} below {start}");
+        assert_eq!(kept.len() as u64, log.latest_offset() - start + 1, "every retained event keeps its row");
+        // Reads and the version guard are unchanged.
+        let a0 = log.read_aggregate("a0", 1, 100).unwrap();
+        assert!(a0.iter().all(|e| e.global_offset >= start));
+        assert_eq!(a0.last().unwrap().version, Some(16));
+        assert_eq!(log.latest_version("a0").unwrap(), Some(16));
+        assert!(log.append(vec![ev("a0", 16)]).is_err());
+        log.append(vec![ev("a0", 17)]).unwrap();
+        // A reset (raft catch-up) drops every row of the old log.
+        let far = log.latest_offset() + 100;
+        log.reset(far).unwrap();
+        assert_eq!(log.agg_index.aggregate_rows().unwrap(), (0, 0));
+        assert_eq!(log.latest_version("a1").unwrap(), Some(16), "versions kept across reset");
+    }
+
+    #[test]
+    fn boot_deletes_the_rows_an_older_broker_left_below_the_log_start() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("segments");
+        let bases = multi_segment_log(&dir);
+        let log = reopen(&dir);
+        let before: Vec<StoredEvent> = log.read_from(1, 1000).unwrap();
+        let start = log.truncate_before(bases[2] + 1).unwrap();
+        // What v0.2.0 left: the rows of the deleted events (it never pruned them).
+        let stale: Vec<IndexEntry> =
+            entries_of(&before).into_iter().filter(|e| e.global_offset < start).collect();
+        assert!(!stale.is_empty());
+        log.agg_index.record(&stale, log.latest_offset(), true, 0, 0).unwrap();
+        assert!(fine_offsets(&log).iter().any(|&o| o < start));
+        drop(log);
+        let log = reopen(&dir);
+        assert!(fine_offsets(&log).iter().all(|&o| o >= start));
+        assert_eq!(log.read_aggregate("a3", 1, 100).unwrap().last().unwrap().version, Some(16));
+    }
+
+    #[test]
+    fn retention_deletes_the_coarse_ranges_of_deleted_segments() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("segments");
+        let bases = multi_segment_log(&dir);
+        // Index lost: rebuilt from the summaries, so every closed segment
+        // is a coarse range.
+        fs::remove_dir_all(d.path().join("aggregate_idx")).unwrap();
+        let log = reopen(&dir);
+        let coarse = |log: &ExchangeLog| -> Vec<u64> {
+            (0..5)
+                .flat_map(|a| log.agg_index.coarse_ranges(&format!("a{a}"), 0).unwrap())
+                .map(|(_, _, base)| base)
+                .collect()
+        };
+        assert!(coarse(&log).iter().any(|&b| b < bases[2]));
+        let start = log.truncate_before(bases[2] + 1).unwrap();
+        let left = coarse(&log);
+        assert!(!left.is_empty() && left.iter().all(|&b| b >= start), "{left:?} below {start}");
+        let a2 = log.read_aggregate("a2", 1, 100).unwrap();
+        assert!(a2.first().unwrap().global_offset >= start);
+        assert_eq!(a2.last().unwrap().version, Some(16));
     }
 
     #[test]
