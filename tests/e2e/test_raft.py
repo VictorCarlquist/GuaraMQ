@@ -31,16 +31,21 @@ def chaos(node, block):
 
 
 class RaftCluster:
-    def __init__(self, n=3, extra=(), binary=None):
+    def __init__(self, n=3, extra=(), binary=None, links=False):
+        """`links`: peers reach each node through a `SlowLink`."""
         self.nodes = []
+        self.links = {}
         for i in range(1, n + 1):
             d = tempfile.mkdtemp(prefix=f"guaramq-raft{i}-")
             node = BrokerProcess(d, binary=binary)
             node.raft_id = i
             node.raft_port = free_port()
             self.nodes.append(node)
+            if links:
+                self.links[i] = SlowLink(free_port(), node.raft_port)
+        reach = {x.raft_id: self.links[x.raft_id].port if links else x.raft_port for x in self.nodes}
         peers = ",".join(
-            f"{x.raft_id}=127.0.0.1:{x.raft_port}@127.0.0.1:{x.amqp_port}@127.0.0.1:{x.admin_port}@127.0.0.1:{x.grpc_port}"
+            f"{x.raft_id}=127.0.0.1:{reach[x.raft_id]}@127.0.0.1:{x.amqp_port}@127.0.0.1:{x.admin_port}@127.0.0.1:{x.grpc_port}"
             for x in self.nodes
         )
         for node in self.nodes:
@@ -82,6 +87,8 @@ class RaftCluster:
         return [n for n in self.alive() if n is not leader]
 
     def close(self):
+        for link in self.links.values():
+            link.close()
         for n in self.nodes:
             if n.proc and n.proc.poll() is None:
                 try:
@@ -384,6 +391,104 @@ def test_five_nodes_tolerate_two_failures():
         publish(ch, "pedidos.log", "pedido.pago", b"v2", agg="f", expected=1)
         msgs = drain(ch, "q.five", 2)
         assert [b for _, _, b in msgs] == [b"v1", b"v2"]
+        conn.close()
+    finally:
+        c.close()
+
+
+class SlowLink:
+    """TCP proxy in front of a node's Raft port that forwards what the node
+    receives at `rate` bytes/s, shared by its connections (None: no limit)."""
+
+    def __init__(self, port, target):
+        self.port = port
+        self.target = target
+        self.rate = None
+        self.lock = threading.Lock()
+        self.free_at = 0.0
+        self.srv = socket.create_server(("127.0.0.1", port))
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                down, _ = self.srv.accept()
+            except OSError:
+                return
+            try:
+                up = socket.create_connection(("127.0.0.1", self.target), timeout=3)
+            except OSError:
+                down.close()
+                continue
+            up.settimeout(None)
+            for s in (down, up):
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            threading.Thread(target=self._pump, args=(down, up, True), daemon=True).start()
+            threading.Thread(target=self._pump, args=(up, down, False), daemon=True).start()
+
+    def _pump(self, src, dst, limited):
+        try:
+            while data := src.recv(64 * 1024):
+                if limited and self.rate:
+                    with self.lock:
+                        now = time.monotonic()
+                        self.free_at = max(self.free_at, now) + len(data) / self.rate
+                        wait = self.free_at - now
+                    time.sleep(wait)
+                dst.sendall(data)
+        except OSError:
+            pass
+        for s in (src, dst):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def close(self):
+        self.srv.close()
+
+
+def has_on_disk(node, marker):
+    """Whether `marker` reached any data file of the node."""
+    for root, _, files in os.walk(node.data_dir):
+        for f in files:
+            if f == "broker.log":
+                continue
+            try:
+                with open(os.path.join(root, f), "rb") as fh:
+                    if marker in fh.read():
+                        return True
+            except OSError:
+                continue
+    return False
+
+
+@pytest.mark.parametrize("window", [32, 0], ids=["pipelined", "sequential"])
+def test_lagging_follower_catches_up_over_a_slow_link(window):
+    """A follower several MB behind catches up even when the link takes many
+    heartbeats to carry the backlog. An append must not be given up (and
+    resent from the start) while it is still making progress."""
+    c = RaftCluster(3, extra=("--raft-append-window", str(window)), links=True)
+    try:
+        leader, term = c.leader()
+        lagging = c.followers(leader)[0]
+        conn, ch = setup(leader)
+        publish(ch, "pedidos.log", "pedido.pago", b"first", agg="lag")
+        chaos(lagging, [n.raft_id for n in c.nodes if n is not lagging])
+        body = os.urandom(32 * 1024)
+        for _ in range(250):  # 8 MB, in one append (up to 300 entries)
+            publish(ch, "pedidos.log", "pedido.pago", body, agg="lag")
+        marker = uuid.uuid4().hex.encode()
+        publish(ch, "pedidos.log", "pedido.pago", marker, agg="lag")
+        assert not has_on_disk(lagging, marker)
+        c.links[lagging.raft_id].rate = 4_000_000
+        chaos(lagging, [])
+        deadline = time.time() + 30
+        while time.time() < deadline and not has_on_disk(lagging, marker):
+            time.sleep(0.5)
+        assert has_on_disk(lagging, marker), leader.log()
+        again, term2 = c.leader()
+        assert (again, term2) == (leader, term), "catching up must not cost an election"
         conn.close()
     finally:
         c.close()

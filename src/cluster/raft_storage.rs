@@ -53,6 +53,10 @@ const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(1);
 const LOG: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_log");
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_meta");
 
+/// Bytes of log entries per append sent to a follower (one entry may exceed
+/// it alone).
+const APPEND_BYTES: usize = 1 << 20;
+
 /// Per-group redb log of older versions, migrated into the shared log.
 const LEGACY_LOG: &str = "log.redb";
 /// Written in place of the migrated `log.redb`. It is not a redb file, so
@@ -216,7 +220,15 @@ impl RaftLogReader<TypeConfig> for RaftLog {
             std::ops::Bound::Excluded(e) => *e,
             std::ops::Bound::Unbounded => u64::MAX,
         };
-        let parts = self.wal.slots(self.key, start, end)?;
+        let parts = self.wal.slots(self.key, start, end, usize::MAX)?;
+        Self::load(parts).await?.iter().map(|b| super::wire::decode(b)).collect()
+    }
+
+    /// One append of the replication: bounded in bytes as well as in
+    /// entries (`max_payload_entries`), since an entry may be a whole batch
+    /// of messages. Each append acknowledged is progress a retry keeps.
+    async fn limited_get_log_entries(&mut self, start: u64, end: u64) -> Result<Vec<EntryOf<TypeConfig>>, io::Error> {
+        let parts = self.wal.slots(self.key, start, end, APPEND_BYTES)?;
         Self::load(parts).await?.iter().map(|b| super::wire::decode(b)).collect()
     }
 
