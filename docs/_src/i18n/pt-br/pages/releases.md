@@ -1,4 +1,4 @@
-<!-- source: a6aff08e16b8 -->
+<!-- source: ae61efdeae40 -->
 # Versões e atualizações {#releases-and-upgrades}
 
 Toda versão é uma tag git. Enviar `vX.Y.Z` roda os testes, compila a imagem para amd64 e arm64, faz o scan, assina e publica o GitHub Release. Ninguém compila uma versão no notebook.
@@ -8,7 +8,7 @@ Toda versão é uma tag git. Enviar `vX.Y.Z` roda os testes, compila a imagem pa
 As imagens ficam no GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/victorcarlquist/guaramq:0.2.0
+docker pull ghcr.io/victorcarlquist/guaramq:0.3.0
 ```
 
 | Tag | Aponta para | Muda? |
@@ -38,7 +38,7 @@ A imagem é distroless: glibc e o binário `guaramq`, sem shell, sem gerenciador
 As imagens são assinadas com o [cosign](https://docs.sigstore.dev/) no modo keyless: a assinatura diz "compilada pelo workflow de imagem deste repositório, a partir desta tag". Não existe chave para vazar.
 
 ```bash
-cosign verify ghcr.io/victorcarlquist/guaramq:0.2.0 \
+cosign verify ghcr.io/victorcarlquist/guaramq:0.3.0 \
   --certificate-identity-regexp '^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -46,7 +46,7 @@ cosign verify ghcr.io/victorcarlquist/guaramq:0.2.0 \
 Cada imagem também traz um SBOM e um atestado de proveniência do build:
 
 ```bash
-docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.2.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.3.0 --format '{{ json .SBOM }}'
 ```
 
 ## Versões {#versions}
@@ -81,7 +81,8 @@ As imagens base e os crates são atualizados pelo Dependabot toda semana. Todo m
 ## Lançando uma versão (mantenedores) {#cutting-a-release-maintainers}
 
 ```bash
-# 1. bump the version in Cargo.toml, merge it to main
+# 1. bump the version in Cargo.toml and, for a minor or major, write its notes in
+#    .github/release-notes/X.Y.Z.md (is the upgrade rolling?); merge it to main
 # 2. tag the merge commit and push the tag
 git switch main && git pull
 git tag -s v0.2.0 -m "GuaraMQ 0.2.0"

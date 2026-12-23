@@ -93,7 +93,7 @@ jobs:
         # The rolling upgrade tests start from it. Update it with each release.
         if: matrix.shard == 'rest'
         env:
-          PREVIOUS: ghcr.io/victorcarlquist/guaramq:0.2.0@sha256:01adf68b45baf21ab33a40d1c4db55c6710cf82db12ac0d1074748ae927cc810
+          PREVIOUS: ghcr.io/victorcarlquist/guaramq:0.3.0@sha256:dec069087d26647c35271f03cf25af4f42a62baafe6a2c2fe53b47afbd75976a
         run: |
           id=$(docker create "$PREVIOUS")
           docker cp "$id:/usr/local/bin/guaramq" "$RUNNER_TEMP/guaramq-previous"

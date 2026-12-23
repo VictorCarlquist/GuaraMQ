@@ -81,8 +81,11 @@ def test_rolling_upgrade_from_the_previous_release():
         other = next(n for n in (f1, f2) if n is not leader)
         other.kill()
         w.batch(leader)
-        log = leader.log()
-        assert "does not read binary frames" in log or "does not pipeline appends" in log, log
+        # A release with pipelined appends (0.3.0 on) carries this message
+        # itself and needs no fallback.
+        if b"does not pipeline appends" not in Path(OLD).read_bytes():
+            log = leader.log()
+            assert "does not read binary frames" in log or "does not pipeline appends" in log, log
         other.start()
 
         # 4. Last node upgraded.
