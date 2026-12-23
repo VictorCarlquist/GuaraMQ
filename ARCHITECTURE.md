@@ -217,7 +217,7 @@ on the leader runs a pass every `--retention-interval-ms`:
    so every replica deletes the same range; a replica catching up past deleted events restarts its
    log at the leader's log start (`reset_log`).
 
-On `fs_log` the same pass deletes the aggregate index rows of the deleted events (`(aggregate, version) -> offset` and the coarse segment ranges), keeping only each aggregate's current version; a boot finds and deletes rows an older broker left below the log start, then compacts the file.
+On `fs_log` the same pass deletes the aggregate index rows of the deleted events (`(aggregate, version) -> offset` and the coarse segment ranges), keeping only each aggregate's current version. It visits only the aggregates the deleted segments' summaries name, in commits of at most 4,096 rows, so its cost follows what it deletes and appends never wait behind one long commit. A `pruned_below` marker in the index records that nothing lies below the log start; a boot whose marker is behind (an index from an older broker, or a failed pass) walks every aggregate once, in pages, and compacts the file when it deleted at least 100,000 rows.
 
 Versions of deleted aggregates stay known (`retired_versions.bin`, the PostgreSQL `retired_versions`
 table), so the version guard never reuses a version — even after an index rebuild. Reads below the
