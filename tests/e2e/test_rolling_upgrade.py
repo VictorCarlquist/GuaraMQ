@@ -1,5 +1,5 @@
-"""Rolling upgrade of a Raft cluster from a previous release, one node at a
-time, writing at every mixed step.
+"""Rolling upgrade of a Raft and of a Multi-Raft cluster from a previous
+release, one node at a time, writing at every mixed step.
 
 Opt-in: set GUARAMQ_OLD_BIN to the previous release's binary (for example a
 build of the last tag). Covers both directions of a mixed cluster (an old
@@ -9,11 +9,13 @@ round trip for a release before pipelined appends), and a full restart that
 reads the Raft logs the old release left."""
 
 import os
+import time
 from pathlib import Path
 
 import pytest
 
 from conftest import BINARY as NEW
+from test_multi_raft import GROUPS, MultiCluster, declare_group
 from test_pika import drain, publish
 from test_raft import RaftCluster, connect_retry, setup
 
@@ -99,5 +101,59 @@ def test_rolling_upgrade_from_the_previous_release():
         got = [b for _, _, b in drain(conn.channel(), QUEUE, w.version, timeout=20)]
         conn.close()
         assert got == [f"v{i}".encode() for i in range(1, w.version + 1)], (len(got), w.version)
+    finally:
+        c.close()
+
+
+def spread_leaders(c, timeout=40):
+    """Waits until every node leads a group again (leadership is balanced
+    after a restart), so each step has leaders of both versions."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        leaders = c.leaders(timeout=timeout)
+        if len({n.raft_id for n in leaders.values()}) == len(c.nodes):
+            return
+        time.sleep(0.5)
+    raise AssertionError({g: n.raft_id for g, n in leaders.items()})
+
+
+def test_multi_raft_rolling_upgrade_from_the_previous_release():
+    """Every node takes clients for every group, so publishes, deliveries and
+    acks cross the inter-node bus between the two versions, both ways."""
+    c = MultiCluster(3, binary=OLD)
+    try:
+        spread_leaders(c)
+        tags = [c.tag_for(c.nodes[0], g) for g in range(GROUPS)]
+        conn = connect_retry(c.nodes[0])
+        for t in tags:
+            declare_group(conn.channel(), t)
+        conn.close()
+
+        version = 0
+
+        def exchange_between_all_nodes(n=30):
+            nonlocal version
+            for i, publisher in enumerate(c.nodes):
+                consumer = c.nodes[(i + 1) % len(c.nodes)]
+                first, version = version + 1, version + n
+                conn = connect_retry(publisher)
+                ch = conn.channel()
+                ch.confirm_delivery()
+                for v in range(first, version + 1):
+                    for t in tags:
+                        publish(ch, f"{{{t}}}.log", "k", f"{t}:{v}".encode(), agg=f"agg-{t}", expected=v - 1)
+                conn.close()
+                conn = connect_retry(consumer)
+                ch = conn.channel()
+                for t in tags:
+                    got = [b for _, _, b in drain(ch, f"{{{t}}}.q", n, timeout=20)]
+                    assert got == [f"{t}:{v}".encode() for v in range(first, version + 1)], (t, len(got))
+                conn.close()
+
+        exchange_between_all_nodes()
+        for node in c.nodes:
+            upgrade(node)
+            spread_leaders(c)
+            exchange_between_all_nodes()
     finally:
         c.close()

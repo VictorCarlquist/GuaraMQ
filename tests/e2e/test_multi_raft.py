@@ -24,8 +24,8 @@ GROUPS = 3
 
 
 class MultiCluster(RaftCluster):
-    def __init__(self, n=3, groups=GROUPS, extra=()):
-        super().__init__(n, extra=("--raft-groups", str(groups), *extra))
+    def __init__(self, n=3, groups=GROUPS, extra=(), binary=None):
+        super().__init__(n, extra=("--raft-groups", str(groups), *extra), binary=binary)
         self.groups = groups
 
     def info(self, node):
