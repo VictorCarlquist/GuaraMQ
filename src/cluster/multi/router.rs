@@ -679,21 +679,46 @@ impl BrokerApi for Arc<Router> {
     /// Remote deliveries carry their event (parked in the cache); otherwise
     /// the local replica of the queue's group is read, waiting for it to
     /// apply up to the offset if it lags behind the leader.
-    async fn read_event(&self, d: &Delivery) -> Result<Option<StoredEvent>, StorageError> {
-        let g = self.placement.group_of(&d.queue);
-        if let Some(e) = self.cache.take(g, &d.exchange, d.global_offset) {
-            return Ok(Some(e));
+    async fn read_events(&self, deliveries: &[Delivery]) -> Vec<Result<Option<StoredEvent>, StorageError>> {
+        let Some(first) = deliveries.first() else {
+            return Vec::new();
+        };
+        let parked: Vec<_> = deliveries
+            .iter()
+            .map_while(|d| self.cache.take(self.placement.group_of(&d.queue), &d.exchange, d.global_offset))
+            .map(|e| Ok(Some(e)))
+            .collect();
+        if !parked.is_empty() {
+            return parked;
         }
+        let g = self.placement.group_of(&first.queue);
+        let offsets: Vec<u64> = deliveries
+            .iter()
+            .take_while(|d| {
+                d.exchange == first.exchange
+                    && self.placement.group_of(&d.queue) == g
+                    && !self.cache.contains(g, &d.exchange, d.global_offset)
+            })
+            .map(|d| d.global_offset)
+            .collect();
+        // The first event may have been parked since the check above.
+        let offsets = if offsets.is_empty() { vec![first.global_offset] } else { offsets };
         let store = &self.slot(g).local.events;
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let found = store
-                .read_from(&d.exchange, d.global_offset, 1)
-                .await?
-                .into_iter()
-                .find(|e| e.global_offset == d.global_offset);
-            if found.is_some() || Instant::now() >= deadline {
-                return Ok(found);
+            let mut found = store.read_many(&first.exchange, &offsets).await;
+            match found.iter().position(|r| matches!(r, Ok(None))) {
+                None => return found,
+                // Hand back what is there; the next call waits for the rest.
+                Some(n) if n > 0 => {
+                    found.truncate(n);
+                    return found;
+                }
+                Some(_) if Instant::now() >= deadline => {
+                    found.truncate(1);
+                    return found;
+                }
+                Some(_) => {}
             }
             self.stats.replica_waits.fetch_add(1, Ordering::Relaxed);
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -738,6 +763,10 @@ impl EventLogStore for RoutedStore {
 
     async fn read_from(&self, exchange: &str, from: u64, limit: usize) -> Result<Vec<StoredEvent>, StorageError> {
         self.of(exchange).read_from(exchange, from, limit).await
+    }
+
+    async fn read_many(&self, exchange: &str, offsets: &[u64]) -> Vec<Result<Option<StoredEvent>, StorageError>> {
+        self.of(exchange).read_many(exchange, offsets).await
     }
 
     async fn latest_version(&self, exchange: &str, aggregate_id: &str) -> Result<Option<u64>, StorageError> {

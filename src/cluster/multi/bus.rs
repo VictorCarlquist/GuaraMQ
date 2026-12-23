@@ -16,6 +16,7 @@
 use super::placement::GroupId;
 use super::router::GroupSlot;
 use crate::cluster::raft_node::{self, Blocked, NodeId};
+use crate::core::api::{DELIVERY_BATCH, take_deliveries};
 use crate::core::command::{
     ConnectionId, ConsumerId, ConsumerSpec, CoreCommand, CoreReply, Delivery, DeliverySink,
     ExchangeSpec, LockToken, OutboundEvent, PublishReceipt, PublishRequest, QueueSpec,
@@ -662,25 +663,27 @@ pub async fn serve(from: NodeId, stream: TcpStream, slots: Vec<Arc<GroupSlot>>) 
                     }
                     // Deliveries flow back with their event (read from this
                     // leader's applied log).
-                    while let Some(ev) = rx.recv().await {
-                        let msg = match ev {
-                            OutboundEvent::Deliver(d) => {
-                                let event = crate::core::BrokerApi::read_event(&b, &d)
-                                    .await
-                                    .ok()
-                                    .flatten();
-                                BusMsg::Deliver {
-                                    sub,
-                                    delivery: d,
-                                    event,
+                    let mut pending = Vec::new();
+                    while rx.recv_many(&mut pending, DELIVERY_BATCH).await > 0 {
+                        while !pending.is_empty() {
+                            let batch = take_deliveries(&mut pending);
+                            if batch.is_empty() {
+                                let msg = match pending.remove(0) {
+                                    OutboundEvent::ConsumerFenced { .. } => BusMsg::Fenced { sub },
+                                    _ => BusMsg::Cancelled { sub },
+                                };
+                                let _ = out.send(msg).await;
+                                return;
+                            }
+                            let events = crate::core::BrokerApi::read_events(&b, &batch).await;
+                            let mut batch = batch.into_iter();
+                            for (event, delivery) in events.into_iter().zip(batch.by_ref()) {
+                                let event = event.ok().flatten();
+                                if out.send(BusMsg::Deliver { sub, delivery, event }).await.is_err() {
+                                    return;
                                 }
                             }
-                            OutboundEvent::ConsumerCancelled { .. } => BusMsg::Cancelled { sub },
-                            OutboundEvent::ConsumerFenced { .. } => BusMsg::Fenced { sub },
-                        };
-                        let last = !matches!(msg, BusMsg::Deliver { .. });
-                        if out.send(msg).await.is_err() || last {
-                            break;
+                            pending.splice(0..0, batch.map(OutboundEvent::Deliver));
                         }
                     }
                 });

@@ -66,6 +66,10 @@ impl EventCache {
         Some(e)
     }
 
+    pub fn contains(&self, group: u32, exchange: &str, offset: u64) -> bool {
+        self.inner.lock().unwrap().map.contains_key(&(group, exchange.to_string(), offset))
+    }
+
     /// `(entries, bytes, evicted since boot)`.
     pub fn stats(&self) -> (usize, usize, u64) {
         let g = self.inner.lock().unwrap();

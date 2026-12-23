@@ -1322,16 +1322,25 @@ impl QueueEngine {
     // Checkpoint and metrics
     // ------------------------------------------------------------------
 
+    /// Changes between two checkpoints. Each one scans the resident entries,
+    /// so it waits for as many changes: a constant cost per change. The
+    /// periodic (forced) checkpoint bounds the wait.
+    fn checkpoint_every(&self) -> usize {
+        CHECKPOINT_EVERY.max(self.total_entries + self.parked_total)
+    }
+
     /// Writes `Checkpoint{exchange, offset}` with the lowest offset still pending
     /// (bounds the log scan on the next boot).
     pub fn maybe_checkpoint(&mut self, force: bool) {
         if self.changes_since_checkpoint == 0
-            || (!force && self.changes_since_checkpoint < CHECKPOINT_EVERY)
+            || (!force && self.changes_since_checkpoint < self.checkpoint_every())
         {
             return;
         }
         self.changes_since_checkpoint = 0;
-        let mut low: HashMap<Arc<str>, u64> = HashMap::new();
+        // Few exchanges feed a queue, and neighbours mostly share theirs: a
+        // list with the last hit first avoids a hash per entry.
+        let mut low: Vec<(&Arc<str>, u64)> = Vec::new();
         for e in self
             .subqueues
             .values()
@@ -1339,9 +1348,15 @@ impl QueueEngine {
             .chain(self.parked.values().flatten())
             .filter(|e| !e.from_dlq)
         {
-            let l = low.entry(e.exchange.clone()).or_insert(u64::MAX);
-            *l = (*l).min(e.offset);
+            match low.iter().position(|(x, _)| Arc::ptr_eq(x, &e.exchange) || **x == e.exchange) {
+                Some(i) => {
+                    low[i].1 = low[i].1.min(e.offset);
+                    low.swap(0, i);
+                }
+                None => low.push((&e.exchange, e.offset)),
+            }
         }
+        let low: HashMap<Arc<str>, u64> = low.into_iter().map(|(x, o)| (x.clone(), o)).collect();
         let mut exchanges: Vec<(String, u64)> = self
             .high_seen
             .iter()
@@ -2095,6 +2110,27 @@ mod tests {
             exchange: "ex".into(),
             offset: 3
         }));
+    }
+
+    #[test]
+    fn a_deep_queue_waits_for_as_many_changes_between_checkpoints() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        for i in 1..=3000 {
+            e.enqueue(ev(&format!("a{i}"), i, 1));
+        }
+        let checkpoints = |e: &mut QueueEngine| {
+            effects_of(e).0.iter().filter(|c| matches!(c, QueueStateChange::Checkpoint { .. })).count()
+        };
+        checkpoints(&mut e);
+        e.changes_since_checkpoint = CHECKPOINT_EVERY;
+        e.maybe_checkpoint(false);
+        assert_eq!(checkpoints(&mut e), 0, "the scan would cost more than the changes");
+        e.maybe_checkpoint(true);
+        assert_eq!(checkpoints(&mut e), 1, "the periodic checkpoint does not wait");
+        e.changes_since_checkpoint = 3000;
+        e.checkpoints.clear();
+        e.maybe_checkpoint(false);
+        assert_eq!(checkpoints(&mut e), 1);
     }
 
     #[test]

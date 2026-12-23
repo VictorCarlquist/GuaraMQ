@@ -4,6 +4,7 @@
 use super::convert::{constants, from_table, props_from_amqp, props_to_amqp, reply_code, ss};
 use crate::config::Config;
 use crate::core::BrokerRef;
+use crate::core::api::{DELIVERY_BATCH, take_deliveries};
 use crate::core::command::{
     ConnectionId, ConsumerId, ConsumerSpec, CoreCommand, CoreReply, Delivery, ExchangeKind,
     ExchangeSpec, LockToken, OutboundEvent, PublishReceipt, PublishRequest, QueueSpec,
@@ -11,6 +12,7 @@ use crate::core::command::{
 use crate::core::error::CoreError;
 use crate::core::message::control;
 use crate::core::value::FieldValue;
+use crate::storage::traits::{StorageError, StoredEvent};
 use crate::server::connection::{Outbound, spawn_writer};
 use amq_protocol::frame::{AMQPContentHeader, AMQPFrame, frame_len, gen_frame, parse_frame};
 use amq_protocol::protocol::basic::AMQPProperties;
@@ -627,6 +629,7 @@ impl Session {
         let mut hb_tick = tokio::time::interval((hb / 2).max(Duration::from_secs(1)));
         hb_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_recv = Instant::now();
+        let mut pending = Vec::new();
         loop {
             let step: Res<()> = tokio::select! {
                 r = rd.read_buf(buf) => match r {
@@ -637,7 +640,10 @@ impl Session {
                     }
                     Err(e) => Err(End::Io(e)),
                 },
-                Some(ev) = dl_rx.recv() => self.on_outbound(ev).await,
+                // One read per turn: a slow one does not keep the session from
+                // its socket for the whole batch.
+                _ = std::future::ready(()), if !pending.is_empty() => self.on_pending(&mut pending).await,
+                1.. = dl_rx.recv_many(&mut pending, DELIVERY_BATCH), if pending.is_empty() => Ok(()),
                 Some(c) = ctl_rx.recv() => self.on_ctl(c).await,
                 _ = hb_tick.tick() => {
                     if last_recv.elapsed() > hb * 2 {
@@ -1540,9 +1546,36 @@ impl Session {
         Ok(())
     }
 
-    async fn on_outbound(&mut self, ev: OutboundEvent) -> Res<()> {
+    /// Handles the front of `pending`: one control event, or the deliveries
+    /// one read brings. What was not read stays there.
+    async fn on_pending(&mut self, pending: &mut Vec<OutboundEvent>) -> Res<()> {
+        let mut batch = take_deliveries(pending);
+        if batch.is_empty() {
+            return self.on_control(pending.remove(0)).await;
+        }
+        batch.retain(|d| {
+            let live = self
+                .channels
+                .get(&(d.route as u16))
+                .is_some_and(|s| !s.closing && s.consumers.contains_key(&d.consumer_tag));
+            if !live {
+                // Consumer cancelled/channel closed: hand it back without counting an attempt.
+                self.broker.release(&d.queue, d.token);
+            }
+            live
+        });
+        let events = self.broker.read_events(&batch).await;
+        let mut batch = batch.into_iter();
+        for (event, d) in events.into_iter().zip(batch.by_ref()) {
+            self.deliver(d, event).await?;
+        }
+        pending.splice(0..0, batch.map(OutboundEvent::Deliver));
+        Ok(())
+    }
+
+    async fn on_control(&mut self, ev: OutboundEvent) -> Res<()> {
         match ev {
-            OutboundEvent::Deliver(d) => self.deliver(d).await,
+            OutboundEvent::Deliver(_) => Ok(()), // taken by `on_pending`
             OutboundEvent::ConsumerCancelled {
                 route,
                 consumer_tag,
@@ -1570,18 +1603,10 @@ impl Session {
         }
     }
 
-    async fn deliver(&mut self, d: Delivery) -> Res<()> {
+    /// Sends a delivery of a live consumer.
+    async fn deliver(&mut self, d: Delivery, event: Result<Option<StoredEvent>, StorageError>) -> Res<()> {
         let ch = d.route as u16;
-        let live = self
-            .channels
-            .get(&ch)
-            .is_some_and(|s| !s.closing && s.consumers.contains_key(&d.consumer_tag));
-        if !live {
-            // Consumer cancelled/channel closed: hand it back without counting an attempt.
-            self.broker.release(&d.queue, d.token);
-            return Ok(());
-        }
-        let event = match self.broker.read_event(&d).await {
+        let event = match event {
             Ok(v) => v,
             Err(e) => {
                 tracing::error!(exchange = %d.exchange, offset = d.global_offset, error = %e, "falha ao ler evento para entrega");

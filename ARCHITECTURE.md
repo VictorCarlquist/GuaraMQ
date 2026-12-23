@@ -109,13 +109,13 @@ consumer. Consumers dedupe exactly by `(AggregateId, version)` — ordering make
 
 | Boundary | Interface | Implementations |
 |---|---|---|
-| Protocols → core | `BrokerApi` (`core/api.rs`): `handle(CoreCommand)`, `ack/nack/release`, `read_event`, `queue_metrics` | `Broker` (one group), `Router` (Multi-Raft) |
+| Protocols → core | `BrokerApi` (`core/api.rs`): `handle(CoreCommand)`, `ack/nack/release`, `read_events`, `queue_metrics` | `Broker` (one group), `Router` (Multi-Raft) |
 | Core → storage | `EventLogStore`, `QueueStateStore`, `TopologyStore` (`storage/traits.rs`) | `fs_log`, `embedded_kv`, `postgres`, `composite`, `Replicated` |
 | Core → leadership | `LeadershipCoordinator::leader_epoch()` | local boot counter, PostgreSQL lease epoch, Raft term |
 | Edge → cluster | `LeaderSource` / directory (`cluster/proxy.rs`) | lease table, Raft metrics |
 
 Rules: the core never touches files, SQL or Raft; adapters never touch storage directly (they read
-delivered events through `BrokerApi::read_event`); connectors know nothing about AMQP.
+delivered events through `BrokerApi::read_events`); connectors know nothing about AMQP.
 
 ---
 

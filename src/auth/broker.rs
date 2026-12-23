@@ -109,7 +109,7 @@ impl BrokerApi for AuthorizedBroker {
         }
     }
 
-    async fn read_event(&self, d: &Delivery) -> Result<Option<StoredEvent>, StorageError> {
-        self.inner.read_event(d).await
+    async fn read_events(&self, deliveries: &[Delivery]) -> Vec<Result<Option<StoredEvent>, StorageError>> {
+        self.inner.read_events(deliveries).await
     }
 }
