@@ -46,6 +46,7 @@ The command line wins over the environment. `guaramq --help` prints the full lis
 | `--s3-endpoint`, `--s3-bucket`, `--s3-region`, `--s3-access-key`, `--s3-secret-key` | S3 tiering of closed segments, uploaded as they are on disk (uncompressed unless the exchange sets a codec) |
 | `--tiering-keep-local-segments` (4) | Closed segments kept on local disk |
 | `--tiering-cache-bytes` (512 MiB) | Tiered segments downloaded for reads and kept for the next ones, across all exchanges; least recently used out first, and down to one segment when the disk nears its circuit breaker (see [Reading tiered history](storage.html#reading-tiered-history)) |
+| `--index-cache-bytes` (32 MiB) | Page cache of each exchange's aggregate index (`fs_log`). It fills up to this size and never shrinks, so it is resident memory per exchange: lower it on a small `--memory-high-watermark` with several exchanges |
 | `--s3-ca-file` | CA to validate `https://` S3 endpoints |
 
 ## Queues
