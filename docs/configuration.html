@@ -193,6 +193,10 @@
 <td>Tiered segments downloaded for reads and kept for the next ones, across all exchanges; least recently used out first, and down to one segment when the disk nears its circuit breaker (see <a href="storage.html#reading-tiered-history">Reading tiered history</a>)</td>
 </tr>
 <tr>
+<td><code>--index-cache-bytes</code> (32 MiB)</td>
+<td>Page cache of each exchange's aggregate index (<code>fs_log</code>). It fills up to this size and never shrinks, so it is resident memory per exchange: lower it on a small <code>--memory-high-watermark</code> with several exchanges</td>
+</tr>
+<tr>
 <td><code>--s3-ca-file</code></td>
 <td>CA to validate <code>https://</code> S3 endpoints</td>
 </tr>

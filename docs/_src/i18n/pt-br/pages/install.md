@@ -1,4 +1,4 @@
-<!-- source: 296b6853839b -->
+<!-- source: 761c6fdea4e9 -->
 # Instalação {#installation}
 
 O GuaraMQ é um único binário escrito em Rust. Sem JVM, sem Erlang, sem banco de dados externo (a menos que você queira um).
@@ -20,7 +20,7 @@ cargo build --release
 
 ```bash
 docker run -d --name guaramq -p 5672:5672 -p 8080:8080 -v guaramq-data:/data ghcr.io/victorcarlquist/guaramq:latest
-docker logs -f guaramq   # wait for "GuaraMQ v0.2.0 pronto"; Ctrl+C stops following, not the broker
+docker logs -f guaramq   # wait for "GuaraMQ v0.3.0 pronto"; Ctrl+C stops following, not the broker
 ```
 
 `docker stop guaramq` para o broker e `docker start guaramq` o traz de volta com os mesmos dados. Sem `-d`, o broker roda em primeiro plano naquele terminal, o que também serve: é só abrir outro para o [tutorial](tutorial.html).
