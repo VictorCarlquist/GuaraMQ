@@ -163,8 +163,47 @@ pub fn decode_records(raw: Bytes, base_offset: u64) -> Result<Vec<StoredEvent>, 
 /// are skipped by their lengths, without decoding their metadata. Payloads
 /// are slices of `raw`: the records share its buffer, nothing is copied.
 pub fn decode_range(raw: Bytes, base_offset: u64, from: u64, limit: usize) -> Result<Vec<StoredEvent>, StorageError> {
-    let corrupt = |m: &str| StorageError::CorruptedLog(format!("lote {base_offset}: {m}"));
     let mut out = Vec::new();
+    let mut left = limit;
+    walk(&raw, base_offset, &mut out, |offset| match offset {
+        _ if left == 0 => Step::Stop,
+        o if o < from => Step::Skip,
+        _ => {
+            left -= 1;
+            Step::Take
+        }
+    })?;
+    Ok(out)
+}
+
+/// Decodes into `out`, in one pass, the leading `offsets` that ascend and lie
+/// in this batch. On an error, `out` keeps the events that precede it.
+pub fn decode_picks(raw: &Bytes, base_offset: u64, offsets: &[u64], out: &mut Vec<StoredEvent>) -> Result<(), StorageError> {
+    let mut wanted = offsets.iter().copied().peekable();
+    walk(raw, base_offset, out, |offset| match wanted.peek() {
+        Some(&w) if offset < w => Step::Skip,
+        Some(&w) if offset == w => {
+            wanted.next();
+            Step::Take
+        }
+        _ => Step::Stop,
+    })
+}
+
+enum Step {
+    Skip,
+    Take,
+    Stop,
+}
+
+/// Walks the records of a batch, decoding those `step` takes.
+fn walk(
+    raw: &Bytes,
+    base_offset: u64,
+    out: &mut Vec<StoredEvent>,
+    mut step: impl FnMut(u64) -> Step,
+) -> Result<(), StorageError> {
+    let corrupt = |m: &str| StorageError::CorruptedLog(format!("lote {base_offset}: {m}"));
     let mut p = 0usize;
     let take_u32 = |p: &mut usize| -> Result<usize, StorageError> {
         let s = raw
@@ -174,14 +213,18 @@ pub fn decode_range(raw: Bytes, base_offset: u64, from: u64, limit: usize) -> Re
         Ok(u32::from_le_bytes(s.try_into().unwrap()) as usize)
     };
     let mut offset = base_offset;
-    while p < raw.len() && out.len() < limit {
+    while p < raw.len() {
+        let step = step(offset);
+        if matches!(step, Step::Stop) {
+            break;
+        }
         let mlen = take_u32(&mut p)?;
         let mstart = p;
         p = p.checked_add(mlen).filter(|&e| e <= raw.len()).ok_or_else(|| corrupt("meta truncada"))?;
         let plen = take_u32(&mut p)?;
         let pstart = p;
         p = p.checked_add(plen).filter(|&e| e <= raw.len()).ok_or_else(|| corrupt("payload truncado"))?;
-        if offset < from {
+        if matches!(step, Step::Skip) {
             offset += 1;
             continue;
         }
@@ -203,7 +246,7 @@ pub fn decode_range(raw: Bytes, base_offset: u64, from: u64, limit: usize) -> Re
             dead_letter_copy: meta.dead_letter_copy,
         });
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Result of reading a batch at a position.
@@ -559,6 +602,22 @@ mod tests {
         assert_eq!(decode_range(raw.clone(), 100, 0, usize::MAX).unwrap().len(), 10);
         // A record whose offset breaks the sequence is corruption.
         assert!(matches!(decode_range(raw, 99, 0, 1), Err(StorageError::CorruptedLog(_))));
+    }
+
+    #[test]
+    fn decode_picks_takes_only_the_leading_ascending_offsets_of_the_batch() {
+        let (_, raw) = encode_batch_shared(100, &many(10), u32::MAX, &P).unwrap();
+        let picks = |raw: &Bytes, offsets: &[u64]| {
+            let mut out = Vec::new();
+            let r = decode_picks(raw, 100, offsets, &mut out);
+            (r.is_ok(), out.iter().map(|e| e.global_offset).collect::<Vec<_>>())
+        };
+        assert_eq!(picks(&raw, &[101, 104, 109, 110]), (true, vec![101, 104, 109]));
+        assert_eq!(picks(&raw, &[104, 102]), (true, vec![104]));
+        assert_eq!(picks(&raw, &[103, 103]), (true, vec![103]));
+        assert_eq!(picks(&raw, &[99, 101]), (true, vec![]));
+        // Damage after the first pick keeps it.
+        assert_eq!(picks(&raw.slice(..raw.len() - 1), &[101, 109]), (false, vec![101]));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! each command to the broker of the group owning the entity.
 
 use super::broker::Broker;
-use super::command::{CoreCommand, CoreReply, Delivery, LockToken};
+use super::command::{CoreCommand, CoreReply, Delivery, LockToken, OutboundEvent};
 use super::error::CoreError;
 use crate::queue::metrics::QueueMetricsSnapshot;
 use crate::storage::traits::{EventLogStore, StorageError, StoredEvent};
@@ -21,15 +21,36 @@ pub trait BrokerApi: Send + Sync + 'static {
     fn event_store(&self) -> Arc<dyn EventLogStore>;
     async fn queue_metrics(&self, queue: &str) -> Option<QueueMetricsSnapshot>;
 
-    /// The event a delivery points to (read when it is sent to the client).
-    async fn read_event(&self, d: &Delivery) -> Result<Option<StoredEvent>, StorageError> {
-        Ok(self
-            .event_store()
-            .read_from(&d.exchange, d.global_offset, 1)
-            .await?
-            .into_iter()
-            .find(|e| e.global_offset == d.global_offset))
+    /// The events `deliveries` point to (read when they are sent to the
+    /// client): one result per delivery, in order. May answer only the first
+    /// ones, at least one; the caller asks again for the rest.
+    async fn read_events(&self, deliveries: &[Delivery]) -> Vec<Result<Option<StoredEvent>, StorageError>> {
+        let Some(first) = deliveries.first() else {
+            return Vec::new();
+        };
+        let offsets: Vec<u64> = deliveries
+            .iter()
+            .take_while(|d| d.exchange == first.exchange)
+            .map(|d| d.global_offset)
+            .collect();
+        self.event_store().read_many(&first.exchange, &offsets).await
     }
+}
+
+/// Deliveries a session takes from its queue, and reads, at a time.
+pub const DELIVERY_BATCH: usize = 64;
+
+/// Takes the deliveries at the front of `pending`, up to the first other
+/// event (their order matters: a cancel follows the deliveries before it).
+pub fn take_deliveries(pending: &mut Vec<OutboundEvent>) -> Vec<Delivery> {
+    let n = pending.iter().take_while(|e| matches!(e, OutboundEvent::Deliver(_))).count();
+    pending
+        .drain(..n)
+        .filter_map(|e| match e {
+            OutboundEvent::Deliver(d) => Some(d),
+            _ => None,
+        })
+        .collect()
 }
 
 pub type BrokerRef = Arc<dyn BrokerApi>;

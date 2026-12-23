@@ -272,6 +272,26 @@ impl EventLogStore for FsLogStore {
         read(lane, move || log.read_from(from_offset, limit)).await
     }
 
+    async fn read_many(&self, exchange: &str, offsets: &[u64]) -> Vec<Result<Option<StoredEvent>, StorageError>> {
+        let log = match self.log(exchange) {
+            Ok(log) => log,
+            Err(e) => return offsets.iter().map(|_| Err(e.clone())).collect(),
+        };
+        let Some(&first) = offsets.first() else {
+            return Vec::new();
+        };
+        // One permit and one blocking task for the whole call, so it only
+        // serves the leading offsets that belong to the same lane.
+        let floor = log.tail_floor();
+        let tail = first >= floor;
+        let wanted: Vec<u64> = offsets.iter().copied().take_while(|&o| (o >= floor) == tail).collect();
+        let lane = if tail { Lane::Tail } else { Lane::Historical };
+        match read(lane, move || Ok(log.read_many(&wanted))).await {
+            Ok(events) => events,
+            Err(e) => vec![Err(e)],
+        }
+    }
+
     async fn latest_version(
         &self,
         exchange: &str,

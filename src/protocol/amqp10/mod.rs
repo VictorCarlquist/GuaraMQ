@@ -23,6 +23,7 @@ mod convert;
 
 use crate::config::Config;
 use crate::core::BrokerRef;
+use crate::core::api::{DELIVERY_BATCH, take_deliveries};
 use crate::core::command::{
     ConnectionId, ConsumerId, ConsumerSpec, CoreCommand, CoreReply, Delivery, ExchangeKind,
     ExchangeSpec, LockToken, OutboundEvent, PublishReceipt, PublishRequest, QueueSpec,
@@ -30,6 +31,7 @@ use crate::core::command::{
 use crate::core::error::CoreError;
 use crate::core::message::control;
 use crate::core::value::{FieldValue, HeaderMap};
+use crate::storage::traits::StoredEvent;
 use crate::server::connection::{Outbound, spawn_writer};
 use crate::server::sniffer::{AMQP_10_HEADER, AMQP_10_SASL_HEADER, Protocol};
 use bytes::{Bytes, BytesMut};
@@ -553,6 +555,7 @@ impl Conn {
         let mut hb = tokio::time::interval((peer_idle / 2).max(Duration::from_millis(100)));
         hb.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_recv = Instant::now();
+        let mut pending = Vec::new();
         loop {
             let step: Result<bool, String> = tokio::select! {
                 f = read_frame(rd, buf, max_in) => match f {
@@ -560,7 +563,10 @@ impl Conn {
                     Ok(None) => Err("peer closed".into()),
                     Err(e) => Err(e.to_string()),
                 },
-                Some(ev) = dl_rx.recv() => self.on_outbound(ev).await.map(|_| true),
+                // One read per turn: a slow one does not keep the session from
+                // its socket for the whole batch.
+                _ = std::future::ready(()), if !pending.is_empty() => self.on_pending(&mut pending).await.map(|_| true),
+                1.. = dl_rx.recv_many(&mut pending, DELIVERY_BATCH), if pending.is_empty() => Ok(true),
                 _ = hb.tick() => {
                     if last_recv.elapsed() > our_idle * 2 {
                         Err("idle-time-out exceeded (half-open connection)".into())
@@ -1281,9 +1287,25 @@ impl Conn {
         Ok(delivery_id)
     }
 
-    async fn on_outbound(&mut self, ev: OutboundEvent) -> Result<(), String> {
+    /// Handles the front of `pending`: one control event, or the deliveries
+    /// one read brings. What was not read stays there.
+    async fn on_pending(&mut self, pending: &mut Vec<OutboundEvent>) -> Result<(), String> {
+        let batch = take_deliveries(pending);
+        if batch.is_empty() {
+            return self.on_control(pending.remove(0)).await;
+        }
+        let events = self.broker.read_events(&batch).await;
+        let mut batch = batch.into_iter();
+        for (event, d) in events.into_iter().zip(batch.by_ref()) {
+            self.deliver(d, event.unwrap_or_default()).await?;
+        }
+        pending.splice(0..0, batch.map(OutboundEvent::Deliver));
+        Ok(())
+    }
+
+    async fn on_control(&mut self, ev: OutboundEvent) -> Result<(), String> {
         match ev {
-            OutboundEvent::Deliver(d) => self.deliver(d).await,
+            OutboundEvent::Deliver(_) => Ok(()), // taken by `on_pending`
             OutboundEvent::ConsumerCancelled { route, .. }
             | OutboundEvent::ConsumerFenced { route, .. } => {
                 let (ch, handle) = ((route >> 32) as u16, route as u32);
@@ -1310,7 +1332,7 @@ impl Conn {
         }
     }
 
-    async fn deliver(&mut self, d: Delivery) -> Result<(), String> {
+    async fn deliver(&mut self, d: Delivery, event: Option<StoredEvent>) -> Result<(), String> {
         let (ch, handle) = ((d.route >> 32) as u16, d.route as u32);
         let has_credit = matches!(
             self.sessions.get(&ch).and_then(|s| s.links.get(&handle)),
@@ -1321,7 +1343,6 @@ impl Conn {
             self.broker.release(&d.queue, d.token);
             return Ok(());
         }
-        let event = self.broker.read_event(&d).await.unwrap_or_default();
         let Some(event) = event else {
             self.broker.nack(&d.queue, d.token, true);
             return Ok(());

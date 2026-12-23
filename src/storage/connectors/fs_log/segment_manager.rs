@@ -14,6 +14,7 @@ use crate::storage::traits::{
     AggregateSnapshot, AppendReceipt, LostRange, MessageHit, MessageKey, NewEvent, StorageError,
     StorageHealth, StoredEvent, now_ms, within_window,
 };
+use bytes::Bytes;
 use lru::LruCache;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
@@ -533,6 +534,9 @@ impl LogState {
         next_closed.min(next_lost)
     }
 }
+
+/// `ExchangeLog::read_many` stops once the batches it read add up to this.
+const READ_MANY_BYTES: usize = 8 * 1024 * 1024;
 
 pub struct ExchangeLog {
     /// Unique per opened log: the key of its segments in the cold cache.
@@ -1196,9 +1200,13 @@ impl ExchangeLog {
     /// active segment or the newest closed one. Those reads serve live
     /// deliveries; anything older is history (replays, lagging queues).
     pub fn reads_tail(&self, from: u64) -> bool {
+        from >= self.tail_floor()
+    }
+
+    /// First offset of the tail (see [`Self::reads_tail`]).
+    pub fn tail_floor(&self) -> u64 {
         let st = self.state.read().unwrap();
-        let floor = st.closed.keys().next_back().copied().unwrap_or(st.active_base);
-        from >= floor
+        st.closed.keys().next_back().copied().unwrap_or(st.active_base)
     }
 
     pub fn latest_version(&self, aggregate_id: &str) -> Result<Option<u64>, StorageError> {
@@ -1729,15 +1737,18 @@ impl ExchangeLog {
         if want > super::cold_cache::POINT_READ_MAX || self.cfg.tiering.is_none() {
             return false;
         }
-        let key = (self.id, base);
-        if self.pool.lock().unwrap().contains(&base)
-            || super::cold_cache::contains(&key)
-            || self.dir.join(seg_name(base, "log")).exists()
-            || !self.dir.join(seg_name(base, "s3")).exists()
-        {
+        if !self.only_in_s3(base) {
             return false;
         }
-        super::cold_cache::note_point_read(key) <= super::cold_cache::RANGE_READS_BEFORE_DOWNLOAD
+        super::cold_cache::note_point_read((self.id, base)) <= super::cold_cache::RANGE_READS_BEFORE_DOWNLOAD
+    }
+
+    fn only_in_s3(&self, base: u64) -> bool {
+        self.cfg.tiering.is_some()
+            && !self.pool.lock().unwrap().contains(&base)
+            && !super::cold_cache::contains(&(self.id, base))
+            && !self.dir.join(seg_name(base, "log")).exists()
+            && self.dir.join(seg_name(base, "s3")).exists()
     }
 
     /// Reads up to `limit` events from `cursor` in tiered segment `base`
@@ -1790,6 +1801,92 @@ impl ExchangeLog {
             *cursor = (*cursor).max(index.get(last).map(|e| e.0).unwrap_or(next_base));
         }
         Ok(true)
+    }
+
+    /// Point reads for deliveries (see `EventLogStore::read_many`). Each log
+    /// batch is fetched once for all the consecutive `offsets` it holds, and
+    /// only those are decoded: the queues bound to one exchange each read a
+    /// sparse subset of its log.
+    pub fn read_many(&self, offsets: &[u64]) -> Vec<Result<Option<StoredEvent>, StorageError>> {
+        let mut out = Vec::with_capacity(offsets.len());
+        let mut events = Vec::new();
+        let mut held = 0;
+        while out.len() < offsets.len() && held < READ_MANY_BYTES {
+            let rest = &offsets[out.len()..];
+            let read = match self.local_batch(rest[0]) {
+                Ok(Some((base, raw))) => {
+                    held += raw.len();
+                    master_log::decode_picks(&raw, base, rest, &mut events)
+                }
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if !events.is_empty() {
+                // An error after these events is found again by the next turn.
+                out.extend(events.drain(..).map(|e| Ok(Some(e))));
+                continue;
+            }
+            out.push(match read {
+                // Lost, truncated, not written yet or only in S3.
+                Ok(()) => self.read_from(rest[0], 1).map(|v| {
+                    let e = v.into_iter().find(|e| e.global_offset == rest[0]);
+                    held += e.as_ref().map_or(0, |e| e.payload.len());
+                    e
+                }),
+                Err(e) => Err(e),
+            });
+        }
+        out
+    }
+
+    /// The batch holding `offset`, `(base offset, decompressed records)`, if
+    /// it is on this node; `None` leaves the offset to [`Self::read_from`].
+    fn local_batch(&self, offset: u64) -> Result<Option<(u64, Bytes)>, StorageError> {
+        let st = self.state.read().unwrap();
+        if offset >= st.next_offset || st.lost_at(offset).is_some() {
+            return Ok(None);
+        }
+        let generation = st.generation;
+        if offset >= st.active_base {
+            let Some(&(base, pos)) = st.active_index.get(offset_index::locate(&st.active_index, offset)) else {
+                return Ok(None);
+            };
+            let (file, len) = (st.active_reader.clone(), st.active_len);
+            drop(st);
+            return self.raw_batch(generation, file.as_ref(), len, base, pos);
+        }
+        let Some((&segment, _)) = st.closed.range(..=offset).next_back() else {
+            return Ok(None);
+        };
+        let end = st.segment_end(segment);
+        drop(st);
+        if offset >= end || self.only_in_s3(segment) {
+            return Ok(None);
+        }
+        let seg = self.open_closed_segment(segment)?;
+        let Some(&(base, pos)) = seg.index.get(offset_index::locate(&seg.index, offset)) else {
+            return Ok(None);
+        };
+        self.raw_batch(generation, &seg.file, seg.len, base, pos)
+    }
+
+    /// One batch, from the batch cache or the file (then cached).
+    fn raw_batch<R: master_log::ReadAt + ?Sized>(
+        &self,
+        generation: u64,
+        file: &R,
+        len: u64,
+        base: u64,
+        pos: u64,
+    ) -> Result<Option<(u64, Bytes)>, StorageError> {
+        if let Some(raw) = super::batch_cache::get(self.id, generation, base) {
+            return Ok(Some((base, raw)));
+        }
+        let read = master_log::read_raw_range(file, pos, len, self.cfg.max_batch_raw_bytes)?;
+        Ok(read.map(|(header, raw)| {
+            super::batch_cache::put(self.id, generation, header.base_offset, raw.clone());
+            (header.base_offset, raw)
+        }))
     }
 
     /// Reads up to `limit` events with offset `>= from`.
@@ -1862,7 +1959,9 @@ impl ExchangeLog {
                 }
                 let seg = self.open_closed_segment(base)?;
                 let i = offset_index::locate(&seg.index, cursor);
-                let entries: Vec<(u64, u64)> = seg.index[i..].to_vec();
+                // Every batch holds an event: no more than `limit` are needed.
+                let entries: Vec<(u64, u64)> =
+                    seg.index.iter().skip(i).take((limit - out.len()).saturating_add(1)).copied().collect();
                 read_entries(
                     (self.id, generation),
                     &seg.file,
@@ -2068,6 +2167,47 @@ mod tests {
         log.append((0..5).map(|i| ev_with(&format!("new{i}"), 1, &format!("new-{i}"))).collect()).unwrap();
         let after: Vec<Vec<u8>> = log.read_from(1, 10).unwrap().iter().map(|e| e.payload.to_vec()).collect();
         assert_eq!(after, (0..5).map(|i| format!("new-{i}").into_bytes()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn read_many_answers_like_point_reads() {
+        let d = tempfile::tempdir().unwrap();
+        let (log, _) = ExchangeLog::open(&d.path().join("segments"), cfg(MIN_SEGMENT_BYTES, 4)).unwrap();
+        let mut last = 0;
+        while log.segment_count() < 4 {
+            let batch = (1..=7).map(|i| ev("a", last + i)).collect();
+            last = log.append(batch).unwrap().last().unwrap().global_offset;
+        }
+        let cases: Vec<Vec<u64>> = vec![
+            (1..=last).collect(),
+            (1..=last).step_by(3).collect(),
+            (1..=last).step_by(20).collect(),
+            (1..=last).rev().collect(),
+            vec![5, 5, 6, 2, 3, last, 1, last + 1, 4, 0, last + 100, last],
+            vec![],
+        ];
+        for offsets in cases {
+            let want: Vec<_> = offsets
+                .iter()
+                .map(|&o| log.read_from(o, 1).map(|v| v.into_iter().find(|e| e.global_offset == o)))
+                .collect();
+            assert_eq!(log.read_many(&offsets), want);
+            // From the files as well as from the cache.
+            super::super::batch_cache::forget_log(log.id);
+            assert_eq!(log.read_many(&offsets), want);
+        }
+    }
+
+    #[test]
+    fn read_many_stops_at_its_memory_bound() {
+        let d = tempfile::tempdir().unwrap();
+        let (log, _) = ExchangeLog::open(&d.path().join("segments"), cfg(64 << 20, 4)).unwrap();
+        for v in 1..=5 {
+            log.append(vec![NewEvent { payload: vec![b'x'; 3 << 20].into(), ..ev("a", v) }]).unwrap();
+        }
+        let got = log.read_many(&[1, 2, 3, 4, 5]);
+        assert_eq!(got.len(), 3, "three 3 MiB batches pass the 8 MiB bound");
+        assert_eq!(log.read_many(&[4, 5]).len(), 2);
     }
 
     #[test]

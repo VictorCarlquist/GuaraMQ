@@ -116,6 +116,13 @@ impl EventLogStore for CompositeEventLog {
         self.route(exchange)?.read_from(exchange, from, limit).await
     }
 
+    async fn read_many(&self, exchange: &str, offsets: &[u64]) -> Vec<Result<Option<StoredEvent>, StorageError>> {
+        match self.route(exchange) {
+            Ok(store) => store.read_many(exchange, offsets).await,
+            Err(e) => offsets.iter().map(|_| Err(e.clone())).collect(),
+        }
+    }
+
     async fn latest_version(
         &self,
         exchange: &str,

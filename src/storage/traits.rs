@@ -238,6 +238,19 @@ pub trait EventLogStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<StoredEvent>, StorageError>;
 
+    /// Point reads of `offsets` (any order, gaps allowed), for deliveries:
+    /// one result per offset, in the same order; `None` = no such event.
+    /// May answer only the first ones, at least one, to bound the memory a
+    /// call holds: the caller asks again for the rest.
+    async fn read_many(&self, exchange: &str, offsets: &[u64]) -> Vec<Result<Option<StoredEvent>, StorageError>> {
+        let mut out = Vec::with_capacity(offsets.len());
+        for &o in offsets {
+            let r = self.read_from(exchange, o, 1).await;
+            out.push(r.map(|v| v.into_iter().find(|e| e.global_offset == o)));
+        }
+        out
+    }
+
     /// Current version of an aggregate (`VersionGuard` fallback).
     async fn latest_version(
         &self,

@@ -108,6 +108,10 @@ impl EventLogStore for Replicated {
         self.local.events.read_from(exchange, from, limit).await
     }
 
+    async fn read_many(&self, exchange: &str, offsets: &[u64]) -> Vec<Result<Option<StoredEvent>, StorageError>> {
+        self.local.events.read_many(exchange, offsets).await
+    }
+
     async fn latest_version(
         &self,
         exchange: &str,
