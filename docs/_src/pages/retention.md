@@ -31,7 +31,7 @@ With the default, an event that is still pending, in flight, waiting behind a qu
 - Retention runs every `--retention-interval-ms` (30 s) on the leader and always keeps the newest event, so offsets keep counting from it.
 - On `fs_log` it deletes whole segments (including their copy on S3); on `embedded_kv` and PostgreSQL, events.
 - Versions of deleted events stay known: the version control never reuses a version, and a retry of a deleted event is still not a new event.
-- On `fs_log` the aggregate index forgets the deleted events too: only each aggregate's current version stays, so the index (and the share of its page cache it fills) follows the retained log, not every event ever written. A data directory from a broker that did not prune it is cleaned up and compacted at the next boot.
+- On `fs_log` the aggregate index forgets the deleted events too: only each aggregate's current version stays, so the index (and the share of its page cache it fills) follows the retained log, not every event ever written. Each pass only touches the aggregates of the segments it deletes. A data directory from a broker that did not prune it is cleaned up once at the next boot (and compacted when that freed a lot).
 - In Raft modes the cut is replicated: every replica deletes the same range.
 - Reading below the start of the log skips to it. Deleted on purpose is not data loss.
 - The web console shows where each log starts.

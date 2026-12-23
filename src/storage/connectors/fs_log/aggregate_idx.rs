@@ -11,7 +11,7 @@
 //! size follows throughput x window, never the size of the log.
 //!
 //! Retention deletes the index rows of the events it deletes
-//! ([`AggregateIndex::prune_before`]): only the current versions stay for
+//! ([`AggregateIndex::prune_aggregates`]): only the current versions stay for
 //! good (the version guard needs them), so the index follows the retained log
 //! instead of every event ever written. The page cache is bounded by
 //! [`configure_cache`] (32 MiB by default).
@@ -113,8 +113,11 @@ const DURABLE_EVERY: u64 = 64;
 pub const DEFAULT_INDEX_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const MIN_INDEX_CACHE_BYTES: usize = 1024 * 1024;
 static INDEX_CACHE_BYTES: AtomicUsize = AtomicUsize::new(DEFAULT_INDEX_CACHE_BYTES);
-/// Rows [`AggregateIndex::prune_before`] deletes per commit.
-pub const PRUNE_RETIRED_BATCH: usize = 50_000;
+/// Rows [`AggregateIndex::prune_aggregates`] deletes per commit: each
+/// commit holds the index's single writer, so appends wait at most this long.
+pub const PRUNE_RETIRED_BATCH: usize = 4096;
+/// Aggregates per page of a walk over every aggregate (one commit each).
+pub const PRUNE_SCAN_PAGE: usize = 4096;
 
 /// Sets the page cache of the indexes opened from now on (`--index-cache-bytes`).
 /// The cache is per exchange and fills up to this size without ever giving
@@ -431,37 +434,36 @@ impl AggregateIndex {
     }
 
     /// Deletes the fine `(aggregate, version) -> offset` rows and the coarse
-    /// ranges of events below `log_start` (deleted by retention or a reset),
-    /// at most `budget` rows in one commit, and returns how many went. The
-    /// current versions stay: the version guard still needs them.
+    /// ranges of the given aggregates' events below `log_start` (deleted by
+    /// retention), at most `budget` rows in one commit. Returns the rows
+    /// deleted and how many of `aggregates` are done: the caller resumes from
+    /// there. The current versions stay: the version guard still needs them.
     ///
     /// One aggregate's versions only grow along the log, so in both tables
     /// its rows are in offset order and the scan stops at its first kept row:
-    /// a pass costs the rows it deletes plus one read per aggregate, never
-    /// the retained part of the index.
-    pub fn prune_before(&self, log_start: u64, budget: usize) -> Result<usize, StorageError> {
+    /// a call costs the rows it deletes plus one read per aggregate it names.
+    pub fn prune_aggregates<S: AsRef<str>>(
+        &self,
+        aggregates: &[S],
+        log_start: u64,
+        budget: usize,
+    ) -> Result<(usize, usize), StorageError> {
         let tx = self.write()?;
         let mut deleted = 0usize;
+        let mut done = 0usize;
         {
-            let aggregates: Vec<String> = {
-                let versions = tx.open_table(VERSIONS).map_err(kv_err)?;
-                versions
-                    .iter()
-                    .map_err(kv_err)?
-                    .map(|r| r.map(|(k, _)| k.value().to_string()).map_err(kv_err))
-                    .collect::<Result<_, _>>()?
-            };
             let mut evs = tx.open_table(EVENTS).map_err(kv_err)?;
             let mut coarse = tx.open_table(COARSE).map_err(kv_err)?;
-            for a in &aggregates {
-                if deleted >= budget {
+            for a in aggregates {
+                let a = a.as_ref();
+                let limit = budget.saturating_sub(deleted);
+                if limit == 0 {
                     break;
                 }
-                let a = a.as_str();
                 let mut fine = Vec::new();
                 for item in evs.range((a, 0)..=(a, u64::MAX)).map_err(kv_err)? {
                     let (k, off) = item.map_err(kv_err)?;
-                    if off.value() >= log_start || fine.len() >= budget - deleted {
+                    if off.value() >= log_start || fine.len() >= limit {
                         break;
                     }
                     fine.push(k.value().1);
@@ -469,13 +471,12 @@ impl AggregateIndex {
                 for &v in &fine {
                     evs.remove((a, v)).map_err(kv_err)?;
                 }
-                deleted += fine.len();
                 // A coarse range names a whole segment, and retention deletes
                 // whole segments: one starting below `log_start` is gone.
                 let mut ranges = Vec::new();
                 for item in coarse.range((a, 0)..=(a, u64::MAX)).map_err(kv_err)? {
                     let (k, v) = item.map_err(kv_err)?;
-                    if v.value().0 >= log_start || deleted + ranges.len() >= budget {
+                    if v.value().0 >= log_start || fine.len() + ranges.len() >= limit {
                         break;
                     }
                     ranges.push(k.value().1);
@@ -483,14 +484,71 @@ impl AggregateIndex {
                 for &first in &ranges {
                     coarse.remove((a, first)).map_err(kv_err)?;
                 }
-                deleted += ranges.len();
+                let n = fine.len() + ranges.len();
+                deleted += n;
+                if n >= limit {
+                    // Budget spent: this aggregate may have rows left.
+                    break;
+                }
+                done += 1;
             }
         }
         tx.commit().map_err(kv_err)?;
-        Ok(deleted)
+        Ok((deleted, done))
     }
 
-    /// Gives the pages freed by a large [`Self::prune_before`] back to the
+    /// Up to `n` aggregate ids after `after` (from the first when `None`),
+    /// in key order: pages of a walk over every aggregate.
+    pub fn aggregate_page(&self, after: Option<&str>, n: usize) -> Result<Vec<String>, StorageError> {
+        let tx = self.db.begin_read().map_err(kv_err)?;
+        let t = tx.open_table(VERSIONS).map_err(kv_err)?;
+        use std::ops::Bound;
+        let lo: Bound<&str> = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let iter = t.range((lo, Bound::<&str>::Unbounded)).map_err(kv_err)?;
+        let mut out = Vec::with_capacity(n.min(4096));
+        for item in iter.take(n) {
+            out.push(item.map_err(kv_err)?.0.value().to_string());
+        }
+        Ok(out)
+    }
+
+    /// Offset below which the aggregate tables are known to hold no rows
+    /// (0 when unknown: an index from a broker that did not record it).
+    pub fn pruned_below(&self) -> Result<u64, StorageError> {
+        let tx = self.db.begin_read().map_err(kv_err)?;
+        let t = tx.open_table(META).map_err(kv_err)?;
+        Ok(t.get("pruned_below").map_err(kv_err)?.map(|v| v.value()).unwrap_or(0))
+    }
+
+    /// Records that no aggregate row lies below `start`. Committed after the
+    /// deletes it vouches for: a crash rolls back the marker with them (or
+    /// keeps the deletes without it), never the other way round.
+    pub fn set_pruned_below(&self, start: u64) -> Result<(), StorageError> {
+        let tx = self.write()?;
+        tx.open_table(META)
+            .map_err(kv_err)?
+            .insert("pruned_below", start)
+            .map_err(kv_err)?;
+        tx.commit().map_err(kv_err)
+    }
+
+    /// Empties the fine and the coarse aggregate tables (every event is
+    /// gone after a reset) and records that nothing lies below `start`.
+    /// Dropping the trees frees their pages without visiting each row.
+    pub fn clear_aggregate_rows(&self, start: u64) -> Result<(), StorageError> {
+        let tx = self.write()?;
+        tx.delete_table(EVENTS).map_err(kv_err)?;
+        tx.delete_table(COARSE).map_err(kv_err)?;
+        tx.open_table(EVENTS).map_err(kv_err)?;
+        tx.open_table(COARSE).map_err(kv_err)?;
+        tx.open_table(META)
+            .map_err(kv_err)?
+            .insert("pruned_below", start)
+            .map_err(kv_err)?;
+        tx.commit().map_err(kv_err)
+    }
+
+    /// Gives the pages freed by a large prune back to the
     /// file system (redb otherwise only reuses them, and the file never
     /// shrinks). Returns false when there was nothing left to compact.
     pub fn compact(&mut self) -> Result<bool, StorageError> {

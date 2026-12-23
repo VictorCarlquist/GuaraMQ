@@ -5,7 +5,9 @@
 //! Every function here is blocking; [`super::FsLogStore`] runs them in
 //! `spawn_blocking`.
 
-use super::aggregate_idx::{AggregateIndex, IndexEntry, PRUNE_RETIRED_BATCH, SCHEMA_VERSION, entries_of};
+use super::aggregate_idx::{
+    AggregateIndex, IndexEntry, PRUNE_RETIRED_BATCH, PRUNE_SCAN_PAGE, SCHEMA_VERSION, entries_of,
+};
 use super::summary::{self, SegmentSummary, SummaryBuilder};
 use super::master_log::{self, BatchRead};
 use super::offset_index;
@@ -16,7 +18,7 @@ use crate::storage::traits::{
 };
 use bytes::Bytes;
 use lru::LruCache;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::num::NonZeroUsize;
@@ -29,6 +31,9 @@ pub const MAX_SEGMENT_BYTES: u64 = u32::MAX as u64;
 pub const MIN_SEGMENT_BYTES: u64 = 4096;
 /// Index entries committed per chunk while replaying the log on open.
 const REPLAY_CHUNK: usize = 100_000;
+/// Rows a boot cleanup must delete before it compacts the index file: below
+/// this, redb reusing the freed pages is cheaper than rewriting the file.
+const COMPACT_AFTER_PRUNED_ROWS: usize = 100_000;
 
 #[derive(Clone, Debug)]
 pub struct SegmentConfig {
@@ -868,11 +873,14 @@ impl ExchangeLog {
             me.upgrade_message_ids()?;
         }
         // Rows of events retention deleted before it pruned the index (up to
-        // v0.2.0 it never did): a one-time cleanup, then the file shrinks.
-        let pruned = me.prune_index()?;
-        if pruned > 0 {
+        // v0.2.0 it never did, and a failed pass leaves some): one walk over
+        // every aggregate, skipped once the marker covers the log start.
+        let pruned = me.prune_index_full()?;
+        if pruned >= COMPACT_AFTER_PRUNED_ROWS {
             let compacted = me.agg_index.compact()?;
             tracing::info!(dir = %me.dir.display(), pruned, compacted, "aggregate index: rows below the log start deleted");
+        } else if pruned > 0 {
+            tracing::info!(dir = %me.dir.display(), pruned, "aggregate index: rows below the log start deleted");
         }
         me.agg_index.set_auto_durable(me.cfg.sync_appends);
         Ok((me, report))
@@ -925,14 +933,22 @@ impl ExchangeLog {
         let Some(&(_, new_start)) = victims.last() else {
             return Ok(self.log_start());
         };
+        let old_start = self.log_start();
         let tiering = self.cfg.tiering.as_deref();
         let mut retired = read_retired(&self.root);
+        // The aggregates of the deleted segments: the only ones with index
+        // rows to delete, unless a segment has no summary to name them.
+        let mut touched: BTreeSet<String> = BTreeSet::new();
+        let mut all_named = true;
         for &(b, end) in &victims {
             if let Some(sum) = ensure_summary(&self.dir, b, end, tiering, self.cfg.max_batch_raw_bytes)? {
                 for r in sum.aggregates {
-                    let v = retired.entry(r.aggregate_id).or_insert(0);
+                    let v = retired.entry(r.aggregate_id.clone()).or_insert(0);
                     *v = (*v).max(r.last_version);
+                    touched.insert(r.aggregate_id);
                 }
+            } else {
+                all_named = false;
             }
         }
         write_retired(&self.root, &retired)?;
@@ -965,8 +981,8 @@ impl ExchangeLog {
         }
         tracing::info!(dir = %self.dir.display(), segments = victims.len(), new_start, "retention: segments deleted");
         // The files are gone and the new start is recorded: a failure here
-        // only leaves rows the next pass (or the next boot) deletes.
-        if let Err(e) = self.prune_index() {
+        // only leaves rows the next boot deletes (the marker stays behind).
+        if let Err(e) = self.prune_retired(old_start, new_start, touched, all_named) {
             tracing::warn!(dir = %self.dir.display(), error = %e, "retention: aggregate index not pruned");
         }
         Ok(new_start)
@@ -1026,22 +1042,70 @@ impl ExchangeLog {
         self.pool.lock().unwrap().clear();
         self.log_start.store(start, Ordering::Relaxed);
         self.agg_index.apply_summaries(&[], None, Some(start - 1))?;
-        self.prune_index()?;
+        // As in retention, the segments are already gone: rows left behind
+        // only wait for the next boot.
+        if let Err(e) = self.agg_index.clear_aggregate_rows(start) {
+            tracing::warn!(dir = %self.dir.display(), error = %e, "reset: aggregate index not cleared");
+        }
         Ok(())
     }
 
-    /// Deletes the aggregate index rows of events below the log start, in
-    /// commits of [`PRUNE_RETIRED_BATCH`] rows; returns how many went.
-    fn prune_index(&self) -> Result<usize, StorageError> {
-        let start = self.log_start();
-        let mut total = 0;
-        loop {
-            let n = self.agg_index.prune_before(start, PRUNE_RETIRED_BATCH)?;
-            total += n;
-            if n < PRUNE_RETIRED_BATCH {
-                return Ok(total);
-            }
+    /// Retention's share of the index cleanup: the rows of the aggregates
+    /// the deleted segments named, in commits of at most
+    /// [`PRUNE_RETIRED_BATCH`] rows. When nothing was left below `old_start`
+    /// and every deleted segment named its aggregates, that is every row
+    /// below `new_start`, and the marker moves there. Otherwise one walk over
+    /// every aggregate does it (rare: a segment without a summary).
+    fn prune_retired(
+        &self,
+        old_start: u64,
+        new_start: u64,
+        touched: BTreeSet<String>,
+        all_named: bool,
+    ) -> Result<usize, StorageError> {
+        let clean = old_start <= self.agg_index.pruned_below()?.max(1);
+        if !(clean && all_named) {
+            return self.prune_index_full();
         }
+        let touched: Vec<String> = touched.into_iter().collect();
+        let n = self.prune_aggregates(&touched, new_start)?;
+        self.agg_index.set_pruned_below(new_start)?;
+        Ok(n)
+    }
+
+    /// Deletes the rows of `aggregates` below `start`, in commits of at most
+    /// [`PRUNE_RETIRED_BATCH`] rows, so appends never wait behind one long
+    /// commit. Returns how many went.
+    fn prune_aggregates(&self, aggregates: &[String], start: u64) -> Result<usize, StorageError> {
+        let mut rest = aggregates;
+        let mut total = 0;
+        while !rest.is_empty() {
+            let (n, done) = self.agg_index.prune_aggregates(rest, start, PRUNE_RETIRED_BATCH)?;
+            total += n;
+            rest = &rest[done..];
+        }
+        Ok(total)
+    }
+
+    /// Deletes every aggregate index row below the log start, walking all
+    /// aggregates once in pages of [`PRUNE_SCAN_PAGE`], then records the
+    /// marker so later boots skip the walk. A no-op when the marker already
+    /// covers the log start. Returns how many rows went.
+    fn prune_index_full(&self) -> Result<usize, StorageError> {
+        let start = self.log_start();
+        if start <= self.agg_index.pruned_below()?.max(1) {
+            return Ok(0);
+        }
+        let mut total = 0;
+        let mut after: Option<String> = None;
+        loop {
+            let page = self.agg_index.aggregate_page(after.as_deref(), PRUNE_SCAN_PAGE)?;
+            let Some(last) = page.last().cloned() else { break };
+            total += self.prune_aggregates(&page, start)?;
+            after = Some(last);
+        }
+        self.agg_index.set_pruned_below(start)?;
+        Ok(total)
     }
 
     /// Versions of aggregates as of `log_start - 1`.
@@ -2738,11 +2802,85 @@ mod tests {
             entries_of(&before).into_iter().filter(|e| e.global_offset < start).collect();
         assert!(!stale.is_empty());
         log.agg_index.record(&stale, log.latest_offset(), true, 0, 0).unwrap();
+        // ...and recorded no marker.
+        log.agg_index.set_pruned_below(0).unwrap();
         assert!(fine_offsets(&log).iter().any(|&o| o < start));
         drop(log);
         let log = reopen(&dir);
         assert!(fine_offsets(&log).iter().all(|&o| o >= start));
+        assert_eq!(log.agg_index.pruned_below().unwrap(), start);
         assert_eq!(log.read_aggregate("a3", 1, 100).unwrap().last().unwrap().version, Some(16));
+    }
+
+    #[test]
+    fn a_boot_whose_marker_covers_the_log_start_does_not_walk_the_aggregates() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("segments");
+        let bases = multi_segment_log(&dir);
+        let log = reopen(&dir);
+        let start = log.truncate_before(bases[2] + 1).unwrap();
+        assert_eq!(log.agg_index.pruned_below().unwrap(), start, "retention moved the marker");
+        // A row below the start that only a walk over every aggregate finds.
+        let planted = IndexEntry {
+            aggregate_id: Some("a0".into()),
+            version: Some(1),
+            message_id: None,
+            global_offset: 1,
+            timestamp_ms: 0,
+        };
+        log.agg_index.record(&[planted], log.latest_offset(), true, 0, 0).unwrap();
+        drop(log);
+        let log = reopen(&dir);
+        assert_eq!(log.agg_index.offsets("a0", 1, 1).unwrap(), vec![1], "boot skipped the walk");
+    }
+
+    #[test]
+    fn retention_prunes_only_the_aggregates_of_the_deleted_segments() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("segments");
+        let bases = multi_segment_log(&dir);
+        let log = reopen(&dir);
+        // An aggregate no deleted segment names: a pass that walked every
+        // aggregate would delete its row; a targeted one never visits it.
+        let ghost = IndexEntry {
+            aggregate_id: Some("ghost".into()),
+            version: Some(1),
+            message_id: None,
+            global_offset: 1,
+            timestamp_ms: 0,
+        };
+        log.agg_index.record(&[ghost], log.latest_offset(), true, 0, 0).unwrap();
+        let start = log.truncate_before(bases[2] + 1).unwrap();
+        assert!(fine_offsets(&log).iter().all(|&o| o >= start));
+        assert_eq!(log.agg_index.offsets("ghost", 1, 10).unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn index_prune_resumes_across_budgeted_commits() {
+        let d = tempfile::tempdir().unwrap();
+        let idx = AggregateIndex::open(d.path()).unwrap();
+        let entry = |a: &str, v: u64, off: u64| IndexEntry {
+            aggregate_id: Some(a.into()),
+            version: Some(v),
+            message_id: None,
+            global_offset: off,
+            timestamp_ms: 0,
+        };
+        let mut entries: Vec<IndexEntry> = (1..=25).map(|v| entry("a", v, v)).collect();
+        entries.extend((1..=5).map(|v| entry("b", v, 25 + v)));
+        idx.record(&entries, 30, true, 0, 0).unwrap();
+        let names = ["a", "b"];
+        // Offsets 1..=29 go; b's version 5 (offset 30) stays.
+        assert_eq!(idx.prune_aggregates(&names, 30, 10).unwrap(), (10, 0));
+        assert_eq!(idx.prune_aggregates(&names, 30, 10).unwrap(), (10, 0));
+        assert_eq!(idx.prune_aggregates(&names, 30, 10).unwrap(), (9, 2));
+        assert_eq!(idx.offsets("a", 1, 100).unwrap(), Vec::<u64>::new());
+        assert_eq!(idx.offsets("b", 1, 100).unwrap(), vec![30]);
+        assert_eq!(idx.latest_version("a").unwrap(), Some(25), "versions stay");
+        // Page walk over every aggregate.
+        assert_eq!(idx.aggregate_page(None, 1).unwrap(), vec!["a"]);
+        assert_eq!(idx.aggregate_page(Some("a"), 10).unwrap(), vec!["b"]);
+        assert!(idx.aggregate_page(Some("b"), 10).unwrap().is_empty());
     }
 
     #[test]
