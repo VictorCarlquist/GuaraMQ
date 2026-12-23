@@ -24,6 +24,12 @@
 //! A connection is reused by the next stream only when the previous one
 //! ended cleanly, with no request or response left on it.
 //!
+//! The timeout is on progress ([`STALL`]), not on a request: a follower
+//! that is behind gets batches that may take many heartbeats to cross the
+//! network and reach its disk. openraft passes the heartbeat interval as
+//! the ttl; giving a batch up after it, only to send the same batch again,
+//! would keep the follower behind forever.
+//!
 //! Rolling upgrades: a peer that only reads JSON, or a binary one that does
 //! not know `AppendStream` (it closes the connection on the unknown
 //! request), gets the sequential exchange, as before.
@@ -43,7 +49,7 @@ use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
 
@@ -54,6 +60,13 @@ pub(super) const WINDOW_BYTES: usize = 16 << 20;
 /// How long a peer that refused `AppendStream` gets the sequential exchange
 /// before the next probe (it may have been upgraded meanwhile).
 const SEQUENTIAL_PEER_RECHECK: Duration = Duration::from_secs(30);
+/// A stream is given up after this long without progress: no byte accepted
+/// by the connection and no response from the peer.
+pub(super) const STALL: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
+/// Time to open a connection and switch it to pipelined appends.
+pub(super) const OPEN_TIMEOUT: Duration = Duration::from_secs(1);
+/// Bytes per write, each with its own [`STALL`].
+const WRITE_CHUNK: usize = 256 << 10;
 const MAX_FRAME: usize = 512 * 1024 * 1024;
 
 static PIPELINED: AtomicU64 = AtomicU64::new(0);
@@ -123,6 +136,21 @@ impl FrameReader {
     }
 }
 
+/// Writes one frame, however long it takes, as long as it advances: each
+/// write has to be accepted within `stall`.
+async fn write_frame_progressing<W: AsyncWrite + Unpin>(w: &mut W, bytes: &[u8], stall: Duration) -> io::Result<()> {
+    // Length and payload together, as in `write_frame`.
+    let mut frame = Vec::with_capacity(4 + bytes.len());
+    frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    frame.extend_from_slice(bytes);
+    for chunk in frame.chunks(WRITE_CHUNK) {
+        tokio::time::timeout(stall, w.write_all(chunk))
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+    }
+    Ok(())
+}
+
 /// A connection in pipelined append mode.
 pub(super) struct Pipe {
     tx: OwnedWriteHalf,
@@ -173,14 +201,15 @@ pub(super) struct Route {
 type Item = Result<AppendResult<TypeConfig>, RPCError<TypeConfig>>;
 
 /// Sends `input` on `pipe` without waiting for responses (up to the
-/// window) and yields the responses in order. `slot` gets the connection
-/// back when the stream ends cleanly.
+/// window) and yields the responses in order. The stream fails after
+/// `stall` without progress. `slot` gets the connection back when it ends
+/// cleanly.
 pub(super) fn stream<'s, S>(
     slot: &'s mut Option<Pipe>,
     pipe: Pipe,
     input: S,
     route: Route,
-    ttl: Duration,
+    stall: Duration,
 ) -> BoxStream<'s, Item>
 where
     S: Stream<Item = AppendEntriesRequest<TypeConfig>> + Send + Unpin + 'static,
@@ -194,7 +223,7 @@ where
         bytes: 0,
         deadline: tokio::time::Instant::now(),
         route,
-        ttl,
+        stall,
     };
     Box::pin(futures::stream::unfold(session, |mut s| async move {
         let item = s.next().await?;
@@ -211,10 +240,12 @@ struct Session<'s, S> {
     /// Last log id and frame size of each request awaiting its response.
     inflight: VecDeque<(Option<LogIdOf<TypeConfig>>, usize)>,
     bytes: usize,
-    /// When the oldest pending response is overdue.
+    /// When the pending responses are overdue: `stall` after the first of
+    /// them was asked for or the last response was read, not counting the
+    /// time spent writing.
     deadline: tokio::time::Instant,
     route: Route,
-    ttl: Duration,
+    stall: Duration,
 }
 
 enum Event {
@@ -257,20 +288,21 @@ where
                         Ok(b) => b,
                         Err(e) => return self.fail(&e.to_string()),
                     };
-                    if !waiting {
-                        self.deadline = tokio::time::Instant::now() + self.ttl;
+                    let started = tokio::time::Instant::now();
+                    if let Err(e) = write_frame_progressing(&mut pipe.tx, &bytes, self.stall).await {
+                        return self.fail(&format!("raft append stream: write failed: {e}"));
                     }
-                    let sent = tokio::time::timeout(self.ttl, write_frame(&mut pipe.tx, &bytes)).await;
-                    if !matches!(sent, Ok(Ok(()))) {
-                        return self.fail("raft append stream: write failed");
-                    }
+                    let now = tokio::time::Instant::now();
+                    // Sending more is not a sign of life from the peer: only
+                    // the time this write took is not held against it.
+                    self.deadline = if waiting { self.deadline + (now - started) } else { now + self.stall };
                     self.bytes += bytes.len();
                     self.inflight.push_back((last, bytes.len()));
                 }
                 Event::Response(Ok(frame)) => {
                     let (last, n) = self.inflight.pop_front().expect("a response follows a request");
                     self.bytes -= n;
-                    self.deadline = tokio::time::Instant::now() + self.ttl;
+                    self.deadline = tokio::time::Instant::now() + self.stall;
                     match wire::decode::<RpcResponse>(&frame) {
                         Ok(RpcResponse::Append(r)) => {
                             let r: AppendResult<TypeConfig> = r.map_err(Into::into);
@@ -403,6 +435,8 @@ mod tests {
         Pipelined { batch: usize },
         /// Binary, but closes the connection on `AppendStream`.
         Sequential,
+        /// Answers each request 100 ms after the previous one.
+        Slow,
         /// Never answers appends.
         Silent,
     }
@@ -442,6 +476,9 @@ mod tests {
                                 seen.appends.fetch_add(1, Ordering::SeqCst);
                                 if kind == Peer::Silent {
                                     continue;
+                                }
+                                if kind == Peer::Slow {
+                                    tokio::time::sleep(Duration::from_millis(100)).await;
                                 }
                                 let last = req.last_log_id();
                                 let r: StreamAppendResult<TypeConfig> = match conflict_at {
@@ -513,6 +550,61 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert!(items[0].is_err(), "no response within the ttl is an error");
         assert_eq!(seen.appends.load(Ordering::SeqCst), WINDOW);
+    }
+
+    /// openraft's ttl is the heartbeat interval. A follower that takes much
+    /// longer than that is not given up while its responses keep coming.
+    #[tokio::test]
+    async fn a_slow_peer_is_not_given_up() {
+        let (addr, seen) = peer(Peer::Slow, None).await;
+        let mut c = client(&addr).await;
+        let started = Instant::now();
+        let items = run(&mut c, (1..=10).map(req).collect(), Duration::from_millis(50)).await;
+        assert_eq!(acked(&items), (1..=10).map(Some).collect::<Vec<_>>());
+        assert!(started.elapsed() > STALL, "longer than a stall in all");
+        assert_eq!(seen.accepts.load(Ordering::SeqCst), 1);
+    }
+
+    /// Requests that keep leaving do not hide a peer that stopped answering.
+    #[tokio::test]
+    async fn a_silent_peer_is_given_up_while_requests_keep_coming() {
+        let (addr, _) = peer(Peer::Silent, None).await;
+        let mut c = client(&addr).await;
+        let reqs = futures::stream::iter(1..=20).then(|i| async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            req(i)
+        });
+        let started = Instant::now();
+        let out = c.stream_append(Box::pin(reqs), RPCOption::new(Duration::from_millis(50))).await;
+        let items: Vec<Item> = out.unwrap().collect().await;
+        assert!(items.len() == 1 && items[0].is_err());
+        assert!(started.elapsed() < 2 * STALL + Duration::from_millis(200), "{:?}", started.elapsed());
+    }
+
+    /// A frame may take longer than `stall` to leave, as long as it
+    /// advances; a peer that stops reading is an error.
+    #[tokio::test(start_paused = true)]
+    async fn a_large_frame_may_leave_slowly() {
+        let stall = Duration::from_secs(1);
+        let frame = vec![7u8; 4 << 20];
+        let (mut w, mut r) = tokio::io::duplex(64 << 10);
+        let reader = tokio::spawn(async move {
+            let mut buf = vec![0u8; 64 << 10];
+            let mut n = 0;
+            while n < 4 + (4 << 20) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                n += r.read(&mut buf).await.unwrap();
+            }
+            n
+        });
+        let started = tokio::time::Instant::now();
+        write_frame_progressing(&mut w, &frame, stall).await.unwrap();
+        assert!(started.elapsed() > 5 * stall);
+        assert_eq!(reader.await.unwrap(), 4 + frame.len());
+
+        let (mut w, _r) = tokio::io::duplex(64 << 10);
+        let err = write_frame_progressing(&mut w, &frame, stall).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 
     /// A conflict ends the stream; its connection (with responses left on

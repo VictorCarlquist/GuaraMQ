@@ -471,8 +471,11 @@ impl RaftNetworkV2<TypeConfig> for NetClient {
         S: futures::Stream<Item = AppendEntriesRequest<TypeConfig>> + Send + Unpin + 'static,
     {
         Box::pin(async move {
+            // The ttl is the heartbeat interval: too short for a batch of a
+            // follower that is behind (see `raft_pipeline`).
             let ttl = option.hard_ttl();
-            match tokio::time::timeout(ttl, self.open_pipe()).await {
+            let stall = ttl.max(raft_pipeline::STALL);
+            match tokio::time::timeout(ttl.max(raft_pipeline::OPEN_TIMEOUT), self.open_pipe()).await {
                 Ok(Ok(Some(pipe))) => {
                     let route = Route {
                         me: self.me,
@@ -481,11 +484,11 @@ impl RaftNetworkV2<TypeConfig> for NetClient {
                         blocked: self.blocked.clone(),
                         window: self.window,
                     };
-                    Ok(raft_pipeline::stream(&mut self.pipe, pipe, input, route, ttl))
+                    Ok(raft_pipeline::stream(&mut self.pipe, pipe, input, route, stall))
                 }
                 Ok(Ok(None)) => {
                     raft_pipeline::count_sequential();
-                    stream_append_sequential(self, input, option).await
+                    stream_append_sequential(self, input, RPCOption::new(stall)).await
                 }
                 Ok(Err(e)) => Err(unreachable(&e)),
                 Err(_) => Err(unreachable(&NetErr("raft append stream: connect timeout".into()))),
