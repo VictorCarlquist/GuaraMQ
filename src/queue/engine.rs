@@ -873,12 +873,15 @@ impl QueueEngine {
     // Acknowledgements
     // ------------------------------------------------------------------
 
-    fn pop_head(&mut self, agg: &str, offset: u64) -> Option<QueueEntry> {
+    /// Removes the event from its sub-queue. Offsets are per exchange, so
+    /// the exchange is part of the event's identity.
+    fn pop_head(&mut self, exchange: &str, agg: &str, offset: u64) -> Option<QueueEntry> {
         let q = self.subqueues.get_mut(agg)?;
-        let entry = if q.front().is_some_and(|e| e.offset == offset) {
+        let is_event = |e: &QueueEntry| e.offset == offset && *e.exchange == *exchange;
+        let entry = if q.front().is_some_and(is_event) {
             q.pop_front()
         } else {
-            let pos = q.iter().position(|e| e.offset == offset)?;
+            let pos = q.iter().position(is_event)?;
             q.remove(pos)
         }?;
         self.total_entries -= 1;
@@ -893,7 +896,7 @@ impl QueueEngine {
             return false;
         };
         self.release_consumer_slot(lock.consumer);
-        if let Some(entry) = self.pop_head(&agg, lock.offset) {
+        if let Some(entry) = self.pop_head(&lock.exchange, &agg, lock.offset) {
             self.advance_cursor(&entry.exchange, &agg, entry.offset);
             if entry.from_dlq {
                 self.persist(QueueStateChange::DlqEntryDone {
@@ -943,7 +946,7 @@ impl QueueEngine {
             let token = lock.token;
             return self.ack(token);
         }
-        if let Some(entry) = self.pop_head(&d.aggregate_id, d.offset) {
+        if let Some(entry) = self.pop_head(&d.exchange, &d.aggregate_id, d.offset) {
             self.advance_cursor(&entry.exchange, &d.aggregate_id, entry.offset);
             if entry.from_dlq {
                 self.persist(QueueStateChange::DlqEntryDone {
@@ -1089,15 +1092,15 @@ impl QueueEngine {
     // ------------------------------------------------------------------
 
     fn dead_letter_head(&mut self, agg: &str, reason: DeadLetterReason) {
-        let Some(offset) = self
+        let Some((exchange, offset)) = self
             .subqueues
             .get(agg)
             .and_then(|q| q.front())
-            .map(|e| e.offset)
+            .map(|e| (e.exchange.clone(), e.offset))
         else {
             return;
         };
-        let entry = self.pop_head(agg, offset).unwrap();
+        let entry = self.pop_head(&exchange, agg, offset).unwrap();
         self.dead_letter_entry(entry, reason);
         match self.cfg.dlq_policy {
             DlqPolicy::CascadeAggregate => {
@@ -1876,6 +1879,56 @@ mod tests {
         let d2 = run(&mut e);
         assert_eq!(d2.len(), 1);
         assert_eq!((d2[0].1.as_str(), d2[0].2), ("a", 2));
+    }
+
+    /// Offsets are per exchange: a queue bound to two exchanges can hold two
+    /// events of one aggregate with the same offset. Re-applying the ack of
+    /// the first one (transaction recovery) must not touch the second.
+    #[test]
+    fn reapplied_ack_desc_spares_the_same_offset_of_another_exchange() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _r = consumer(&mut e, 1, 1);
+        e.enqueue(QueueEntry::new("ex_a", 1, "a", 1));
+        e.enqueue(QueueEntry::new("ex_b", 1, "a", 1));
+        let desc = crate::queue::AckDesc {
+            aggregate_id: "a".into(),
+            exchange: "ex_a".into(),
+            offset: 1,
+            from_dlq: false,
+        };
+        assert!(e.ack_desc(&desc));
+        effects_of(&mut e);
+        assert!(!e.ack_desc(&desc), "the event was already acknowledged");
+        assert!(effects_of(&mut e).0.is_empty(), "nothing to persist");
+        assert_eq!(e.cursor("ex_b", "a"), 0);
+        assert_eq!(e.stats().messages_ready, 1);
+        e.dispatch(Instant::now());
+        let delivered: Vec<_> = e
+            .take_effects()
+            .into_iter()
+            .filter_map(|f| match f {
+                Effect::Deliver { delivery, .. } => Some((delivery.exchange, delivery.global_offset)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(delivered, [("ex_b".to_string(), 1)]);
+    }
+
+    /// The same, when the acknowledged event is not at the head: the entry
+    /// of the other exchange comes first in the sub-queue.
+    #[test]
+    fn ack_desc_picks_the_event_of_its_exchange() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        e.enqueue(QueueEntry::new("ex_b", 1, "a", 1));
+        e.enqueue(QueueEntry::new("ex_a", 1, "a", 1));
+        assert!(e.ack_desc(&crate::queue::AckDesc {
+            aggregate_id: "a".into(),
+            exchange: "ex_a".into(),
+            offset: 1,
+            from_dlq: false,
+        }));
+        assert_eq!((e.cursor("ex_a", "a"), e.cursor("ex_b", "a")), (1, 0));
+        assert_eq!(e.stats().messages_ready, 1);
     }
 
     #[test]
