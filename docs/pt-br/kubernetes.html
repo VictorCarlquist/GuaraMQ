@@ -88,7 +88,7 @@
 <h2 id="things-to-get-right">O que acertar<a class="anchor" href="#things-to-get-right" title="Permanent link">#</a></h2>
 <ul>
 <li><strong>Descritores de arquivo</strong>: cada exchange mantém arquivos de segmento abertos. O broker eleva o seu <code>RLIMIT_NOFILE</code> soft até o limite hard do runtime de contêiner e registra isso ao iniciar (<code>file descriptor limit</code>); se ele avisar, aumente o limite hard no runtime (configuração do containerd/CRI-O), já que a imagem não tem shell para rodar <code>ulimit</code>.</li>
-<li><strong>Imagem</strong>: fixe uma versão (<code>ghcr.io/victorcarlquist/guaramq:0.3.0</code>), nunca <code>latest</code>. Ela roda com o uid 65532; defina <code>fsGroup: 65532</code> para que ela consiga gravar no volume (veja <a href="releases.html">Versões e atualizações</a>).</li>
+<li><strong>Imagem</strong>: fixe uma versão (<code>ghcr.io/victorcarlquist/guaramq:0.3.1</code>), nunca <code>latest</code>. Ela roda com o uid 65532; defina <code>fsGroup: 65532</code> para que ela consiga gravar no volume (veja <a href="releases.html">Versões e atualizações</a>).</li>
 <li><strong>Desligamento gracioso</strong>: no <code>SIGTERM</code>, o broker para de forma limpa. Tudo o que foi confirmado já está em disco, então um kill também é seguro, só que a recuperação demora mais.</li>
 <li><strong>Código de saída 75</strong>: nos modos de cluster, um nó que perde a liderança de um jeito de que não consegue se recuperar, ou que precisa de uma ressincronização, sai com 75 de propósito. Deixe o Kubernetes reiniciá-lo (<code>restartPolicy: Always</code>).</li>
 <li><strong>Probes</strong>: <code>GET /health</code> na porta de administração, sem login.</li>

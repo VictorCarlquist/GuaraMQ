@@ -7,19 +7,19 @@ Every release is a git tag. Pushing `vX.Y.Z` runs the tests, builds the image fo
 Images live in the GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/victorcarlquist/guaramq:0.3.0
+docker pull ghcr.io/victorcarlquist/guaramq:0.3.1
 ```
 
 | Tag | Points to | Moves? |
 |---|---|---|
-| `0.2.1` | exactly that release | never |
-| `0.2` | the newest `0.2.x` | yes, on every patch |
+| `0.3.1` | exactly that release | never |
+| `0.3` | the newest `0.3.x` | yes, on every patch |
 | `latest` | the newest stable release | yes |
-| `0.3.0-rc.1` | a release candidate | never; does not move `0.2` or `latest` |
+| `0.3.0-rc.1` | a release candidate | never; does not move `0.3` or `latest` |
 | `edge` | the last commit on `main` | on every merge |
 | `sha-3f76433` | one commit on `main` | never |
 
-In production, pin the full version (`0.2.1`), or better, the digest (`ghcr.io/victorcarlquist/guaramq@sha256:...`). `latest` and `edge` are for your laptop.
+In production, pin the full version (`0.3.1`), or better, the digest (`ghcr.io/victorcarlquist/guaramq@sha256:...`). `latest` and `edge` are for your laptop.
 
 > there is no `0` tag while the version is 0.x: in 0.x a minor can break things.
 
@@ -37,7 +37,7 @@ The image is distroless: glibc and the `guaramq` binary, no shell, no package ma
 Images are signed with [cosign](https://docs.sigstore.dev/) in keyless mode: the signature says "built by the image workflow of this repository, from this tag". There is no key to leak.
 
 ```bash
-cosign verify ghcr.io/victorcarlquist/guaramq:0.3.0 \
+cosign verify ghcr.io/victorcarlquist/guaramq:0.3.1 \
   --certificate-identity-regexp '^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -45,7 +45,7 @@ cosign verify ghcr.io/victorcarlquist/guaramq:0.3.0 \
 Each image also carries an SBOM and a build provenance attestation:
 
 ```bash
-docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.3.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.3.1 --format '{{ json .SBOM }}'
 ```
 
 ## Versions
@@ -54,7 +54,7 @@ GuaraMQ follows [SemVer](https://semver.org). For a broker, "compatible" means m
 
 | Release | Data on disk | Cluster protocol | Rolling upgrade |
 |---|---|---|---|
-| patch (`0.2.0` → `0.2.1`) | unchanged | unchanged | yes |
+| patch (`0.3.0` → `0.3.1`) | unchanged | unchanged | yes |
 | minor, while 0.x (`0.2` → `0.3`) | may change; reads the previous minor | may change | the release notes say |
 | major, from 1.0 | may need a migration | may change | the release notes have the steps |
 
