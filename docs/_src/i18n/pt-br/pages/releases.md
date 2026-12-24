@@ -1,4 +1,4 @@
-<!-- source: ae61efdeae40 -->
+<!-- source: c0ac5a755ebf -->
 # Versões e atualizações {#releases-and-upgrades}
 
 Toda versão é uma tag git. Enviar `vX.Y.Z` roda os testes, compila a imagem para amd64 e arm64, faz o scan, assina e publica o GitHub Release. Ninguém compila uma versão no notebook.
@@ -8,19 +8,19 @@ Toda versão é uma tag git. Enviar `vX.Y.Z` roda os testes, compila a imagem pa
 As imagens ficam no GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/victorcarlquist/guaramq:0.3.0
+docker pull ghcr.io/victorcarlquist/guaramq:0.3.1
 ```
 
 | Tag | Aponta para | Muda? |
 |---|---|---|
-| `0.2.1` | exatamente aquela versão | nunca |
-| `0.2` | a `0.2.x` mais nova | sim, a cada patch |
+| `0.3.1` | exatamente aquela versão | nunca |
+| `0.3` | a `0.3.x` mais nova | sim, a cada patch |
 | `latest` | a versão estável mais nova | sim |
-| `0.3.0-rc.1` | uma release candidate | nunca; não move `0.2` nem `latest` |
+| `0.3.0-rc.1` | uma release candidate | nunca; não move `0.3` nem `latest` |
 | `edge` | o último commit na `main` | a cada merge |
 | `sha-3f76433` | um commit na `main` | nunca |
 
-Em produção, fixe a versão completa (`0.2.1`) ou, melhor ainda, o digest (`ghcr.io/victorcarlquist/guaramq@sha256:...`). `latest` e `edge` são para o seu notebook.
+Em produção, fixe a versão completa (`0.3.1`) ou, melhor ainda, o digest (`ghcr.io/victorcarlquist/guaramq@sha256:...`). `latest` e `edge` são para o seu notebook.
 
 > não existe a tag `0` enquanto a versão for 0.x: na 0.x, uma minor pode quebrar coisas.
 
@@ -38,7 +38,7 @@ A imagem é distroless: glibc e o binário `guaramq`, sem shell, sem gerenciador
 As imagens são assinadas com o [cosign](https://docs.sigstore.dev/) no modo keyless: a assinatura diz "compilada pelo workflow de imagem deste repositório, a partir desta tag". Não existe chave para vazar.
 
 ```bash
-cosign verify ghcr.io/victorcarlquist/guaramq:0.3.0 \
+cosign verify ghcr.io/victorcarlquist/guaramq:0.3.1 \
   --certificate-identity-regexp '^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -46,7 +46,7 @@ cosign verify ghcr.io/victorcarlquist/guaramq:0.3.0 \
 Cada imagem também traz um SBOM e um atestado de proveniência do build:
 
 ```bash
-docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.3.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.3.1 --format '{{ json .SBOM }}'
 ```
 
 ## Versões {#versions}
@@ -55,7 +55,7 @@ O GuaraMQ segue o [SemVer](https://semver.org). Para um broker, "compatível" si
 
 | Versão | Dados em disco | Protocolo do cluster | Atualização rolling |
 |---|---|---|---|
-| patch (`0.2.0` → `0.2.1`) | sem mudança | sem mudança | sim |
+| patch (`0.3.0` → `0.3.1`) | sem mudança | sem mudança | sim |
 | minor, enquanto 0.x (`0.2` → `0.3`) | pode mudar; lê a minor anterior | pode mudar | as notas da versão dizem |
 | major, a partir da 1.0 | pode precisar de migração | pode mudar | as notas da versão trazem os passos |
 

@@ -69,7 +69,7 @@ cargo<span class="w"> </span>build<span class="w"> </span>--release
 <p>É isso: um nó único usando o armazenamento <code>fs_log</code>, ouvindo nas portas padrão.</p>
 <h2 id="docker">Docker<a class="anchor" href="#docker" title="Permanent link">#</a></h2>
 <div class="hl"><pre><span></span><code>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>guaramq<span class="w"> </span>-p<span class="w"> </span><span class="m">5672</span>:5672<span class="w"> </span>-p<span class="w"> </span><span class="m">8080</span>:8080<span class="w"> </span>-v<span class="w"> </span>guaramq-data:/data<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:latest
-docker<span class="w"> </span>logs<span class="w"> </span>-f<span class="w"> </span>guaramq<span class="w">   </span><span class="c1"># wait for &quot;GuaraMQ v0.3.0 pronto&quot;; Ctrl+C stops following, not the broker</span>
+docker<span class="w"> </span>logs<span class="w"> </span>-f<span class="w"> </span>guaramq<span class="w">   </span><span class="c1"># wait for &quot;GuaraMQ v0.3.1 pronto&quot;; Ctrl+C stops following, not the broker</span>
 </code></pre></div>
 
 <p><code>docker stop guaramq</code> para o broker e <code>docker start guaramq</code> o traz de volta com os mesmos dados. Sem <code>-d</code>, o broker roda em primeiro plano naquele terminal, o que também serve: é só abrir outro para o <a href="tutorial.html">tutorial</a>.</p>

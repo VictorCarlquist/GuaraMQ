@@ -1,4 +1,4 @@
-<!-- source: 9bece087192a -->
+<!-- source: 2c3f19567c45 -->
 # Diretório de dados e volumes {#data-directory-and-volumes}
 
 Tudo o que o GuaraMQ guarda fica em um diretório: `--data-dir`, que é `/data` na imagem. Perca-o e você perde os dados do broker. Por isso, num contêiner, `/data` precisa ser um volume.
@@ -57,7 +57,7 @@ Um `compose.yaml` para um nó:
 ```yaml
 services:
   guaramq:
-    image: ghcr.io/victorcarlquist/guaramq:0.3.0   # a version, never :latest
+    image: ghcr.io/victorcarlquist/guaramq:0.3.1   # a version, never :latest
     restart: unless-stopped
     stop_grace_period: 30s
     ports:
@@ -114,7 +114,7 @@ spec:
         fsGroup: 65532          # makes the volume writable for the image's user
       containers:
         - name: guaramq
-          image: ghcr.io/victorcarlquist/guaramq:0.3.0
+          image: ghcr.io/victorcarlquist/guaramq:0.3.1
           ports:
             - { containerPort: 5672 }
             - { containerPort: 8080 }

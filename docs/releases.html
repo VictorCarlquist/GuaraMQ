@@ -60,7 +60,7 @@
 <p>Every release is a git tag. Pushing <code>vX.Y.Z</code> runs the tests, builds the image for amd64 and arm64, scans it, signs it and publishes the GitHub Release. Nobody builds a release on a laptop.</p>
 <h2 id="images">Images<a class="anchor" href="#images" title="Permanent link">#</a></h2>
 <p>Images live in the GitHub Container Registry:</p>
-<div class="hl"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.0
+<div class="hl"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.1
 </code></pre></div>
 
 <table>
@@ -73,13 +73,13 @@
 </thead>
 <tbody>
 <tr>
-<td><code>0.2.1</code></td>
+<td><code>0.3.1</code></td>
 <td>exactly that release</td>
 <td>never</td>
 </tr>
 <tr>
-<td><code>0.2</code></td>
-<td>the newest <code>0.2.x</code></td>
+<td><code>0.3</code></td>
+<td>the newest <code>0.3.x</code></td>
 <td>yes, on every patch</td>
 </tr>
 <tr>
@@ -90,7 +90,7 @@
 <tr>
 <td><code>0.3.0-rc.1</code></td>
 <td>a release candidate</td>
-<td>never; does not move <code>0.2</code> or <code>latest</code></td>
+<td>never; does not move <code>0.3</code> or <code>latest</code></td>
 </tr>
 <tr>
 <td><code>edge</code></td>
@@ -104,7 +104,7 @@
 </tr>
 </tbody>
 </table>
-<p>In production, pin the full version (<code>0.2.1</code>), or better, the digest (<code>ghcr.io/victorcarlquist/guaramq@sha256:...</code>). <code>latest</code> and <code>edge</code> are for your laptop.</p>
+<p>In production, pin the full version (<code>0.3.1</code>), or better, the digest (<code>ghcr.io/victorcarlquist/guaramq@sha256:...</code>). <code>latest</code> and <code>edge</code> are for your laptop.</p>
 <blockquote>
 <p>there is no <code>0</code> tag while the version is 0.x: in 0.x a minor can break things.</p>
 </blockquote>
@@ -118,13 +118,13 @@
 </ul>
 <h2 id="verifying-an-image">Verifying an image<a class="anchor" href="#verifying-an-image" title="Permanent link">#</a></h2>
 <p>Images are signed with <a href="https://docs.sigstore.dev/">cosign</a> in keyless mode: the signature says "built by the image workflow of this repository, from this tag". There is no key to leak.</p>
-<div class="hl"><pre><span></span><code>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.0<span class="w"> </span><span class="se">\</span>
+<div class="hl"><pre><span></span><code>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.1<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">&#39;^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
 
 <p>Each image also carries an SBOM and a build provenance attestation:</p>
-<div class="hl"><pre><span></span><code>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.0<span class="w"> </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .SBOM }}&#39;</span>
+<div class="hl"><pre><span></span><code>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.1<span class="w"> </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .SBOM }}&#39;</span>
 </code></pre></div>
 
 <h2 id="versions">Versions<a class="anchor" href="#versions" title="Permanent link">#</a></h2>
@@ -140,7 +140,7 @@
 </thead>
 <tbody>
 <tr>
-<td>patch (<code>0.2.0</code> → <code>0.2.1</code>)</td>
+<td>patch (<code>0.3.0</code> → <code>0.3.1</code>)</td>
 <td>unchanged</td>
 <td>unchanged</td>
 <td>yes</td>

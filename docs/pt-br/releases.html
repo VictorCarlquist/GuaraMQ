@@ -60,7 +60,7 @@
 <p>Toda versão é uma tag git. Enviar <code>vX.Y.Z</code> roda os testes, compila a imagem para amd64 e arm64, faz o scan, assina e publica o GitHub Release. Ninguém compila uma versão no notebook.</p>
 <h2 id="images">Imagens<a class="anchor" href="#images" title="Permanent link">#</a></h2>
 <p>As imagens ficam no GitHub Container Registry:</p>
-<div class="hl"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.0
+<div class="hl"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.1
 </code></pre></div>
 
 <table>
@@ -73,13 +73,13 @@
 </thead>
 <tbody>
 <tr>
-<td><code>0.2.1</code></td>
+<td><code>0.3.1</code></td>
 <td>exatamente aquela versão</td>
 <td>nunca</td>
 </tr>
 <tr>
-<td><code>0.2</code></td>
-<td>a <code>0.2.x</code> mais nova</td>
+<td><code>0.3</code></td>
+<td>a <code>0.3.x</code> mais nova</td>
 <td>sim, a cada patch</td>
 </tr>
 <tr>
@@ -90,7 +90,7 @@
 <tr>
 <td><code>0.3.0-rc.1</code></td>
 <td>uma release candidate</td>
-<td>nunca; não move <code>0.2</code> nem <code>latest</code></td>
+<td>nunca; não move <code>0.3</code> nem <code>latest</code></td>
 </tr>
 <tr>
 <td><code>edge</code></td>
@@ -104,7 +104,7 @@
 </tr>
 </tbody>
 </table>
-<p>Em produção, fixe a versão completa (<code>0.2.1</code>) ou, melhor ainda, o digest (<code>ghcr.io/victorcarlquist/guaramq@sha256:...</code>). <code>latest</code> e <code>edge</code> são para o seu notebook.</p>
+<p>Em produção, fixe a versão completa (<code>0.3.1</code>) ou, melhor ainda, o digest (<code>ghcr.io/victorcarlquist/guaramq@sha256:...</code>). <code>latest</code> e <code>edge</code> são para o seu notebook.</p>
 <blockquote>
 <p>não existe a tag <code>0</code> enquanto a versão for 0.x: na 0.x, uma minor pode quebrar coisas.</p>
 </blockquote>
@@ -118,13 +118,13 @@
 </ul>
 <h2 id="verifying-an-image">Verificando uma imagem<a class="anchor" href="#verifying-an-image" title="Permanent link">#</a></h2>
 <p>As imagens são assinadas com o <a href="https://docs.sigstore.dev/">cosign</a> no modo keyless: a assinatura diz "compilada pelo workflow de imagem deste repositório, a partir desta tag". Não existe chave para vazar.</p>
-<div class="hl"><pre><span></span><code>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.0<span class="w"> </span><span class="se">\</span>
+<div class="hl"><pre><span></span><code>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.1<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">&#39;^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
 
 <p>Cada imagem também traz um SBOM e um atestado de proveniência do build:</p>
-<div class="hl"><pre><span></span><code>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.0<span class="w"> </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .SBOM }}&#39;</span>
+<div class="hl"><pre><span></span><code>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.1<span class="w"> </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .SBOM }}&#39;</span>
 </code></pre></div>
 
 <h2 id="versions">Versões<a class="anchor" href="#versions" title="Permanent link">#</a></h2>
@@ -140,7 +140,7 @@
 </thead>
 <tbody>
 <tr>
-<td>patch (<code>0.2.0</code> → <code>0.2.1</code>)</td>
+<td>patch (<code>0.3.0</code> → <code>0.3.1</code>)</td>
 <td>sem mudança</td>
 <td>sem mudança</td>
 <td>sim</td>
