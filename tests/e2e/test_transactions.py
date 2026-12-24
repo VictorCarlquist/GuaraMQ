@@ -234,3 +234,36 @@ def test_pending_intent_is_completed_on_restart(make_broker, point):
     outs = [x.decode() for _, _, x in drain(other, "tx.out.q", 30, timeout=4)]
     assert sorted(outs) == sorted(f"out-in-{i}" for i in range(10)), outs
     conn.close()
+
+
+def test_reapplied_ack_spares_the_same_offset_of_another_exchange(make_broker, monkeypatch):
+    """The process dies after the acks and before the `done` marker, so the
+    restart applies the ack again. The queue is bound to two exchanges and
+    the pending event has the aggregate and the offset of the acked one: it
+    must still be delivered."""
+    monkeypatch.setenv("GUARAMQ_CRASH_POINT", "tx-after-acks:1")
+    b = make_broker()
+    monkeypatch.delenv("GUARAMQ_CRASH_POINT")
+    c = b.connect()
+    ch = c.channel()
+    ch.queue_declare("tx.two.q", durable=True)
+    for x in ("tx.a", "tx.b"):
+        ch.exchange_declare(x, "direct", durable=True)
+        ch.queue_bind("tx.two.q", x, "k")
+    ch.confirm_delivery()
+    for x in ("tx.a", "tx.b"):  # offset 1 in each exchange
+        publish(ch, x, "k", x.encode(), agg="same")
+    w = c.channel()
+    w.basic_qos(prefetch_count=1)
+    w.tx_select()
+    method, _, body = next(w.consume("tx.two.q", inactivity_timeout=3))
+    assert body == b"tx.a"
+    w.basic_ack(method.delivery_tag)
+    with pytest.raises(Exception):
+        w.tx_commit()
+    assert b.proc.wait(timeout=10) == 99
+    b.start()  # without the crash point
+    assert "transação pendente após falha: concluindo" in b.log()
+    conn = b.connect()
+    assert bodies(conn.channel(), "tx.two.q", 2, timeout=3) == ["tx.b"]
+    conn.close()

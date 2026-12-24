@@ -265,6 +265,7 @@ impl Broker {
             self.send_queue(q, QueueMsg::AckDescs { descs, reply: tx });
             let _ = rx.await;
         }
+        crash_point("tx-after-acks");
         Ok(receipts)
     }
 
