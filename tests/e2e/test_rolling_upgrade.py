@@ -110,14 +110,28 @@ def test_rolling_upgrade_from_the_previous_release():
 
 def spread_leaders(c, timeout=40):
     """Waits until every node leads a group again (leadership is balanced
-    after a restart), so each step has leaders of both versions."""
+    after a restart), so each step has leaders of both versions.
+
+    A node can be back before the others notice that it was gone: they
+    still name it as the leader of a group it no longer serves, and a
+    publish sent there is refused. So the leader has to be serving the
+    group, and every node has to name it."""
     deadline = time.time() + timeout
+    seen = None
     while time.time() < deadline:
-        leaders = c.leaders(timeout=timeout)
-        if len({n.raft_id for n in leaders.values()}) == len(c.nodes):
+        try:
+            seen = {n.raft_id: {g["group"]: (g["leader"], g["serving_here"]) for g in c.info(n)["groups"]}
+                    for n in c.nodes}
+        except OSError:  # a node that is still starting
+            time.sleep(0.2)
+            continue
+        serving = {g: i for i, groups in seen.items() for g, (_, here) in groups.items() if here}
+        agreed = all(leader is not None and int(leader) == serving.get(g)
+                     for groups in seen.values() for g, (leader, _) in groups.items())
+        if agreed and len(serving) == c.groups and len(set(serving.values())) == len(c.nodes):
             return
-        time.sleep(0.5)
-    raise AssertionError({g: n.raft_id for g, n in leaders.items()})
+        time.sleep(0.2)
+    raise AssertionError(seen)
 
 
 def test_multi_raft_rolling_upgrade_from_the_previous_release():
