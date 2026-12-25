@@ -4,7 +4,7 @@
 use super::convert::{constants, from_table, props_from_amqp, props_to_amqp, reply_code, ss};
 use crate::config::Config;
 use crate::core::BrokerRef;
-use crate::core::api::{DELIVERY_BATCH, read_deliveries, take_deliveries};
+use crate::core::api::{DELIVERY_BATCH, DeliveryReader, ReadDelivery, take_deliveries};
 use crate::core::command::{
     ConnectionId, ConsumerId, ConsumerSpec, CoreCommand, CoreReply, Delivery, ExchangeKind,
     ExchangeSpec, LockToken, OutboundEvent, PublishReceipt, PublishRequest, QueueSpec,
@@ -630,6 +630,7 @@ impl Session {
         hb_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_recv = Instant::now();
         let mut pending = Vec::new();
+        let mut reader = DeliveryReader::default();
         loop {
             let step: Res<()> = tokio::select! {
                 r = rd.read_buf(buf) => match r {
@@ -640,10 +641,15 @@ impl Session {
                     }
                     Err(e) => Err(End::Io(e)),
                 },
-                // One read per turn: a slow one does not keep the session from
-                // its socket for the whole batch.
-                _ = std::future::ready(()), if !pending.is_empty() => self.on_pending(&mut pending).await,
-                1.. = dl_rx.recv_many(&mut pending, DELIVERY_BATCH), if pending.is_empty() => Ok(()),
+                // One read at a time, next to the socket: deliveries keep
+                // their order, and a slow read holds back nothing else.
+                (read, rest) = reader.finished(), if reader.is_reading() => {
+                    pending.splice(0..0, rest.into_iter().map(OutboundEvent::Deliver));
+                    self.on_read(read).await
+                }
+                _ = std::future::ready(()), if !pending.is_empty() && !reader.is_reading() =>
+                    self.on_pending(&mut pending, &mut reader).await,
+                1.. = dl_rx.recv_many(&mut pending, DELIVERY_BATCH), if pending.is_empty() && !reader.is_reading() => Ok(()),
                 Some(c) = ctl_rx.recv() => self.on_ctl(c).await,
                 _ = hb_tick.tick() => {
                     if last_recv.elapsed() > hb * 2 {
@@ -1548,28 +1554,39 @@ impl Session {
 
     /// Handles the front of `pending`: one control event, or the deliveries
     /// one read brings. What was not read stays there.
-    async fn on_pending(&mut self, pending: &mut Vec<OutboundEvent>) -> Res<()> {
+    async fn on_pending(&mut self, pending: &mut Vec<OutboundEvent>, reader: &mut DeliveryReader) -> Res<()> {
         let mut batch = take_deliveries(pending);
         if batch.is_empty() {
             return self.on_control(pending.remove(0)).await;
         }
-        batch.retain(|d| {
-            let live = self
-                .channels
-                .get(&(d.route as u16))
-                .is_some_and(|s| !s.closing && s.consumers.contains_key(&d.consumer_tag));
-            if !live {
-                // Consumer cancelled/channel closed: hand it back without counting an attempt.
-                self.broker.release(&d.queue, d.token);
-            }
-            live
-        });
-        let (read, rest) = read_deliveries(&self.broker, batch).await;
-        for (d, event) in read {
-            self.deliver(d, event).await?;
+        batch.retain(|d| self.keep_or_release(d));
+        if !batch.is_empty() {
+            reader.start(&self.broker, batch);
         }
-        pending.splice(0..0, rest.into_iter().map(OutboundEvent::Deliver));
         Ok(())
+    }
+
+    async fn on_read(&mut self, read: Vec<ReadDelivery>) -> Res<()> {
+        for (d, event) in read {
+            // Checked again: a cancel may have come during the read.
+            if self.keep_or_release(&d) {
+                self.deliver(d, event).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the consumer of `d` is still there. If it was cancelled or its
+    /// channel closed, hands `d` back without counting an attempt.
+    fn keep_or_release(&self, d: &Delivery) -> bool {
+        let live = self
+            .channels
+            .get(&(d.route as u16))
+            .is_some_and(|s| !s.closing && s.consumers.contains_key(&d.consumer_tag));
+        if !live {
+            self.broker.release(&d.queue, d.token);
+        }
+        live
     }
 
     async fn on_control(&mut self, ev: OutboundEvent) -> Res<()> {

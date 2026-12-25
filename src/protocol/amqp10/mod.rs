@@ -23,7 +23,7 @@ mod convert;
 
 use crate::config::Config;
 use crate::core::BrokerRef;
-use crate::core::api::{DELIVERY_BATCH, read_deliveries, take_deliveries};
+use crate::core::api::{DELIVERY_BATCH, DeliveryReader, ReadDelivery, take_deliveries};
 use crate::core::command::{
     ConnectionId, ConsumerId, ConsumerSpec, CoreCommand, CoreReply, Delivery, ExchangeKind,
     ExchangeSpec, LockToken, OutboundEvent, PublishReceipt, PublishRequest, QueueSpec,
@@ -556,6 +556,7 @@ impl Conn {
         hb.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_recv = Instant::now();
         let mut pending = Vec::new();
+        let mut reader = DeliveryReader::default();
         loop {
             let step: Result<bool, String> = tokio::select! {
                 f = read_frame(rd, buf, max_in) => match f {
@@ -563,10 +564,15 @@ impl Conn {
                     Ok(None) => Err("peer closed".into()),
                     Err(e) => Err(e.to_string()),
                 },
-                // One read per turn: a slow one does not keep the session from
-                // its socket for the whole batch.
-                _ = std::future::ready(()), if !pending.is_empty() => self.on_pending(&mut pending).await.map(|_| true),
-                1.. = dl_rx.recv_many(&mut pending, DELIVERY_BATCH), if pending.is_empty() => Ok(true),
+                // One read at a time, next to the socket: deliveries keep
+                // their order, and a slow read holds back nothing else.
+                (read, rest) = reader.finished(), if reader.is_reading() => {
+                    pending.splice(0..0, rest.into_iter().map(OutboundEvent::Deliver));
+                    self.on_read(read).await.map(|_| true)
+                }
+                _ = std::future::ready(()), if !pending.is_empty() && !reader.is_reading() =>
+                    self.on_pending(&mut pending, &mut reader).await.map(|_| true),
+                1.. = dl_rx.recv_many(&mut pending, DELIVERY_BATCH), if pending.is_empty() && !reader.is_reading() => Ok(true),
                 _ = hb.tick() => {
                     if last_recv.elapsed() > our_idle * 2 {
                         Err("idle-time-out exceeded (half-open connection)".into())
@@ -1289,16 +1295,19 @@ impl Conn {
 
     /// Handles the front of `pending`: one control event, or the deliveries
     /// one read brings. What was not read stays there.
-    async fn on_pending(&mut self, pending: &mut Vec<OutboundEvent>) -> Result<(), String> {
+    async fn on_pending(&mut self, pending: &mut Vec<OutboundEvent>, reader: &mut DeliveryReader) -> Result<(), String> {
         let batch = take_deliveries(pending);
         if batch.is_empty() {
             return self.on_control(pending.remove(0)).await;
         }
-        let (read, rest) = read_deliveries(&self.broker, batch).await;
+        reader.start(&self.broker, batch);
+        Ok(())
+    }
+
+    async fn on_read(&mut self, read: Vec<ReadDelivery>) -> Result<(), String> {
         for (d, event) in read {
             self.deliver(d, event.unwrap_or_default()).await?;
         }
-        pending.splice(0..0, rest.into_iter().map(OutboundEvent::Deliver));
         Ok(())
     }
 
