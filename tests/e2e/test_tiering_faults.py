@@ -349,6 +349,44 @@ def test_objects_are_deleted_even_if_s3_was_down(make_broker, why):
     assert until(lambda: not orphans()), orphans()
 
 
+class OnlyLogs(Proxy):
+    """S3 fails after the `.log` of a segment, before its `.idx`."""
+
+    def _pump(self, a, b, mode):
+        class Cut:
+            def __getattr__(self, name):
+                return getattr(a, name)
+
+            def recv(self, n):
+                data = a.recv(n)
+                if b".idx" in data.split(b"\r\n", 1)[0]:
+                    raise OSError("cut")
+                return data
+
+        super()._pump(Cut() if mode == "only_logs" else a, b, mode)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_retention_deletes_what_an_interrupted_upload_left(make_broker, restart):
+    """#122"""
+    p, bucket = OnlyLogs("only_logs"), new_bucket()
+    b = make_broker(*args(p.url, bucket), "--retention-interval-ms", "300")
+    ch = channel(b)
+    declare(ch)
+    fill(ch, range(150))
+    ch.connection.close()
+    assert until(lambda: keys(bucket))
+    time.sleep(1)
+    assert all(k.endswith(".log") for k in keys(bucket)) and not segs(b, "s3")
+    if restart:
+        b.restart()
+    status, r = b.http(f"/admin/exchanges/{X}/config", "PATCH", {"x-retention-ms": 1})
+    assert status == 200, r
+    assert until(lambda: len(segs(b, "log")) == 1)
+    p.heal()
+    assert until(lambda: not keys(bucket)), keys(bucket)
+
+
 def test_an_exchange_declared_again_starts_clean(make_broker):
     """#110"""
     b = make_broker(*args())

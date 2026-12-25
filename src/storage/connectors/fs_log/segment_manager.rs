@@ -431,6 +431,28 @@ fn schedule_deletes(root: &Path, doomed: &[Doomed]) {
     }
 }
 
+/// Uploads the files of a segment (extension, content, CRC32), checking each.
+fn upload(t: &Tiering, prefix: &str, base: u64, files: &[(&str, &Vec<u8>, u32)]) -> Result<(), StorageError> {
+    for &(ext, bytes, sum) in files {
+        if bytes.is_empty() {
+            continue; // no local `.idx`: readers scan the log instead
+        }
+        let key = key(prefix, base, ext);
+        let len = bytes.len() as u64;
+        if t.client.holds(&key, len, sum).map_err(unavailable)? {
+            continue; // uploaded before a crash or an outage
+        }
+        t.client
+            .put(&key, bytes, &[("x-amz-meta-crc32", sum.to_string())])
+            .map_err(unavailable)?;
+        // Verify the remote copy before touching the local one.
+        if !t.client.holds(&key, len, sum).map_err(unavailable)? {
+            return Err(StorageError::Unavailable(format!("S3 verification failed for {key}")));
+        }
+    }
+    Ok(())
+}
+
 fn remove_segment_files(dir: &Path, base: u64) {
     for ext in ["log", "idx", "sum", "s3", "cold"] {
         let _ = fs::remove_file(dir.join(seg_name(base, ext)));
@@ -638,7 +660,7 @@ impl ExchangeLog {
         if let Some(t) = tiering {
             let objects: Vec<Doomed> = doomed
                 .iter()
-                .filter_map(|&b| Some(Doomed::of(&tier_objects::read_marker(dir, b)?, b, t)))
+                .filter_map(|&b| Doomed::of_segment(&root, dir, b, t))
                 .collect();
             schedule_deletes(&root, &objects);
         }
@@ -1026,7 +1048,7 @@ impl ExchangeLog {
         if let Some(t) = tiering {
             let objects: Vec<Doomed> = victims
                 .iter()
-                .filter_map(|&(b, _)| Some(Doomed::of(&tier_objects::read_marker(&self.dir, b)?, b, t)))
+                .filter_map(|&(b, _)| Doomed::of_segment(&self.root, &self.dir, b, t))
                 .collect();
             schedule_deletes(&self.root, &objects);
         }
@@ -1124,14 +1146,10 @@ impl ExchangeLog {
     fn doom_objects(&self, shared: bool) {
         let Some(t) = self.cfg.tiering.as_deref() else { return };
         let Ok(files) = list_segments(&self.dir) else { return };
-        // Only if it exists: a log that never uploaded has nothing to delete.
-        let own = self.root.join("tier_id").exists().then(|| tier_objects::own_prefix(&self.root, t).ok()).flatten();
         let objects: Vec<Doomed> = files
             .keys()
-            .filter_map(|&b| match tier_objects::read_marker(&self.dir, b) {
-                Some(m) => (shared || m.prefix.is_some()).then(|| Doomed::of(&m, b, t)),
-                None => Some(Doomed { prefix: own.clone()?, base: b, only_if: None }),
-            })
+            .filter_map(|&b| Doomed::of_segment(&self.root, &self.dir, b, t))
+            .filter(|d| shared || d.only_if.is_none())
             .collect();
         schedule_deletes(&self.root, &objects);
         tier_objects::renew_prefix(&self.root);
@@ -1701,27 +1719,12 @@ impl ExchangeLog {
             .ok_or_else(|| StorageError::CorruptedLog(format!("segment {base} is empty")))?;
         let sum_bytes = summary::encode(&seg_summary)?;
         let prefix = self.object_prefix(t, base)?;
-        for (ext, bytes, sum) in [
+        let files = [
             ("log", &log, crc),
             ("idx", &idx, crc32fast::hash(&idx)),
             ("sum", &sum_bytes, crc32fast::hash(&sum_bytes)),
-        ] {
-            if bytes.is_empty() {
-                continue; // no local `.idx`: readers scan the log instead
-            }
-            let key = key(&prefix, base, ext);
-            let len = bytes.len() as u64;
-            if t.client.holds(&key, len, sum).map_err(unavailable)? {
-                continue; // uploaded before a crash or an outage
-            }
-            t.client
-                .put(&key, bytes, &[("x-amz-meta-crc32", sum.to_string())])
-                .map_err(unavailable)?;
-            // Verify the remote copy before touching the local one.
-            if !t.client.holds(&key, len, sum).map_err(unavailable)? {
-                return Err(StorageError::Unavailable(format!("S3 verification failed for {key}")));
-            }
-        }
+        ];
+        let uploaded = upload(t, &prefix, base, &files);
         let _marking = self.marking.lock().unwrap();
         // Deleted during the upload, by retention, a reset (which renews the
         // prefix) or the end of the exchange: the objects have no owner.
@@ -1730,9 +1733,11 @@ impl ExchangeLog {
             || !self.state.read().unwrap().closed.contains_key(&base)
             || !tier_objects::is_own_prefix(&self.root, &prefix);
         if gone {
+            // Also after a failure: some of them may have arrived.
             schedule_deletes(&self.root, &[Doomed { prefix, base, only_if: None }]);
             return Ok(());
         }
+        uploaded?;
         let marker = Marker { crc, len: Some(log.len() as u64), prefix: Some(prefix) };
         self.with_space(base, || tier_objects::write_marker(&self.dir, base, &marker))?;
         self.pool.lock().unwrap().pop(&base);
@@ -3084,6 +3089,45 @@ mod tests {
         let a2 = log.read_aggregate("a2", 1, 100).unwrap();
         assert!(a2.first().unwrap().global_offset >= start);
         assert_eq!(a2.last().unwrap().version, Some(16));
+    }
+
+    #[test]
+    fn retention_deletes_the_objects_of_interrupted_uploads() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("x");
+        let dir = root.join("segments");
+        let bases = multi_segment_log(&dir);
+        let open = || {
+            let mut c = cfg(MIN_SEGMENT_BYTES, 4);
+            // Nothing here talks to S3.
+            let s3 = crate::storage::s3::S3Config::new("http://127.0.0.1:1", "b", "us-east-1", "k", "s").unwrap();
+            let client = crate::storage::s3::S3Client::new(s3);
+            c.tiering = Some(Arc::new(Tiering { client, prefix: "x".into(), keep_local: 1 }));
+            ExchangeLog::open(&dir, c).unwrap().0
+        };
+        let recorded = || {
+            let mut lines: Vec<String> = fs::read_dir(d.path().join(".s3-deletes"))
+                .into_iter()
+                .flatten()
+                .flat_map(|e| fs::read_to_string(e.unwrap().path()).unwrap().lines().map(str::to_string).collect::<Vec<_>>())
+                .collect();
+            lines.sort_by_key(|l| l.split(' ').nth(1).unwrap().parse::<u64>().unwrap());
+            lines
+        };
+        // No upload ever started: nothing to delete.
+        let log = open();
+        log.truncate_before(bases[1]).unwrap();
+        assert!(recorded().is_empty());
+        // From here on an upload may have been interrupted (no marker).
+        let prefix = tier_objects::own_prefix(&root, log.cfg.tiering.as_deref().unwrap()).unwrap();
+        log.truncate_before(bases[2]).unwrap();
+        assert_eq!(recorded(), [format!("{prefix} {}", bases[1])]);
+        // Stopped after recording the new start: the next boot does the same.
+        let next = log.state.read().unwrap().closed.keys().nth(1).copied().unwrap();
+        drop(log);
+        write_log_start(&root, next).unwrap();
+        drop(open());
+        assert_eq!(recorded(), [format!("{prefix} {}", bases[1]), format!("{prefix} {}", bases[2])]);
     }
 
     #[test]

@@ -18,6 +18,7 @@
 use super::segment_manager::Tiering;
 use crate::storage::s3::S3Client;
 use crate::storage::traits::StorageError;
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -112,15 +113,20 @@ fn random_id() -> std::io::Result<String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
+/// Key prefix of a log's own objects, if it ever started an upload.
+/// `exchange` is its on-disk name.
+fn used_prefix(root: &Path, exchange: &str) -> Option<String> {
+    let id = fs::read_to_string(root.join("tier_id")).ok()?;
+    (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("{exchange}/{id}"))
+}
+
 /// Key prefix of a log's own objects. The id is created on first use.
 pub fn own_prefix(root: &Path, t: &Tiering) -> std::io::Result<String> {
-    let path = root.join("tier_id");
-    let valid = |s: &str| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    if let Some(id) = fs::read_to_string(&path).ok().filter(|s| valid(s)) {
-        return Ok(format!("{}/{id}", t.prefix));
+    if let Some(p) = used_prefix(root, &t.prefix) {
+        return Ok(p);
     }
     let id = random_id()?;
-    write_atomic(&path, id.as_bytes())?;
+    write_atomic(&root.join("tier_id"), id.as_bytes())?;
     Ok(format!("{}/{id}", t.prefix))
 }
 
@@ -188,6 +194,15 @@ impl Doomed {
         }
     }
 
+    /// What segment `base` may have in S3. Without a marker its upload may
+    /// have been interrupted: whatever arrived is under the log's own prefix.
+    pub fn of_segment(root: &Path, dir: &Path, base: u64, t: &Tiering) -> Option<Self> {
+        match read_marker(dir, base) {
+            Some(m) => Some(Self::of(&m, base, t)),
+            None => Some(Self { prefix: used_prefix(root, &t.prefix)?, base, only_if: None }),
+        }
+    }
+
     fn line(&self) -> String {
         match self.only_if {
             Some((crc, len)) => format!("{} {} {crc} {len}\n", self.prefix, self.base),
@@ -245,13 +260,23 @@ pub fn wipe_store(store: &Path) -> std::io::Result<()> {
         .collect();
     for x in exchanges {
         let dir = x.join("segments");
-        let objects: Vec<Doomed> = fs::read_dir(&dir)
+        let own = x.file_name().and_then(|n| n.to_str()).and_then(|name| used_prefix(&x, name));
+        let bases: BTreeSet<u64> = fs::read_dir(&dir)
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "s3"))
+            .filter(|e| e.path().extension().is_some_and(|x| x == "s3" || x == "log"))
             .filter_map(|e| e.path().file_stem()?.to_str()?.parse().ok())
-            .filter_map(|base| Some(Doomed { prefix: read_marker(&dir, base)?.prefix?, base, only_if: None }))
+            .collect();
+        let objects: Vec<Doomed> = bases
+            .into_iter()
+            .filter_map(|base| {
+                let prefix = match read_marker(&dir, base) {
+                    Some(m) => m.prefix?,
+                    None => own.clone()?, // perhaps an interrupted upload
+                };
+                Some(Doomed { prefix, base, only_if: None })
+            })
             .collect();
         schedule_deletes(store, &objects)?;
         fs::remove_dir_all(&x)?;
@@ -313,13 +338,15 @@ mod tests {
         fs::create_dir_all(&segs).unwrap();
         write_marker(&segs, 1, &Marker { crc: 7, len: Some(9), prefix: None }).unwrap();
         write_marker(&segs, 20, &Marker { crc: 7, len: Some(9), prefix: Some("x/ab".into()) }).unwrap();
+        fs::write(segs.join(format!("{:020}.log", 40)), b"").unwrap(); // upload interrupted
+        fs::write(d.path().join("x").join("tier_id"), "c".repeat(32)).unwrap();
         for _ in 0..2 {
             wipe_store(d.path()).unwrap(); // the second time keeps the record
         }
         assert!(!d.path().join("x").exists());
         let files: Vec<_> = fs::read_dir(d.path().join(DELETES_DIR)).unwrap().flatten().collect();
         assert_eq!(files.len(), 1);
-        assert_eq!(fs::read_to_string(files[0].path()).unwrap(), "x/ab 20\n");
+        assert_eq!(fs::read_to_string(files[0].path()).unwrap(), format!("x/ab 20\nx/{} 40\n", "c".repeat(32)));
     }
 
     #[test]
