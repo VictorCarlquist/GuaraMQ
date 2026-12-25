@@ -1,4 +1,4 @@
-<!-- source: ce1de08d2646 -->
+<!-- source: 3106bb5fcb91 -->
 # Integridade do log {#log-integrity}
 
 Discos falham, arquivos são apagados por engano, um bucket S3 perde um objeto. O GuaraMQ não finge que isso não aconteceu, e também não se recusa a iniciar: ele diz o que está faltando e continua servindo o que consegue.
@@ -14,6 +14,7 @@ Todo segmento fechado do `fs_log` ganha um pequeno arquivo de resumo, `{base}.su
 | Resumo faltando ou corrompido | Regenerado em segundo plano (a partir do S3 ou do segmento) |
 | Cópia local de um segmento do S3 perdida | Recriada a partir do objeto no S3 |
 | Segmento perdido, resumo presente | `degraded`: as versões são preservadas pelo resumo, as escritas continuam; leituras no buraco respondem `DATA_LOSS` |
+| Objeto faltando no bucket | Descoberto quando o segmento é lido: `degraded`, com `object_missing` no relatório; os eventos dele são pulados e o resto é entregue |
 | Segmento e resumo perdidos | `degraded` se o índice de agregados cobre o buraco; senão `writes_blocked` até um operador decidir |
 
 `writes_blocked` existe porque, sem as versões dos eventos que faltam, o broker não consegue garantir que não vai reutilizar uma versão. Ele para em vez de adivinhar.
@@ -29,6 +30,6 @@ O primeiro mostra o estado e os intervalos perdidos. O segundo é o operador diz
 
 ## Num cluster {#in-a-cluster}
 
-Uma réplica com um buraco não precisa de nada disso: ela pede para ser removida, apaga a sua cópia e volta com um snapshot novo dos outros (veja [Membros e ressincronização](membership.html)).
+Uma réplica com um buraco não precisa de nada disso: ela pede para ser removida, apaga a sua cópia e volta com um snapshot novo dos outros (veja [Membros e ressincronização](membership.html)). Um objeto faltando no S3 não dispara isso: com um bucket errado na configuração, todas as réplicas se apagariam.
 
 Métricas: `broker_exchange_lost_ranges`, `broker_exchange_writes_blocked`, `broker_exchange_summaries_pending`.

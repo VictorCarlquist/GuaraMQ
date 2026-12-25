@@ -6,6 +6,7 @@
 //! data/
 //! ├── cluster/local_epoch.meta, topology.json
 //! ├── exchanges/{exchange}/segments/{base}.log|.idx
+//! ├── exchanges/.s3-deletes/   (S3 objects still to delete, see `tier_objects`)
 //! └── queues/{queue}/wal/queue_state.wal, snapshots/snapshot.bin
 //! ```
 
@@ -17,6 +18,7 @@ pub mod offset_index;
 pub mod queue_wal;
 pub mod segment_manager;
 pub mod summary;
+pub mod tier_objects;
 
 pub use queue_wal::FsQueueStateStore;
 use segment_manager::{ExchangeLog, MAX_SEGMENT_BYTES, MIN_SEGMENT_BYTES, SegmentConfig};
@@ -32,6 +34,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
 #[derive(Clone, Debug)]
@@ -74,6 +77,8 @@ pub struct FsLogStore {
     root: PathBuf,
     cfg: FsLogConfig,
     logs: RwLock<HashMap<String, Arc<ExchangeLog>>>,
+    /// Background rounds so far: each one starts at another exchange.
+    rounds: AtomicUsize,
 }
 
 impl FsLogStore {
@@ -84,6 +89,7 @@ impl FsLogStore {
             root,
             cfg,
             logs: RwLock::new(HashMap::new()),
+            rounds: AtomicUsize::new(0),
         })
     }
 
@@ -98,6 +104,18 @@ impl FsLogStore {
 
     fn exchange_dir(&self, exchange: &str) -> PathBuf {
         self.root.join(fs_name(exchange))
+    }
+
+    /// Deletes in the background what retention or a deleted exchange left to
+    /// delete in S3. What fails is tried again in the next round.
+    fn spawn_s3_deletes(&self) {
+        let Some(t) = &self.cfg.tiering else { return };
+        let (root, s3) = (self.root.clone(), t.s3.clone());
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = tier_objects::run_deletes(&root, &crate::storage::s3::S3Client::new(s3)) {
+                tracing::warn!(error = %e, "S3 deletes failed; they will be retried");
+            }
+        });
     }
 
     /// Number of segments and open handles (observability/tests).
@@ -168,7 +186,9 @@ impl EventLogStore for FsLogStore {
                 Arc::new(segment_manager::Tiering {
                     client: crate::storage::s3::S3Client::new(t.s3.clone()),
                     prefix: fs_name(exchange),
-                    keep_local: t.keep_local,
+                    // Recovery reads the transaction log before the broker
+                    // starts: it never depends on S3.
+                    keep_local: if exchange == crate::core::broker::TX_LOG { usize::MAX } else { t.keep_local },
                 })
             }),
         };
@@ -221,35 +241,66 @@ impl EventLogStore for FsLogStore {
     }
 
     async fn compact_cold(&self, max_segments: usize) -> Result<usize, StorageError> {
-        let logs: Vec<Arc<ExchangeLog>> = self.logs.read().unwrap().values().cloned().collect();
+        let mut logs: Vec<(String, Arc<ExchangeLog>)> =
+            self.logs.read().unwrap().iter().map(|(n, l)| (n.clone(), l.clone())).collect();
+        self.spawn_s3_deletes();
+        if logs.is_empty() {
+            return Ok(0);
+        }
+        // Taking turns: a busy exchange may use the whole budget of a round.
+        logs.sort_by(|a, b| a.0.cmp(&b.0));
+        let first = self.rounds.fetch_add(1, Ordering::Relaxed) % logs.len();
+        logs.rotate_left(first);
         let mut total = 0;
-        for log in logs {
+        let mut s3_up = true;
+        for (name, log) in logs {
             if total >= max_segments {
                 break;
             }
             let budget = max_segments - total;
             // Bulk background work: it takes a historical permit, so it
             // competes with replays and never with the write path.
-            total += read(Lane::Historical, move || {
-                // Cold layer first (Zstd), then tiering of old segments to S3.
-                let compacted = log.compact_cold(budget)?;
-                let tiered = log.tier_segments(budget.saturating_sub(compacted).max(1))?;
-                Ok(compacted + tiered)
-            })
-            .await?;
+            // Cold layer first (Zstd), then tiering of old segments to S3.
+            // An error stays with its exchange, and does not keep the
+            // segments that are ready from going to S3.
+            let l = log.clone();
+            let compacted = read(Lane::Historical, move || l.compact_cold(budget)).await.unwrap_or_else(|e| {
+                tracing::error!(exchange = %name, error = %e, "cold compaction failed");
+                0
+            });
+            total += compacted;
+            if !s3_up {
+                continue;
+            }
+            let budget = budget.saturating_sub(compacted).max(1);
+            match read(Lane::Historical, move || log.tier_segments(budget)).await {
+                Ok(n) => total += n,
+                Err(e) => {
+                    // S3 fails for every exchange alike: next round.
+                    s3_up = !matches!(e, StorageError::Unavailable(_));
+                    tracing::error!(exchange = %name, error = %e, "S3 tiering failed; segments stay local");
+                }
+            }
         }
         Ok(total)
     }
 
     async fn delete_exchange(&self, exchange: &str) -> Result<(), StorageError> {
-        self.logs.write().unwrap().remove(exchange);
+        let log = self.logs.write().unwrap().remove(exchange);
         let dir = self.exchange_dir(exchange);
-        blocking(move || match fs::remove_dir_all(&dir) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
+        blocking(move || {
+            if let Some(log) = log {
+                log.drop_objects();
+            }
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e.into()),
+            }
         })
-        .await
+        .await?;
+        self.spawn_s3_deletes();
+        Ok(())
     }
 
     async fn append(
@@ -308,7 +359,12 @@ impl EventLogStore for FsLogStore {
 
     async fn truncate_before(&self, exchange: &str, before: u64) -> Result<u64, StorageError> {
         let log = self.log(exchange)?;
-        write(move || log.truncate_before(before)).await
+        let old = log.log_start();
+        let start = write(move || log.truncate_before(before)).await?;
+        if start > old {
+            self.spawn_s3_deletes();
+        }
+        Ok(start)
     }
 
     async fn log_start(&self, exchange: &str) -> Result<u64, StorageError> {

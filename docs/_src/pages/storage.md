@@ -89,7 +89,7 @@ After a while, a tiered exchange looks like this on disk:
 ```
 data/exchanges/orders/segments/
   00000000000000000001.sum   # summary, kept locally
-  00000000000000000001.s3    # marker: uploaded ("<crc32> <bytes>")
+  00000000000000000001.s3    # marker: uploaded ("<crc32> <bytes> <key prefix>")
   00000000000000000001.cold  # recompressed (cold codec only)
   ...
   00000000000000214012.log   # newest closed segments, still local
@@ -101,7 +101,7 @@ data/exchanges/orders/segments/
 
 **`--cold-compaction-interval-ms 0` turns the whole round off**: no recompression and no uploads. With S3 configured, segments then stay local.
 
-**Any S3-compatible storage works**: the client signs with AWS Signature V4 and uses path-style URLs (`<endpoint>/<bucket>/<key>`), so AWS S3, MinIO, Cloudflare R2 and other stores that accept both work. At startup the broker checks that the bucket exists and creates it only if it is missing, so a key with object permissions only is enough for a bucket created beforehand. For Google Cloud Storage, use its XML API with an HMAC key:
+**Any S3-compatible storage works**: the client signs with AWS Signature V4 and uses path-style URLs (`<endpoint>/<bucket>/<key>`), so AWS S3, MinIO, Cloudflare R2 and other stores that accept both work. The broker creates the bucket if it is missing. For a bucket created beforehand, a key needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on its objects. Add `s3:ListBucket` on the bucket if you can: without it, AWS answers 403 instead of 404 for a missing object, so the broker cannot tell a lost object from a refused read. For Google Cloud Storage, use its XML API with an HMAC key:
 
 ```bash
 guaramq --s3-endpoint https://storage.googleapis.com --s3-region auto \
@@ -109,6 +109,19 @@ guaramq --s3-endpoint https://storage.googleapis.com --s3-region auto \
 ```
 
 Create the bucket beforehand and give the HMAC key's service account `roles/storage.objectAdmin` on it. An organization policy `constraints/storage.restrictAuthTypes` can block HMAC keys.
+
+**Brokers and Raft nodes can share a bucket.** Each copy of a log uploads under its own prefix, `{exchange}/{log id}/`, where the id is random and kept in the exchange's data directory. In a Raft cluster, every node uploads its own copy, so S3 holds one per node. A second broker started from a copy of a data directory would reuse the ids: give it another bucket.
+
+**Upgrading from 0.3.1 or earlier.** Those versions named the objects `{exchange}/{base}.log`, the same for every node and broker. Segments already on S3 stay readable there, and new ones use the new names. **Going back is not possible once a segment was uploaded by the newer version**: 0.3.1 looks for it under the old name. To keep that option for a while, start the new version with `--cold-compaction-interval-ms 0`.
+
+#### When S3 is down
+
+- **Publishing goes on.** Closed segments stay on local disk until they are uploaded.
+- **Deliveries wait.** An event that is only on S3 is tried again every few seconds. This does not count as a delivery attempt, so nothing goes to the [dead-letter queue](dead-letters.html) because of it. Other queues are not held back, and replays go on from where they stopped.
+- **The broker starts.** A backlog that is on S3 is read when S3 is back. Until then, the queue's message count is an estimate.
+- **Deletes are kept.** Objects that retention or a deleted exchange leaves behind are listed in `exchanges/.s3-deletes/` and deleted later, also after a restart.
+
+A request that gets no answer for 10 seconds (60 for an upload) is given up, and S3 is left alone for the next 10 seconds.
 
 ### Reading tiered history
 

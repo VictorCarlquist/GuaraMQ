@@ -208,7 +208,7 @@
 <p>Depois de um tempo, uma exchange com tiering fica assim no disco:</p>
 <div class="hl"><pre><span></span><code>data/exchanges/orders/segments/
   00000000000000000001.sum   # summary, kept locally
-  00000000000000000001.s3    # marker: uploaded (&quot;&lt;crc32&gt; &lt;bytes&gt;&quot;)
+  00000000000000000001.s3    # marker: uploaded (&quot;&lt;crc32&gt; &lt;bytes&gt; &lt;key prefix&gt;&quot;)
   00000000000000000001.cold  # recompressed (cold codec only)
   ...
   00000000000000214012.log   # newest closed segments, still local
@@ -218,12 +218,22 @@
 
 <p><strong>Cada rodada processa no máximo 4 segmentos por broker</strong> (por grupo Raft no Multi-Raft), somando todas as exchanges. Uma recompressão e um upload contam separadamente. Com os padrões (segmentos de 64 MiB, rodadas de 30 s), os uploads acompanham cerca de 8 MiB/s de log novo, e cerca de metade disso com um codec frio, já que cada segmento custa dois passos. Um broker que grava mais rápido acumula segmentos fechados no disco local; para ele, diminua <code>--cold-compaction-interval-ms</code>.</p>
 <p><strong><code>--cold-compaction-interval-ms 0</code> desliga a rodada inteira</strong>: sem recompressão e sem uploads. Com o S3 configurado, os segmentos ficam então locais.</p>
-<p><strong>Qualquer storage compatível com S3 funciona</strong>: o cliente assina com AWS Signature V4 e usa URLs path-style (<code>&lt;endpoint&gt;/&lt;bucket&gt;/&lt;chave&gt;</code>), então AWS S3, MinIO, Cloudflare R2 e outros storages que aceitam os dois funcionam. Na inicialização, o broker confere se o bucket existe e só o cria se ele estiver faltando, então uma chave com permissão apenas nos objetos basta para um bucket criado antes. Para o Google Cloud Storage, use a API XML dele com uma chave HMAC:</p>
+<p><strong>Qualquer storage compatível com S3 funciona</strong>: o cliente assina com AWS Signature V4 e usa URLs path-style (<code>&lt;endpoint&gt;/&lt;bucket&gt;/&lt;chave&gt;</code>), então AWS S3, MinIO, Cloudflare R2 e outros storages que aceitam os dois funcionam. O broker cria o bucket se ele estiver faltando. Para um bucket criado antes, a chave precisa de <code>s3:GetObject</code>, <code>s3:PutObject</code> e <code>s3:DeleteObject</code> nos objetos dele. Inclua <code>s3:ListBucket</code> no bucket se puder: sem ela, a AWS responde 403 em vez de 404 para um objeto que não existe, então o broker não consegue diferenciar um objeto perdido de uma leitura recusada. Para o Google Cloud Storage, use a API XML dele com uma chave HMAC:</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>--s3-endpoint<span class="w"> </span>https://storage.googleapis.com<span class="w"> </span>--s3-region<span class="w"> </span>auto<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--s3-bucket<span class="w"> </span>meu-bucket<span class="w"> </span>--s3-access-key<span class="w"> </span>GOOG1E...<span class="w"> </span>--s3-secret-key<span class="w"> </span>...
 </code></pre></div>
 
 <p>Crie o bucket antes e dê à service account da chave HMAC o papel <code>roles/storage.objectAdmin</code> nele. Uma política de organização <code>constraints/storage.restrictAuthTypes</code> pode bloquear chaves HMAC.</p>
+<p><strong>Brokers e nós Raft podem dividir um bucket.</strong> Cada cópia de um log envia para o seu próprio prefixo, <code>{exchange}/{id do log}/</code>, em que o id é aleatório e fica no diretório de dados da exchange. Num cluster Raft, cada nó envia a sua própria cópia, então o S3 guarda uma por nó. Um segundo broker iniciado com uma cópia do diretório de dados repetiria os ids: use outro bucket para ele.</p>
+<p><strong>Atualizando da 0.3.1 ou anterior.</strong> Essas versões davam aos objetos o nome <code>{exchange}/{base}.log</code>, igual para todos os nós e brokers. Os segmentos que já estão no S3 continuam legíveis lá, e os novos usam os nomes novos. <strong>Não é possível voltar depois que a versão nova enviou um segmento</strong>: a 0.3.1 o procura pelo nome antigo. Para manter essa opção por um tempo, inicie a versão nova com <code>--cold-compaction-interval-ms 0</code>.</p>
+<h4 id="when-s3-is-down">Quando o S3 está fora do ar<a class="anchor" href="#when-s3-is-down" title="Permanent link">#</a></h4>
+<ul>
+<li><strong>A publicação continua.</strong> Os segmentos fechados ficam no disco local até serem enviados.</li>
+<li><strong>As entregas esperam.</strong> Um evento que só está no S3 é tentado de novo a cada poucos segundos. Isso não conta como tentativa de entrega, então nada vai para a <a href="dead-letters.html">fila de dead letters</a> por causa disso. As outras filas não ficam presas, e os replays continuam de onde pararam.</li>
+<li><strong>O broker inicia.</strong> Uma fila acumulada que está no S3 é lida quando o S3 volta. Até lá, a contagem de mensagens da fila é uma estimativa.</li>
+<li><strong>As exclusões ficam guardadas.</strong> Os objetos que a retenção ou uma exchange apagada deixam para trás são listados em <code>exchanges/.s3-deletes/</code> e apagados depois, também após um restart.</li>
+</ul>
+<p>Uma requisição que fica 10 segundos sem resposta (60 num upload) é abandonada, e o S3 não é chamado pelos 10 segundos seguintes.</p>
 <h3 id="reading-tiered-history">Lendo o histórico no S3<a class="anchor" href="#reading-tiered-history" title="Permanent link">#</a></h3>
 <p>A entrega das filas, <code>x-replay-from</code>, as leituras de agregado e o console leem eventos por offset. Num segmento que está no S3, uma leitura nunca grava o segmento de volta como arquivo <code>.log</code>. Seja qual for a leitura, o disco local guarda os <code>--tiering-keep-local-segments</code> segmentos mais novos mais o cache frio abaixo, no máximo <code>--tiering-cache-bytes</code>. Em vez disso, a leitura segue um de dois caminhos, conforme o tamanho:</p>
 <table>

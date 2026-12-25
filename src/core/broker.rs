@@ -1898,6 +1898,19 @@ async fn scan_pending(
                     cursor = to + 1;
                     continue;
                 }
+                // S3 is down: the rest stays in the log, and the queue reads
+                // it when S3 is back, like a backlog that does not fit in RAM.
+                Err(StorageError::Unavailable(e)) => {
+                    tracing::error!(queue = %q.name, %exchange, from = cursor, to = head, error = %e, "S3 unavailable: the rest of the queue's backlog is read later (its size is an estimate until then)");
+                    let p = in_log.get_or_insert_with(|| queue::PagedOut {
+                        exchange: exchange.clone(),
+                        from: cursor,
+                        until: head,
+                        count: 0,
+                    });
+                    p.count += head - cursor + 1;
+                    break;
+                }
                 Err(e) => return Err(e.into()),
             };
             if page.is_empty() {

@@ -90,7 +90,7 @@ Depois de um tempo, uma exchange com tiering fica assim no disco:
 ```
 data/exchanges/orders/segments/
   00000000000000000001.sum   # summary, kept locally
-  00000000000000000001.s3    # marker: uploaded ("<crc32> <bytes>")
+  00000000000000000001.s3    # marker: uploaded ("<crc32> <bytes> <key prefix>")
   00000000000000000001.cold  # recompressed (cold codec only)
   ...
   00000000000000214012.log   # newest closed segments, still local
@@ -102,7 +102,7 @@ data/exchanges/orders/segments/
 
 **`--cold-compaction-interval-ms 0` desliga a rodada inteira**: sem recompressão e sem uploads. Com o S3 configurado, os segmentos ficam então locais.
 
-**Qualquer storage compatível com S3 funciona**: o cliente assina com AWS Signature V4 e usa URLs path-style (`<endpoint>/<bucket>/<chave>`), então AWS S3, MinIO, Cloudflare R2 e outros storages que aceitam os dois funcionam. Na inicialização, o broker confere se o bucket existe e só o cria se ele estiver faltando, então uma chave com permissão apenas nos objetos basta para um bucket criado antes. Para o Google Cloud Storage, use a API XML dele com uma chave HMAC:
+**Qualquer storage compatível com S3 funciona**: o cliente assina com AWS Signature V4 e usa URLs path-style (`<endpoint>/<bucket>/<chave>`), então AWS S3, MinIO, Cloudflare R2 e outros storages que aceitam os dois funcionam. O broker cria o bucket se ele estiver faltando. Para um bucket criado antes, a chave precisa de `s3:GetObject`, `s3:PutObject` e `s3:DeleteObject` nos objetos dele. Inclua `s3:ListBucket` no bucket se puder: sem ela, a AWS responde 403 em vez de 404 para um objeto que não existe, então o broker não consegue diferenciar um objeto perdido de uma leitura recusada. Para o Google Cloud Storage, use a API XML dele com uma chave HMAC:
 
 ```bash
 guaramq --s3-endpoint https://storage.googleapis.com --s3-region auto \
@@ -110,6 +110,19 @@ guaramq --s3-endpoint https://storage.googleapis.com --s3-region auto \
 ```
 
 Crie o bucket antes e dê à service account da chave HMAC o papel `roles/storage.objectAdmin` nele. Uma política de organização `constraints/storage.restrictAuthTypes` pode bloquear chaves HMAC.
+
+**Brokers e nós Raft podem dividir um bucket.** Cada cópia de um log envia para o seu próprio prefixo, `{exchange}/{id do log}/`, em que o id é aleatório e fica no diretório de dados da exchange. Num cluster Raft, cada nó envia a sua própria cópia, então o S3 guarda uma por nó. Um segundo broker iniciado com uma cópia do diretório de dados repetiria os ids: use outro bucket para ele.
+
+**Atualizando da 0.3.1 ou anterior.** Essas versões davam aos objetos o nome `{exchange}/{base}.log`, igual para todos os nós e brokers. Os segmentos que já estão no S3 continuam legíveis lá, e os novos usam os nomes novos. **Não é possível voltar depois que a versão nova enviou um segmento**: a 0.3.1 o procura pelo nome antigo. Para manter essa opção por um tempo, inicie a versão nova com `--cold-compaction-interval-ms 0`.
+
+#### Quando o S3 está fora do ar {#when-s3-is-down}
+
+- **A publicação continua.** Os segmentos fechados ficam no disco local até serem enviados.
+- **As entregas esperam.** Um evento que só está no S3 é tentado de novo a cada poucos segundos. Isso não conta como tentativa de entrega, então nada vai para a [fila de dead letters](dead-letters.html) por causa disso. As outras filas não ficam presas, e os replays continuam de onde pararam.
+- **O broker inicia.** Uma fila acumulada que está no S3 é lida quando o S3 volta. Até lá, a contagem de mensagens da fila é uma estimativa.
+- **As exclusões ficam guardadas.** Os objetos que a retenção ou uma exchange apagada deixam para trás são listados em `exchanges/.s3-deletes/` e apagados depois, também após um restart.
+
+Uma requisição que fica 10 segundos sem resposta (60 num upload) é abandonada, e o S3 não é chamado pelos 10 segundos seguintes.
 
 ### Lendo o histórico no S3 {#reading-tiered-history}
 

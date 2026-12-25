@@ -404,11 +404,34 @@ impl Broker {
                     let i = s.retry.iter().position(|(p, _)| *p == part);
                     i.and_then(|i| s.retry.remove(i))
                 };
-                let (events, redelivered) = match retry {
-                    Some((_, off)) => (b.inner.events.read_from(&physical, off, 1).await.unwrap_or_default(), true),
-                    None => (b.inner.events.read_from(&physical, next, free.min(READ_BATCH)).await.unwrap_or_default(), false),
+                let redelivered = retry.is_some();
+                let read = match retry {
+                    Some((_, off)) => b.inner.events.read_from(&physical, off, 1).await,
+                    None => b.inner.events.read_from(&physical, next, free.min(READ_BATCH)).await,
                 };
                 drop(b);
+                let events = match read {
+                    Ok(events) => events,
+                    Err(StorageError::DataLoss { from, to }) => {
+                        tracing::error!(exchange = %physical, from, to, "lost log range skipped by a stream consumer");
+                        if !redelivered {
+                            next = to + 1;
+                        }
+                        continue;
+                    }
+                    Err(e) => {
+                        tracing::warn!(exchange = %physical, offset = next, error = %e, "stream read failed; retrying");
+                        // Not lost: the redelivery is still due.
+                        if let Some(r) = retry {
+                            sub.state.lock().unwrap().retry.push_front(r);
+                        }
+                        tokio::select! {
+                            _ = stop.changed() => {}
+                            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        }
+                        continue;
+                    }
+                };
                 if events.is_empty() {
                     match head.as_mut() {
                         Some(h) => {

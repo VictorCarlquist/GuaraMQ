@@ -208,7 +208,7 @@
 <p>After a while, a tiered exchange looks like this on disk:</p>
 <div class="hl"><pre><span></span><code>data/exchanges/orders/segments/
   00000000000000000001.sum   # summary, kept locally
-  00000000000000000001.s3    # marker: uploaded (&quot;&lt;crc32&gt; &lt;bytes&gt;&quot;)
+  00000000000000000001.s3    # marker: uploaded (&quot;&lt;crc32&gt; &lt;bytes&gt; &lt;key prefix&gt;&quot;)
   00000000000000000001.cold  # recompressed (cold codec only)
   ...
   00000000000000214012.log   # newest closed segments, still local
@@ -218,12 +218,22 @@
 
 <p><strong>Each round processes at most 4 segments per broker</strong> (per Raft group in Multi-Raft), across all exchanges. A recompression and an upload count separately. With the defaults (64 MiB segments, 30 s rounds), uploads keep up with about 8 MiB/s of new log, and about half that with a cold codec, since each segment costs two steps. A broker that writes faster piles up closed segments on local disk, so lower <code>--cold-compaction-interval-ms</code> for it.</p>
 <p><strong><code>--cold-compaction-interval-ms 0</code> turns the whole round off</strong>: no recompression and no uploads. With S3 configured, segments then stay local.</p>
-<p><strong>Any S3-compatible storage works</strong>: the client signs with AWS Signature V4 and uses path-style URLs (<code>&lt;endpoint&gt;/&lt;bucket&gt;/&lt;key&gt;</code>), so AWS S3, MinIO, Cloudflare R2 and other stores that accept both work. At startup the broker checks that the bucket exists and creates it only if it is missing, so a key with object permissions only is enough for a bucket created beforehand. For Google Cloud Storage, use its XML API with an HMAC key:</p>
+<p><strong>Any S3-compatible storage works</strong>: the client signs with AWS Signature V4 and uses path-style URLs (<code>&lt;endpoint&gt;/&lt;bucket&gt;/&lt;key&gt;</code>), so AWS S3, MinIO, Cloudflare R2 and other stores that accept both work. The broker creates the bucket if it is missing. For a bucket created beforehand, a key needs <code>s3:GetObject</code>, <code>s3:PutObject</code> and <code>s3:DeleteObject</code> on its objects. Add <code>s3:ListBucket</code> on the bucket if you can: without it, AWS answers 403 instead of 404 for a missing object, so the broker cannot tell a lost object from a refused read. For Google Cloud Storage, use its XML API with an HMAC key:</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>--s3-endpoint<span class="w"> </span>https://storage.googleapis.com<span class="w"> </span>--s3-region<span class="w"> </span>auto<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--s3-bucket<span class="w"> </span>my-bucket<span class="w"> </span>--s3-access-key<span class="w"> </span>GOOG1E...<span class="w"> </span>--s3-secret-key<span class="w"> </span>...
 </code></pre></div>
 
 <p>Create the bucket beforehand and give the HMAC key's service account <code>roles/storage.objectAdmin</code> on it. An organization policy <code>constraints/storage.restrictAuthTypes</code> can block HMAC keys.</p>
+<p><strong>Brokers and Raft nodes can share a bucket.</strong> Each copy of a log uploads under its own prefix, <code>{exchange}/{log id}/</code>, where the id is random and kept in the exchange's data directory. In a Raft cluster, every node uploads its own copy, so S3 holds one per node. A second broker started from a copy of a data directory would reuse the ids: give it another bucket.</p>
+<p><strong>Upgrading from 0.3.1 or earlier.</strong> Those versions named the objects <code>{exchange}/{base}.log</code>, the same for every node and broker. Segments already on S3 stay readable there, and new ones use the new names. <strong>Going back is not possible once a segment was uploaded by the newer version</strong>: 0.3.1 looks for it under the old name. To keep that option for a while, start the new version with <code>--cold-compaction-interval-ms 0</code>.</p>
+<h4 id="when-s3-is-down">When S3 is down<a class="anchor" href="#when-s3-is-down" title="Permanent link">#</a></h4>
+<ul>
+<li><strong>Publishing goes on.</strong> Closed segments stay on local disk until they are uploaded.</li>
+<li><strong>Deliveries wait.</strong> An event that is only on S3 is tried again every few seconds. This does not count as a delivery attempt, so nothing goes to the <a href="dead-letters.html">dead-letter queue</a> because of it. Other queues are not held back, and replays go on from where they stopped.</li>
+<li><strong>The broker starts.</strong> A backlog that is on S3 is read when S3 is back. Until then, the queue's message count is an estimate.</li>
+<li><strong>Deletes are kept.</strong> Objects that retention or a deleted exchange leaves behind are listed in <code>exchanges/.s3-deletes/</code> and deleted later, also after a restart.</li>
+</ul>
+<p>A request that gets no answer for 10 seconds (60 for an upload) is given up, and S3 is left alone for the next 10 seconds.</p>
 <h3 id="reading-tiered-history">Reading tiered history<a class="anchor" href="#reading-tiered-history" title="Permanent link">#</a></h3>
 <p>Queue delivery, <code>x-replay-from</code>, aggregate reads and the console read events by offset. In a tiered segment, a read never writes the segment back as a <code>.log</code> file. Whatever is read, local disk holds the newest <code>--tiering-keep-local-segments</code> segments plus the cold cache below, at most <code>--tiering-cache-bytes</code>. Instead, it takes one of two paths, depending on its size:</p>
 <table>

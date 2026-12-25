@@ -9,6 +9,7 @@ use crate::queue::metrics::QueueMetricsSnapshot;
 use crate::storage::traits::{EventLogStore, StorageError, StoredEvent};
 use async_trait::async_trait;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[async_trait]
 pub trait BrokerApi: Send + Sync + 'static {
@@ -54,6 +55,57 @@ pub fn take_deliveries(pending: &mut Vec<OutboundEvent>) -> Vec<Delivery> {
 }
 
 pub type BrokerRef = Arc<dyn BrokerApi>;
+
+/// Longest wait of a session for the events it is about to deliver. Past it,
+/// the session goes on (heartbeats, acks, other consumers) and the read ends
+/// in the background.
+const DELIVERY_READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Wait before a delivery that found S3 unavailable goes back to its queue.
+const UNAVAILABLE_RETRY: Duration = Duration::from_secs(2);
+
+/// A delivery and the result of reading its event.
+pub type ReadDelivery = (Delivery, Result<Option<StoredEvent>, StorageError>);
+
+/// Reads the events of `batch`. Returns what was read and the deliveries
+/// still to be read. Those whose event cannot be read *now* (S3 is down, or
+/// too slow) are in neither: they go back to their queue in a moment, without
+/// counting an attempt, since the message has nothing wrong.
+pub async fn read_deliveries(broker: &BrokerRef, batch: Vec<Delivery>) -> (Vec<ReadDelivery>, Vec<Delivery>) {
+    let b = broker.clone();
+    let mut read = Box::pin(async move {
+        let events = b.read_events(&batch).await;
+        (batch, events)
+    });
+    let Ok((batch, events)) = tokio::time::timeout(DELIVERY_READ_TIMEOUT, &mut read).await else {
+        // Finished rather than cancelled: what it brings is cached, so the
+        // next attempt is fast.
+        let b = broker.clone();
+        tokio::spawn(async move {
+            let (batch, _) = read.await;
+            release_later(b, batch).await;
+        });
+        return (Vec::new(), Vec::new());
+    };
+    let mut batch = batch.into_iter();
+    let mut out = Vec::with_capacity(events.len());
+    for (event, d) in events.into_iter().zip(batch.by_ref()) {
+        if let Err(StorageError::Unavailable(e)) = &event {
+            tracing::warn!(queue = %d.queue, exchange = %d.exchange, offset = d.global_offset, error = %e, "event unavailable: delivery postponed");
+            let rest: Vec<Delivery> = std::iter::once(d).chain(batch).collect();
+            tokio::spawn(release_later(broker.clone(), rest));
+            return (out, Vec::new());
+        }
+        out.push((d, event));
+    }
+    (out, batch.collect())
+}
+
+async fn release_later(broker: BrokerRef, batch: Vec<Delivery>) {
+    tokio::time::sleep(UNAVAILABLE_RETRY).await;
+    for d in batch {
+        broker.release(&d.queue, d.token);
+    }
+}
 
 #[async_trait]
 impl BrokerApi for Broker {

@@ -45,6 +45,10 @@ pub enum StorageError {
     /// aggregate (the PostgreSQL `UNIQUE (exchange, aggregate_id, message_id)`).
     #[error("{0}")]
     MessageIdReused(String),
+    /// Remote storage (S3) cannot be reached or refuses to answer right now:
+    /// the data is not lost, and the same read is worth retrying later.
+    #[error("storage unavailable: {0}")]
+    Unavailable(String),
 }
 
 impl From<std::io::Error> for StorageError {
@@ -136,6 +140,10 @@ pub struct LostRange {
     pub blocks_writes: bool,
     /// The operator acknowledged the loss: reads skip the range.
     pub accepted: bool,
+    /// The segment was tiered and S3 no longer has the object (found when it
+    /// was read). `false`: it was gone from this node at boot.
+    #[serde(default)]
+    pub object_missing: bool,
 }
 
 /// Physical integrity of an exchange's log.

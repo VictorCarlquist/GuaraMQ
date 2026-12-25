@@ -82,6 +82,10 @@
 <td><code>degraded</code>: as versões são preservadas pelo resumo, as escritas continuam; leituras no buraco respondem <code>DATA_LOSS</code></td>
 </tr>
 <tr>
+<td>Objeto faltando no bucket</td>
+<td>Descoberto quando o segmento é lido: <code>degraded</code>, com <code>object_missing</code> no relatório; os eventos dele são pulados e o resto é entregue</td>
+</tr>
+<tr>
 <td>Segmento e resumo perdidos</td>
 <td><code>degraded</code> se o índice de agregados cobre o buraco; senão <code>writes_blocked</code> até um operador decidir</td>
 </tr>
@@ -95,7 +99,7 @@ curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </spa
 
 <p>O primeiro mostra o estado e os intervalos perdidos. O segundo é o operador dizendo "eu sei, pode seguir": as leituras pulam o intervalo e as escritas são desbloqueadas. O estado é salvo em <code>lost_ranges.json</code> e sobrevive a restarts. Filas posicionadas num buraco pulam os eventos que faltam com um erro no log, para não travar a inicialização nem o resto da entrega.</p>
 <h2 id="in-a-cluster">Num cluster<a class="anchor" href="#in-a-cluster" title="Permanent link">#</a></h2>
-<p>Uma réplica com um buraco não precisa de nada disso: ela pede para ser removida, apaga a sua cópia e volta com um snapshot novo dos outros (veja <a href="membership.html">Membros e ressincronização</a>).</p>
+<p>Uma réplica com um buraco não precisa de nada disso: ela pede para ser removida, apaga a sua cópia e volta com um snapshot novo dos outros (veja <a href="membership.html">Membros e ressincronização</a>). Um objeto faltando no S3 não dispara isso: com um bucket errado na configuração, todas as réplicas se apagariam.</p>
 <p>Métricas: <code>broker_exchange_lost_ranges</code>, <code>broker_exchange_writes_blocked</code>, <code>broker_exchange_summaries_pending</code>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/integrity.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="backup.html"><span>Anterior</span>Backup e restauração</a><a class="next" href="kubernetes.html"><span>Próxima</span>Kubernetes</a></nav>
