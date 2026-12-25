@@ -8,6 +8,7 @@ use super::error::CoreError;
 use crate::queue::metrics::QueueMetricsSnapshot;
 use crate::storage::traits::{EventLogStore, StorageError, StoredEvent};
 use async_trait::async_trait;
+use futures::future::BoxFuture;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,10 +57,6 @@ pub fn take_deliveries(pending: &mut Vec<OutboundEvent>) -> Vec<Delivery> {
 
 pub type BrokerRef = Arc<dyn BrokerApi>;
 
-/// Longest wait of a session for the events it is about to deliver. Past it,
-/// the session goes on (heartbeats, acks, other consumers) and the read ends
-/// in the background.
-const DELIVERY_READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Wait before a delivery that found S3 unavailable goes back to its queue.
 const UNAVAILABLE_RETRY: Duration = Duration::from_secs(2);
 
@@ -67,25 +64,11 @@ const UNAVAILABLE_RETRY: Duration = Duration::from_secs(2);
 pub type ReadDelivery = (Delivery, Result<Option<StoredEvent>, StorageError>);
 
 /// Reads the events of `batch`. Returns what was read and the deliveries
-/// still to be read. Those whose event cannot be read *now* (S3 is down, or
-/// too slow) are in neither: they go back to their queue in a moment, without
-/// counting an attempt, since the message has nothing wrong.
+/// still to be read. Those whose event cannot be read *now* (S3 is down) are
+/// in neither: they go back to their queue in a moment, without counting an
+/// attempt, since the message has nothing wrong.
 pub async fn read_deliveries(broker: &BrokerRef, batch: Vec<Delivery>) -> (Vec<ReadDelivery>, Vec<Delivery>) {
-    let b = broker.clone();
-    let mut read = Box::pin(async move {
-        let events = b.read_events(&batch).await;
-        (batch, events)
-    });
-    let Ok((batch, events)) = tokio::time::timeout(DELIVERY_READ_TIMEOUT, &mut read).await else {
-        // Finished rather than cancelled: what it brings is cached, so the
-        // next attempt is fast.
-        let b = broker.clone();
-        tokio::spawn(async move {
-            let (batch, _) = read.await;
-            release_later(b, batch).await;
-        });
-        return (Vec::new(), Vec::new());
-    };
+    let events = broker.read_events(&batch).await;
     let mut batch = batch.into_iter();
     let mut out = Vec::with_capacity(events.len());
     for (event, d) in events.into_iter().zip(batch.by_ref()) {
@@ -98,6 +81,38 @@ pub async fn read_deliveries(broker: &BrokerRef, batch: Vec<Delivery>) -> (Vec<R
         out.push((d, event));
     }
     (out, batch.collect())
+}
+
+/// The read of the deliveries a session is about to send. The session polls
+/// it next to its socket: reading from S3 can take many seconds, and
+/// heartbeats and acks must not wait for it.
+#[derive(Default)]
+pub struct DeliveryReader {
+    reading: Option<BoxFuture<'static, (Vec<ReadDelivery>, Vec<Delivery>)>>,
+}
+
+impl DeliveryReader {
+    pub fn is_reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    /// Starts reading `batch`; the previous read must have ended.
+    pub fn start(&mut self, broker: &BrokerRef, batch: Vec<Delivery>) {
+        debug_assert!(!self.is_reading());
+        let broker = broker.clone();
+        self.reading = Some(Box::pin(async move { read_deliveries(&broker, batch).await }));
+    }
+
+    /// The result of the read in progress (see [`read_deliveries`]); pending
+    /// forever if there is none. Cancel safe: the read goes on where it was.
+    pub async fn finished(&mut self) -> (Vec<ReadDelivery>, Vec<Delivery>) {
+        let Some(read) = self.reading.as_mut() else {
+            return std::future::pending().await;
+        };
+        let out = read.await;
+        self.reading = None;
+        out
+    }
 }
 
 async fn release_later(broker: BrokerRef, batch: Vec<Delivery>) {

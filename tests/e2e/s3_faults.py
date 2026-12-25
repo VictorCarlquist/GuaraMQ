@@ -8,6 +8,7 @@ import os
 import re
 import socket
 import threading
+import time
 from urllib.parse import quote
 
 S3 = os.environ.get("GUARAMQ_TEST_S3", "http://127.0.0.1:59000")
@@ -45,7 +46,7 @@ def keys(bucket):
 
 class Proxy:
     """`mode`: `ok`, `refuse` (closes connections), `503`, `hang` (accepts and
-    never answers), `cut` (breaks the connection after 2 KiB) or `no_list`
+    never answers), `slow` (each request takes 1.6 s more), `cut` (breaks the connection after 2 KiB) or `no_list`
     (403 for a missing object, as AWS does without `s3:ListBucket`)."""
 
     def __init__(self, mode="ok"):
@@ -90,6 +91,8 @@ class Proxy:
 
     def _pump(self, a, b, mode):
         seen = 0
+        if mode == "slow":
+            time.sleep(0.8)  # once in each direction
         try:
             while data := a.recv(65536):
                 seen += len(data)
