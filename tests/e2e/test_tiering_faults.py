@@ -125,12 +125,13 @@ def test_slow_reads_are_delivered_and_hold_back_nothing(make_broker):
     """A batch that takes long to read is delivered when it is ready, and the
     connection answers meanwhile."""
     p = Proxy()
-    b = make_broker(*args(p.url))
+    # One historical read at a time, as on a machine with few CPUs.
+    b = make_broker(*args(p.url), "--io-historical-reads", "1")
     tiered_backlog(b, agg=None)
     p.mode = "slow"
     ch = channel(b, 100)
     other = ch.connection.channel()
-    got, slowest, end = [], 0, time.time() + 60
+    got, slowest, end = [], 0, time.time() + 180
     ch.basic_consume("q.live", lambda c, m, props, data: (got.append(int(data[:6])), c.basic_ack(m.delivery_tag)))
     while len(got) < 150 and time.time() < end:
         t = time.time()
