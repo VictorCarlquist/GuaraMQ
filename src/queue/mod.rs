@@ -32,6 +32,9 @@ use tokio::time::Instant;
 
 const MAX_MSGS_PER_TURN: usize = 512;
 const REPLAY_PAGE: usize = 512;
+/// First and longest wait before a replay repeats a read that failed.
+const REPLAY_RETRY_MIN: Duration = Duration::from_secs(1);
+const REPLAY_RETRY_MAX: Duration = Duration::from_secs(30);
 /// How long a queue that lost its group's leadership waits for the broker's
 /// fence before falling back to fail-stop.
 const FENCE_GRACE: Duration = Duration::from_secs(10);
@@ -787,17 +790,28 @@ async fn replay_task(
 ) {
     let shared: Arc<str> = Arc::from(exchange.as_str());
     let mut cursor = from;
+    let mut wait = REPLAY_RETRY_MIN;
     while cursor <= to {
         let page = match events.read_from(&exchange, cursor, REPLAY_PAGE).await {
-            Ok(p) => p,
+            Ok(p) => {
+                wait = REPLAY_RETRY_MIN;
+                p
+            }
             Err(crate::storage::traits::StorageError::DataLoss { from, to }) => {
                 tracing::error!(%exchange, from, to, "lost log range skipped during replay");
                 cursor = to + 1;
                 continue;
             }
+            Err(crate::storage::traits::StorageError::ExchangeNotFound(_)) => break,
+            // Ending here would drop the rest of the history without a word.
             Err(e) => {
-                tracing::error!(%exchange, cursor, error = %e, "falha no replay");
-                break;
+                tracing::error!(%exchange, cursor, error = %e, retry_in = ?wait, "replay read failed; retrying");
+                tokio::select! {
+                    _ = back.closed() => return, // queue deleted
+                    _ = tokio::time::sleep(wait) => {}
+                }
+                wait = (wait * 2).min(REPLAY_RETRY_MAX);
+                continue;
             }
         };
         if page.is_empty() {
@@ -865,6 +879,8 @@ async fn page_task(
                 continue;
             }
             Err(StorageError::ExchangeNotFound(_)) => break Err(true),
+            // The next request starts here and reports the error.
+            Err(_) if !out.is_empty() => break Ok(()),
             Err(e) => {
                 tracing::error!(exchange = %req.exchange, cursor, error = %e, "failed to page a queue backlog from the log; retrying");
                 break Err(false);

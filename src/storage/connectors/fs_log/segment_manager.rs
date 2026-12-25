@@ -12,18 +12,19 @@ use super::summary::{self, SegmentSummary, SummaryBuilder};
 use super::master_log::{self, BatchRead};
 use super::offset_index;
 use crate::storage::compression::{self, Codec, CompressionPolicy};
+use super::tier_objects::{self, Doomed, Marker, key, unavailable};
 use crate::storage::traits::{
     AggregateSnapshot, AppendReceipt, LostRange, MessageHit, MessageKey, NewEvent, StorageError,
     StorageHealth, StoredEvent, now_ms, within_window,
 };
 use bytes::Bytes;
 use lru::LruCache;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// Physical ceiling: `.idx` positions are `u32`.
@@ -50,7 +51,7 @@ pub struct SegmentConfig {
 }
 
 /// Tiered storage: closed segments beyond the newest `keep_local` are uploaded
-/// to S3 (`{prefix}/{base}.log|.idx`) and only then removed locally.
+/// to S3 (see [`tier_objects`] for the names) and only then removed locally.
 pub struct Tiering {
     pub client: crate::storage::s3::S3Client,
     /// Key prefix (the exchange's on-disk name).
@@ -71,13 +72,34 @@ impl std::fmt::Debug for Tiering {
 /// Size of each S3 range request when a whole segment is downloaded.
 const DOWNLOAD_CHUNK: u64 = 4 * 1024 * 1024;
 
-/// `(crc32, length)` recorded in a tiered segment's `.s3` marker, `None` if
-/// the segment is not tiered.
-fn tiered_marker(dir: &Path, base: u64) -> Option<(u32, Option<u64>)> {
-    let m = fs::read_to_string(dir.join(seg_name(base, "s3"))).ok()?;
-    let mut it = m.split_whitespace();
-    let crc = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-    Some((crc, it.next().and_then(|v| v.parse().ok())))
+/// The marker of a tiered segment, `None` if it is not tiered. A marker that
+/// cannot be read (left empty by a full disk, up to 0.3.1) is rebuilt from S3.
+fn tiered_marker(dir: &Path, base: u64, tiering: Option<&Tiering>) -> Result<Option<Marker>, StorageError> {
+    if let Some(m) = tier_objects::read_marker(dir, base) {
+        return Ok(Some(m));
+    }
+    if !tier_objects::marker_path(dir, base).exists() {
+        return Ok(None);
+    }
+    match rebuild_marker(dir, base, tiering_of(base, tiering)?)? {
+        Some(m) => Ok(Some(m)),
+        None => Err(missing_object(base)),
+    }
+}
+
+fn rebuild_marker(dir: &Path, base: u64, t: &Tiering) -> Result<Option<Marker>, StorageError> {
+    let sum = summary::read(dir, base).ok().flatten().map(|s| summary::encode(&s)).transpose()?;
+    let m = tier_objects::recover_marker(dir, &exchange_root(dir), base, t, sum.as_deref())?;
+    if m.is_some() {
+        tracing::warn!(dir = %dir.display(), base, "marker of a tiered segment rebuilt from S3");
+    }
+    Ok(m)
+}
+
+/// S3 has no object for this segment; [`ExchangeLog::object_lost`] turns it
+/// into the range that is lost.
+fn missing_object(base: u64) -> StorageError {
+    StorageError::DataLoss { from: base, to: base }
 }
 
 fn tiering_of(base: u64, tiering: Option<&Tiering>) -> Result<&Tiering, StorageError> {
@@ -87,14 +109,13 @@ fn tiering_of(base: u64, tiering: Option<&Tiering>) -> Result<&Tiering, StorageE
 }
 
 /// Length of a tiered segment's `.log`: from its marker, or from S3.
-fn tiered_len(t: &Tiering, base: u64, marked: Option<u64>) -> Result<u64, StorageError> {
-    if let Some(len) = marked {
+fn tiered_len(t: &Tiering, base: u64, m: &Marker) -> Result<u64, StorageError> {
+    if let Some(len) = m.len {
         return Ok(len);
     }
-    let key = format!("{}/{}", t.prefix, seg_name(base, "log"));
-    match t.client.head(&key).map_err(|e| StorageError::Io(e.to_string()))? {
+    match t.client.head(&key(m.prefix(t), base, "log")).map_err(unavailable)? {
         Some((len, _)) => Ok(len),
-        None => Err(StorageError::CorruptedLog(format!("tiered segment {base} missing in S3"))),
+        None => Err(StorageError::Unavailable(format!("tiered segment {base} not found in S3"))),
     }
 }
 
@@ -109,12 +130,12 @@ fn download_segment(
     tiering: Option<&Tiering>,
 ) -> Result<Option<(File, u64)>, StorageError> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let Some((crc, marked)) = tiered_marker(dir, base) else {
+    let Some(marker) = tiered_marker(dir, base, tiering)? else {
         return Ok(None);
     };
     let t = tiering_of(base, tiering)?;
-    let len = tiered_len(t, base, marked)?;
-    let key = format!("{}/{}", t.prefix, seg_name(base, "log"));
+    let len = tiered_len(t, base, &marker)?;
+    let key = key(marker.prefix(t), base, "log");
     let tmp = dir.join(format!(
         "{}.{}-{}",
         seg_name(base, "log.download"),
@@ -132,13 +153,13 @@ fn download_segment(
         let chunk = t
             .client
             .get_range(&key, pos, end)
-            .map_err(|e| StorageError::Io(e.to_string()))?
-            .ok_or_else(|| StorageError::CorruptedLog(format!("tiered segment {base} missing in S3")))?;
+            .map_err(unavailable)?
+            .ok_or_else(|| missing_object(base))?;
         hasher.update(&chunk);
         file.write_all(&chunk)?;
         pos = end;
     }
-    if hasher.finalize() != crc {
+    if hasher.finalize() != marker.crc {
         return Err(StorageError::CorruptedLog(format!("tiered segment {base}: CRC32 mismatch")));
     }
     super::cold_cache::record_download(len);
@@ -147,11 +168,11 @@ fn download_segment(
 }
 
 /// The `.idx` of a tiered segment, from S3 (empty if it was never uploaded).
-fn fetch_tiered_index(t: &Tiering, base: u64) -> Result<Vec<(u64, u64)>, StorageError> {
+fn fetch_tiered_index(t: &Tiering, base: u64, m: &Marker) -> Result<Vec<(u64, u64)>, StorageError> {
     let bytes = t
         .client
-        .get(&format!("{}/{}", t.prefix, seg_name(base, "idx")))
-        .map_err(|e| StorageError::Io(e.to_string()))?
+        .get(&key(m.prefix(t), base, "idx"))
+        .map_err(unavailable)?
         .unwrap_or_default();
     Ok(offset_index::decode_all(&bytes, base))
 }
@@ -266,9 +287,10 @@ fn ensure_summary_from_s3(
     tiering: Option<&Tiering>,
 ) -> Option<SegmentSummary> {
     let t = tiering?;
+    let m = tiered_marker(dir, base, tiering).ok()??;
     let bytes = t
         .client
-        .get(&format!("{}/{}", t.prefix, seg_name(base, "sum")))
+        .get(&key(m.prefix(t), base, "sum"))
         .ok()??;
     let s = summary::decode(&bytes).ok()?;
     if s.base_offset != base || s.last_offset >= next_base {
@@ -319,32 +341,15 @@ fn ensure_summary(
     Ok(Some(s))
 }
 
-/// The local `.log` and `.s3` marker of a segment are gone: if S3 still
-/// has the object, recreate the marker (CRC32 from the object metadata).
-fn recover_tiered_marker(dir: &Path, base: u64, tiering: Option<&Tiering>) -> bool {
-    let Some(t) = tiering else {
-        return false;
-    };
-    let key = format!("{}/{}", t.prefix, seg_name(base, "log"));
-    let Ok(Some((len, headers))) = t.client.head(&key) else {
-        return false;
-    };
-    let Some(crc) = headers.get("x-amz-meta-crc32") else {
-        return false;
-    };
-    let marker = dir.join(seg_name(base, "s3"));
-    fs::write(&marker, format!("{crc} {len}")).is_ok() && sync_dir(dir).is_ok()
-}
-
-fn upload_summary(t: &Tiering, base: u64, s: &SegmentSummary) -> Result<(), StorageError> {
+fn upload_summary(t: &Tiering, base: u64, m: &Marker, s: &SegmentSummary) -> Result<(), StorageError> {
     let bytes = summary::encode(s)?;
     t.client
         .put(
-            &format!("{}/{}", t.prefix, seg_name(base, "sum")),
+            &key(m.prefix(t), base, "sum"),
             &bytes,
             &[("x-amz-meta-crc32", crc32fast::hash(&bytes).to_string())],
         )
-        .map_err(|e| StorageError::Io(e.to_string()))
+        .map_err(unavailable)
 }
 
 fn known_range(s: &SegmentSummary) -> LostRange {
@@ -363,6 +368,7 @@ fn known_range(s: &SegmentSummary) -> LostRange {
         aggregates_sample: sample,
         blocks_writes: false,
         accepted: false,
+        object_missing: false,
     }
 }
 
@@ -375,6 +381,7 @@ fn unknown_range(from: u64, to: u64) -> LostRange {
         aggregates_sample: vec![],
         blocks_writes: false,
         accepted: false,
+        object_missing: false,
     }
 }
 
@@ -414,6 +421,14 @@ fn read_retired(root: &Path) -> BTreeMap<String, u64> {
 fn write_retired(root: &Path, v: &BTreeMap<String, u64>) -> Result<(), StorageError> {
     let bytes = postcard::to_stdvec(v).map_err(|e| StorageError::Codec(e.to_string()))?;
     write_atomic(root, "retired_versions.bin", &bytes)
+}
+
+/// Best effort: a delete that cannot be recorded only leaves objects behind.
+fn schedule_deletes(root: &Path, doomed: &[Doomed]) {
+    let store = root.parent().unwrap_or(root);
+    if let Err(e) = tier_objects::schedule_deletes(store, doomed) {
+        tracing::warn!(dir = %root.display(), segments = doomed.len(), error = %e, "S3 deletes not recorded (objects left behind)");
+    }
 }
 
 fn remove_segment_files(dir: &Path, base: u64) {
@@ -563,6 +578,15 @@ pub struct ExchangeLog {
     summaries_pending: AtomicU64,
     /// First offset still stored (retention moves it forward).
     log_start: AtomicU64,
+    /// Segments whose cold compaction failed (e.g. no space for the copy).
+    compact_failed: Mutex<HashSet<u64>>,
+    /// The exchange was deleted (see [`Self::drop_objects`]).
+    dropped: AtomicBool,
+    /// Held to mark a segment as tiered, and to delete segments: an upload
+    /// that ends after its segment is gone is deleted from S3 instead.
+    marking: Mutex<()>,
+    /// Held while downloading a tiered segment, by segment base.
+    downloads: [Mutex<()>; 16],
 }
 
 impl Drop for ExchangeLog {
@@ -611,9 +635,24 @@ impl ExchangeLog {
             .filter(|&(_, next)| next <= log_start)
             .map(|(b, _)| b)
             .collect();
+        if let Some(t) = tiering {
+            let objects: Vec<Doomed> = doomed
+                .iter()
+                .filter_map(|&b| Some(Doomed::of(&tier_objects::read_marker(dir, b)?, b, t)))
+                .collect();
+            schedule_deletes(&root, &objects);
+        }
         for b in doomed {
             remove_segment_files(dir, b);
             files.remove(&b);
+        }
+        // A marker that cannot be read says nothing about S3: with the local
+        // segment still here, it is uploaded again.
+        for (&b, f) in files.iter_mut() {
+            if f.s3 && f.log && tier_objects::read_marker(dir, b).is_none() {
+                fs::remove_file(tier_objects::marker_path(dir, b))?;
+                f.s3 = false;
+            }
         }
 
         let agg_dir = root.join("aggregate_idx");
@@ -725,7 +764,11 @@ impl ExchangeLog {
                 }
             };
             let mut available = f.log || f.s3;
-            if !available && sum.is_some() && recover_tiered_marker(dir, base, tiering) {
+            if !available
+                && sum.is_some()
+                && let Some(t) = tiering
+                && matches!(rebuild_marker(dir, base, t), Ok(Some(_)))
+            {
                 tracing::warn!(dir = %dir.display(), base, "local copy of a tiered segment was lost: restored from S3");
                 available = true;
             }
@@ -828,7 +871,16 @@ impl ExchangeLog {
 
         // 4) Lost ranges: merge with what was persisted (blocks and
         //    acknowledgements survive restarts; restored segments drop out).
-        let lost = merge_lost(detected, load_lost(&root));
+        let persisted = load_lost(&root);
+        // An accepted loss in S3 is still accepted; one that was not is
+        // forgotten, and found again if the object did not come back.
+        detected.extend(
+            persisted
+                .iter()
+                .filter(|h| h.object_missing && h.accepted && closed.contains_key(&h.from))
+                .cloned(),
+        );
+        let lost = merge_lost(detected, persisted);
         save_lost(&root, &lost)?;
         for h in &lost {
             tracing::error!(dir = %dir.display(), from = h.from, to = h.to, summary_known = h.summary_known, blocks_writes = h.blocks_writes, accepted = h.accepted, "lost log range");
@@ -861,6 +913,10 @@ impl ExchangeLog {
                 generation: 0,
             }),
             agg_index,
+            compact_failed: Mutex::default(),
+            dropped: AtomicBool::new(false),
+            marking: Mutex::default(),
+            downloads: Default::default(),
             idempotency_window_ms: AtomicU64::new(window),
             pool: Mutex::new(LruCache::new(cap)),
             tunables: RwLock::new((cfg.segment_max_bytes, cfg.compression)),
@@ -901,10 +957,7 @@ impl ExchangeLog {
                 let local = fs::metadata(self.dir.join(seg_name(b, "log"))).map(|m| m.len()).ok();
                 // Tiered: the marker records "crc len".
                 let bytes = local.unwrap_or_else(|| {
-                    fs::read_to_string(self.dir.join(seg_name(b, "s3")))
-                        .ok()
-                        .and_then(|m| m.split_whitespace().nth(1).and_then(|v| v.parse().ok()))
-                        .unwrap_or(0)
+                    tier_objects::read_marker(&self.dir, b).and_then(|m| m.len).unwrap_or(0)
                 });
                 (b, end.saturating_sub(1), bytes)
             })
@@ -968,17 +1021,19 @@ impl ExchangeLog {
             super::cold_cache::forget(&(self.id, b));
         }
         drop(pool);
-        for &(b, _) in &victims {
-            let tiered = self.dir.join(seg_name(b, "s3")).exists();
-            remove_segment_files(&self.dir, b);
-            if tiered && let Some(t) = tiering {
-                for ext in ["log", "idx", "sum"] {
-                    if let Err(e) = t.client.delete(&format!("{}/{}", t.prefix, seg_name(b, ext))) {
-                        tracing::warn!(base = b, error = %e, "retention: S3 delete failed (object left behind)");
-                    }
-                }
-            }
+        let marking = self.marking.lock().unwrap();
+        // Recorded before the markers go: S3 may be down for the deletes.
+        if let Some(t) = tiering {
+            let objects: Vec<Doomed> = victims
+                .iter()
+                .filter_map(|&(b, _)| Some(Doomed::of(&tier_objects::read_marker(&self.dir, b)?, b, t)))
+                .collect();
+            schedule_deletes(&self.root, &objects);
         }
+        for &(b, _) in &victims {
+            remove_segment_files(&self.dir, b);
+        }
+        drop(marking);
         tracing::info!(dir = %self.dir.display(), segments = victims.len(), new_start, "retention: segments deleted");
         // The files are gone and the new start is recorded: a failure here
         // only leaves rows the next boot deletes (the marker stays behind).
@@ -1015,9 +1070,14 @@ impl ExchangeLog {
         write_log_start(&self.root, start)?;
         let log_path = self.dir.join(seg_name(start, "log"));
         let idx_path = self.dir.join(seg_name(start, "idx"));
+        let marking = self.marking.lock().unwrap();
+        // Only this replica starts over: objects under the old shared names
+        // may still be in use by the others.
+        self.doom_objects(false);
         for &b in &bases {
             remove_segment_files(&self.dir, b);
         }
+        drop(marking);
         let log = OpenOptions::new().create(true).read(true).append(true).open(&log_path)?;
         let idx = OpenOptions::new().create(true).append(true).open(&idx_path)?;
         sync_dir(&self.dir)?;
@@ -1048,6 +1108,57 @@ impl ExchangeLog {
             tracing::warn!(dir = %self.dir.display(), error = %e, "reset: aggregate index not cleared");
         }
         Ok(())
+    }
+
+    /// The exchange is being deleted: schedules the delete of every object it
+    /// has in S3. An upload in progress sees `dropped` and cleans up itself.
+    pub fn drop_objects(&self) {
+        self.dropped.store(true, Ordering::SeqCst);
+        let _marking = self.marking.lock().unwrap();
+        self.doom_objects(true);
+    }
+
+    /// Schedules the delete of the objects of every segment, those uploaded
+    /// but not marked yet included, and moves on to new keys. `shared`: also
+    /// those under the names of 0.3.1 and earlier.
+    fn doom_objects(&self, shared: bool) {
+        let Some(t) = self.cfg.tiering.as_deref() else { return };
+        let Ok(files) = list_segments(&self.dir) else { return };
+        // Only if it exists: a log that never uploaded has nothing to delete.
+        let own = self.root.join("tier_id").exists().then(|| tier_objects::own_prefix(&self.root, t).ok()).flatten();
+        let objects: Vec<Doomed> = files
+            .keys()
+            .filter_map(|&b| match tier_objects::read_marker(&self.dir, b) {
+                Some(m) => (shared || m.prefix.is_some()).then(|| Doomed::of(&m, b, t)),
+                None => Some(Doomed { prefix: own.clone()?, base: b, only_if: None }),
+            })
+            .collect();
+        schedule_deletes(&self.root, &objects);
+        tier_objects::renew_prefix(&self.root);
+    }
+
+    /// S3 answered that a tiered segment's object does not exist: records its
+    /// range as lost, so reads skip it and the health report shows it.
+    fn object_lost(&self, base: u64) -> StorageError {
+        let mut st = self.state.write().unwrap();
+        if let Some(h) = st.lost_at(base) {
+            return StorageError::DataLoss { from: h.from, to: h.to };
+        }
+        let mut h = match summary::read(&self.dir, base) {
+            Ok(Some(s)) => known_range(&s),
+            _ => unknown_range(base, st.segment_end(base).saturating_sub(1).max(base)),
+        };
+        h.object_missing = true;
+        let e = StorageError::DataLoss { from: h.from, to: h.to };
+        if !st.closed.contains_key(&base) {
+            return e; // retention deleted it during the read
+        }
+        tracing::error!(dir = %self.dir.display(), from = h.from, to = h.to, "tiered segment missing in S3: its events are lost");
+        st.lost.push(h);
+        if let Err(e) = save_lost(&self.root, &st.lost) {
+            tracing::warn!(dir = %self.dir.display(), error = %e, "lost range not recorded");
+        }
+        e
     }
 
     /// Retention's share of the index cleanup: the rows of the aggregates
@@ -1186,9 +1297,9 @@ impl ExchangeLog {
                 Ok(Some(s)) => {
                     self.agg_index.apply_summaries(&[&s], None, None)?;
                     if let Some(t) = self.cfg.tiering.as_deref()
-                        && self.dir.join(seg_name(base, "s3")).exists()
+                        && let Some(m) = tier_objects::read_marker(&self.dir, base)
                     {
-                        let _ = upload_summary(t, base, &s);
+                        let _ = upload_summary(t, base, &m, &s);
                     }
                     done += 1;
                     let _ = self.summaries_pending.try_update(
@@ -1430,13 +1541,29 @@ impl ExchangeLog {
                 .copied()
                 .filter(|b| !self.dir.join(seg_name(*b, "cold")).exists())
                 .filter(|b| self.dir.join(seg_name(*b, "log")).exists())
-                .take(max_segments)
                 .collect()
         };
         let mut done = 0;
         for base in candidates {
-            self.compact_segment(base, policy)?;
-            done += 1;
+            if done >= max_segments {
+                break;
+            }
+            match self.compact_segment(base, policy) {
+                Ok(()) => {
+                    self.compact_failed.lock().unwrap().remove(&base);
+                    done += 1;
+                }
+                // A damaged segment stays as it is, and local: the others go on.
+                Err(e @ StorageError::CorruptedLog(_)) => {
+                    tracing::error!(dir = %self.dir.display(), base, error = %e, "cold compaction: damaged segment skipped");
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(self.dir.join(seg_name(base, "log.compacting")));
+                    let _ = fs::remove_file(self.dir.join(seg_name(base, "idx.compacting")));
+                    self.compact_failed.lock().unwrap().insert(base);
+                    return Err(e);
+                }
+            }
         }
         Ok(done)
     }
@@ -1516,8 +1643,10 @@ impl ExchangeLog {
 
     /// Uploads old closed segments to S3. Safety protocol: the local copy is
     /// only removed after the remote object is verified (size + CRC32 in
-    /// `x-amz-meta-crc32`); then a durable `{base}.s3` marker is written.
-    /// Segments that must be cold-compacted first are skipped until they are.
+    /// `x-amz-meta-crc32`) and a durable `{base}.s3` marker is written.
+    /// Segments that must be cold-compacted first are skipped until they
+    /// are, unless that failed for lack of space: then they go as they are,
+    /// because uploading them is what frees the disk.
     pub fn tier_segments(&self, max_segments: usize) -> Result<usize, StorageError> {
         let Some(t) = self.cfg.tiering.clone() else {
             return Ok(0);
@@ -1527,12 +1656,11 @@ impl ExchangeLog {
         let eligible = closed.len().saturating_sub(t.keep_local);
         let mut done = 0;
         for &base in &closed[..eligible] {
-            if done >= max_segments {
+            if done >= max_segments || self.dropped.load(Ordering::SeqCst) {
                 break;
             }
             let log_path = self.dir.join(seg_name(base, "log"));
-            let marker = self.dir.join(seg_name(base, "s3"));
-            if marker.exists() {
+            if tier_objects::read_marker(&self.dir, base).is_some() {
                 // Already tiered: evict a hydrated copy that is no longer in use.
                 if log_path.exists() && !self.pool.lock().unwrap().contains(&base) {
                     let _ = fs::remove_file(&log_path);
@@ -1540,68 +1668,96 @@ impl ExchangeLog {
                 }
                 continue;
             }
-            if wants_cold && !self.dir.join(seg_name(base, "cold")).exists() {
+            if !log_path.exists() {
+                continue; // unreadable marker: rebuilt when the segment is read
+            }
+            if wants_cold
+                && !self.dir.join(seg_name(base, "cold")).exists()
+                && !self.compact_failed.lock().unwrap().contains(&base)
+            {
                 continue;
             }
-            let log = fs::read(&log_path)?;
-            let idx = fs::read(self.dir.join(seg_name(base, "idx"))).unwrap_or_default();
-            let crc = crc32fast::hash(&log);
-            // The summary stays local (and goes to S3 too): it is what lets
-            // the broker boot without ever downloading this segment.
-            let end = self.state.read().unwrap().segment_end(base);
-            let seg_summary = ensure_summary(&self.dir, base, end, None, self.cfg.max_batch_raw_bytes)?
-                .ok_or_else(|| StorageError::CorruptedLog(format!("segment {base} is empty")))?;
-            let sum_bytes = summary::encode(&seg_summary)?;
-            for (ext, bytes, sum) in [
-                ("log", &log, crc),
-                ("idx", &idx, crc32fast::hash(&idx)),
-                ("sum", &sum_bytes, crc32fast::hash(&sum_bytes)),
-            ] {
-                let key = format!("{}/{}", t.prefix, seg_name(base, ext));
-                let present = t
-                    .client
-                    .head(&key)
-                    .map_err(|e| StorageError::Io(e.to_string()))?;
-                let same = present.as_ref().is_some_and(|(len, h)| {
-                    *len == bytes.len() as u64
-                        && h.get("x-amz-meta-crc32") == Some(&sum.to_string())
-                });
-                if !same {
-                    t.client
-                        .put(&key, bytes, &[("x-amz-meta-crc32", sum.to_string())])
-                        .map_err(|e| StorageError::Io(e.to_string()))?;
+            match self.tier_segment(&t, base, &log_path) {
+                Ok(()) => done += 1,
+                Err(e @ StorageError::CorruptedLog(_)) => {
+                    tracing::error!(dir = %self.dir.display(), base, error = %e, "S3 tiering: damaged segment skipped");
                 }
-                // Verify the remote copy before touching the local one.
-                match t
-                    .client
-                    .head(&key)
-                    .map_err(|e| StorageError::Io(e.to_string()))?
-                {
-                    Some((len, h))
-                        if len == bytes.len() as u64
-                            && h.get("x-amz-meta-crc32") == Some(&sum.to_string()) => {}
-                    other => {
-                        return Err(StorageError::Io(format!(
-                            "S3 verification failed for {key}: {:?}",
-                            other.map(|(l, _)| l)
-                        )));
-                    }
-                }
+                // Retention or a delete took the segment meanwhile.
+                Err(_) if !log_path.exists() => continue,
+                Err(e) => return Err(e),
             }
-            {
-                let mut f = File::create(&marker)?;
-                f.write_all(format!("{crc} {}", log.len()).as_bytes())?;
-                f.sync_all()?;
-            }
-            sync_dir(&self.dir)?;
-            self.pool.lock().unwrap().pop(&base);
-            fs::remove_file(&log_path)?;
-            let _ = fs::remove_file(self.dir.join(seg_name(base, "idx")));
-            sync_dir(&self.dir)?;
-            tracing::info!(dir = %self.dir.display(), base, bytes = log.len(), "segment tiered to S3");
-            done += 1;
         }
         Ok(done)
+    }
+
+    fn tier_segment(&self, t: &Tiering, base: u64, log_path: &Path) -> Result<(), StorageError> {
+        let log = fs::read(log_path)?;
+        let idx = fs::read(self.dir.join(seg_name(base, "idx"))).unwrap_or_default();
+        let crc = crc32fast::hash(&log);
+        // The summary stays local (and goes to S3 too): it is what lets
+        // the broker boot without ever downloading this segment.
+        let end = self.state.read().unwrap().segment_end(base);
+        let seg_summary = ensure_summary(&self.dir, base, end, None, self.cfg.max_batch_raw_bytes)?
+            .ok_or_else(|| StorageError::CorruptedLog(format!("segment {base} is empty")))?;
+        let sum_bytes = summary::encode(&seg_summary)?;
+        let prefix = self.object_prefix(t, base)?;
+        for (ext, bytes, sum) in [
+            ("log", &log, crc),
+            ("idx", &idx, crc32fast::hash(&idx)),
+            ("sum", &sum_bytes, crc32fast::hash(&sum_bytes)),
+        ] {
+            if bytes.is_empty() {
+                continue; // no local `.idx`: readers scan the log instead
+            }
+            let key = key(&prefix, base, ext);
+            let len = bytes.len() as u64;
+            if t.client.holds(&key, len, sum).map_err(unavailable)? {
+                continue; // uploaded before a crash or an outage
+            }
+            t.client
+                .put(&key, bytes, &[("x-amz-meta-crc32", sum.to_string())])
+                .map_err(unavailable)?;
+            // Verify the remote copy before touching the local one.
+            if !t.client.holds(&key, len, sum).map_err(unavailable)? {
+                return Err(StorageError::Unavailable(format!("S3 verification failed for {key}")));
+            }
+        }
+        let _marking = self.marking.lock().unwrap();
+        // Deleted during the upload, by retention, a reset (which renews the
+        // prefix) or the end of the exchange: the objects have no owner.
+        let gone = self.dropped.load(Ordering::SeqCst)
+            || !log_path.exists()
+            || !self.state.read().unwrap().closed.contains_key(&base)
+            || !tier_objects::is_own_prefix(&self.root, &prefix);
+        if gone {
+            schedule_deletes(&self.root, &[Doomed { prefix, base, only_if: None }]);
+            return Ok(());
+        }
+        let marker = Marker { crc, len: Some(log.len() as u64), prefix: Some(prefix) };
+        self.with_space(base, || tier_objects::write_marker(&self.dir, base, &marker))?;
+        self.pool.lock().unwrap().pop(&base);
+        fs::remove_file(log_path)?;
+        let _ = fs::remove_file(self.dir.join(seg_name(base, "idx")));
+        sync_dir(&self.dir)?;
+        tracing::info!(dir = %self.dir.display(), base, bytes = log.len(), "segment tiered to S3");
+        Ok(())
+    }
+
+    fn object_prefix(&self, t: &Tiering, base: u64) -> Result<String, StorageError> {
+        Ok(self.with_space(base, || tier_objects::own_prefix(&self.root, t))?)
+    }
+
+    /// Runs a small write needed to tier `base`. On a full disk it makes room
+    /// with the segment's `.idx`, which is rebuilt from the log when missing:
+    /// otherwise the upload that frees the disk could never finish.
+    fn with_space<T>(&self, base: u64, f: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+        f().or_else(|e| {
+            if e.kind() != std::io::ErrorKind::StorageFull {
+                return Err(e);
+            }
+            fs::remove_file(self.dir.join(seg_name(base, "idx")))?;
+            f()
+        })
     }
 
     pub fn segment_count(&self) -> usize {
@@ -1806,13 +1962,24 @@ impl ExchangeLog {
             return Ok(Some(r));
         }
         let tiering = self.cfg.tiering.as_deref();
-        let Some((file, len)) = download_segment(&self.dir, base, tiering)? else {
-            return Ok(None);
+        // One download per segment: readers waiting for the same one share it.
+        let _one = self.downloads[base as usize % self.downloads.len()].lock().unwrap();
+        if let Some(r) = super::cold_cache::get(&key) {
+            return Ok(Some(r));
+        }
+        let (file, len) = match download_segment(&self.dir, base, tiering) {
+            Ok(Some(f)) => f,
+            Ok(None) => return Ok(None),
+            Err(StorageError::DataLoss { .. }) => return Err(self.object_lost(base)),
+            Err(e) => return Err(e),
         };
         let t = tiering_of(base, tiering)?;
         let index = match super::cold_cache::index(&key) {
             Some(i) => i.as_ref().clone(),
-            None => fetch_tiered_index(t, base)?,
+            None => match tier_objects::read_marker(&self.dir, base) {
+                Some(m) => fetch_tiered_index(t, base, &m)?,
+                None => Vec::new(),
+            },
         };
         let index = index_or_scan(&file, len, index, self.cfg.max_batch_raw_bytes)?;
         let reader = Arc::new(SegmentReader { file, len, index });
@@ -1856,24 +2023,28 @@ impl ExchangeLog {
         limit: usize,
         out: &mut Vec<StoredEvent>,
     ) -> Result<bool, StorageError> {
-        let key = (self.id, base);
-        let t = tiering_of(base, self.cfg.tiering.as_deref())?;
-        let index = match super::cold_cache::index(&key) {
+        let cache_key = (self.id, base);
+        let tiering = self.cfg.tiering.as_deref();
+        let t = tiering_of(base, tiering)?;
+        let marker = match tiered_marker(&self.dir, base, tiering) {
+            Ok(Some(m)) => m,
+            Ok(None) => return Ok(false),
+            Err(StorageError::DataLoss { .. }) => return Err(self.object_lost(base)),
+            Err(e) => return Err(e),
+        };
+        let index = match super::cold_cache::index(&cache_key) {
             Some(i) => i,
             None => {
-                let i = fetch_tiered_index(t, base)?;
+                let i = fetch_tiered_index(t, base, &marker)?;
                 if i.is_empty() {
                     return Ok(false);
                 }
                 let i = Arc::new(i);
-                super::cold_cache::insert_index(key, i.clone());
+                super::cold_cache::insert_index(cache_key, i.clone());
                 i
             }
         };
-        let Some((_, marked)) = tiered_marker(&self.dir, base) else {
-            return Ok(false);
-        };
-        let seg_len = tiered_len(t, base, marked)?;
+        let seg_len = tiered_len(t, base, &marker)?;
         let first = offset_index::locate(&index, *cursor);
         let last = (first + (limit - out.len())).min(index.len());
         let start = index[first].1;
@@ -1881,9 +2052,9 @@ impl ExchangeLog {
         super::cold_cache::throttle().consume_blocking(end - start);
         let bytes = t
             .client
-            .get_range(&format!("{}/{}", t.prefix, seg_name(base, "log")), start, end)
-            .map_err(|e| StorageError::Io(e.to_string()))?
-            .ok_or_else(|| StorageError::CorruptedLog(format!("tiered segment {base} missing in S3")))?;
+            .get_range(&key(marker.prefix(t), base, "log"), start, end)
+            .map_err(unavailable)?
+            .ok_or_else(|| self.object_lost(base))?;
         super::cold_cache::record_range_read(bytes.len() as u64);
         let buf = master_log::RangeBuf { start, bytes };
         read_entries((self.id, generation), &buf, end, &index[first..last], cursor, limit, out, self.cfg.max_batch_raw_bytes)?;
@@ -1926,6 +2097,9 @@ impl ExchangeLog {
                 }),
                 Err(e) => Err(e),
             });
+            if matches!(out.last(), Some(Err(StorageError::Unavailable(_)))) {
+                break; // the rest would wait for S3 one by one
+            }
         }
         out
     }
@@ -1983,6 +2157,15 @@ impl ExchangeLog {
     /// Reads up to `limit` events with offset `>= from`.
     pub fn read_from(&self, from: u64, limit: usize) -> Result<Vec<StoredEvent>, StorageError> {
         let mut out = Vec::new();
+        match self.read_into(from, limit, &mut out) {
+            // What was read before the error is good: hand it back. The next
+            // read starts at the problem and reports it.
+            Err(e) if out.is_empty() => Err(e),
+            _ => Ok(out),
+        }
+    }
+
+    fn read_into(&self, from: u64, limit: usize, out: &mut Vec<StoredEvent>) -> Result<(), StorageError> {
         let mut cursor = from.max(1);
         let max_raw = self.cfg.max_batch_raw_bytes;
         while out.len() < limit {
@@ -1995,14 +2178,10 @@ impl ExchangeLog {
                     cursor = h.to + 1;
                     continue;
                 }
-                // Hand back what precedes the hole; the next read reports it.
-                if out.is_empty() {
-                    return Err(StorageError::DataLoss {
-                        from: h.from,
-                        to: h.to,
-                    });
-                }
-                break;
+                return Err(StorageError::DataLoss {
+                    from: h.from,
+                    to: h.to,
+                });
             }
             if cursor >= st.active_base {
                 let i = offset_index::locate(&st.active_index, cursor);
@@ -2021,7 +2200,7 @@ impl ExchangeLog {
                     break;
                 }
                 let before = out.len();
-                read_entries((self.id, generation), file.as_ref(), len, &entries, &mut cursor, limit, &mut out, max_raw)?;
+                read_entries((self.id, generation), file.as_ref(), len, &entries, &mut cursor, limit, out, max_raw)?;
                 if out.len() == before {
                     break;
                 }
@@ -2044,7 +2223,7 @@ impl ExchangeLog {
                     continue;
                 }
                 if self.wants_range_read(base, limit - out.len())
-                    && self.range_read(base, next_base, generation, &mut cursor, limit, &mut out)?
+                    && self.range_read(base, next_base, generation, &mut cursor, limit, out)?
                 {
                     continue;
                 }
@@ -2060,7 +2239,7 @@ impl ExchangeLog {
                     &entries,
                     &mut cursor,
                     limit,
-                    &mut out,
+                    out,
                     max_raw,
                 )?;
                 if out.len() < limit {
@@ -2068,7 +2247,7 @@ impl ExchangeLog {
                 }
             }
         }
-        Ok(out)
+        Ok(())
     }
 }
 

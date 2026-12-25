@@ -23,7 +23,7 @@ mod convert;
 
 use crate::config::Config;
 use crate::core::BrokerRef;
-use crate::core::api::{DELIVERY_BATCH, take_deliveries};
+use crate::core::api::{DELIVERY_BATCH, read_deliveries, take_deliveries};
 use crate::core::command::{
     ConnectionId, ConsumerId, ConsumerSpec, CoreCommand, CoreReply, Delivery, ExchangeKind,
     ExchangeSpec, LockToken, OutboundEvent, PublishReceipt, PublishRequest, QueueSpec,
@@ -1294,12 +1294,11 @@ impl Conn {
         if batch.is_empty() {
             return self.on_control(pending.remove(0)).await;
         }
-        let events = self.broker.read_events(&batch).await;
-        let mut batch = batch.into_iter();
-        for (event, d) in events.into_iter().zip(batch.by_ref()) {
+        let (read, rest) = read_deliveries(&self.broker, batch).await;
+        for (d, event) in read {
             self.deliver(d, event.unwrap_or_default()).await?;
         }
-        pending.splice(0..0, batch.map(OutboundEvent::Deliver));
+        pending.splice(0..0, rest.into_iter().map(OutboundEvent::Deliver));
         Ok(())
     }
 

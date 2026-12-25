@@ -82,6 +82,10 @@
 <td><code>degraded</code>: versions are preserved by the summary, writes continue; reads in the hole answer <code>DATA_LOSS</code></td>
 </tr>
 <tr>
+<td>Object missing from the bucket</td>
+<td>Found when the segment is read: <code>degraded</code>, with <code>object_missing</code> in the report; its events are skipped, the rest is delivered</td>
+</tr>
+<tr>
 <td>Segment and summary lost</td>
 <td><code>degraded</code> if the aggregate index covers the hole; otherwise <code>writes_blocked</code> until an operator decides</td>
 </tr>
@@ -95,7 +99,7 @@ curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </spa
 
 <p>The first shows the state and the lost ranges. The second is the operator saying "I know, move on": reads skip the range and writes are unblocked. The state is saved in <code>lost_ranges.json</code> and survives restarts. Queues positioned in a hole skip the missing events with an error in the log, so they do not block boot or the rest of the delivery.</p>
 <h2 id="in-a-cluster">In a cluster<a class="anchor" href="#in-a-cluster" title="Permanent link">#</a></h2>
-<p>A replica with a hole does not need any of this: it asks to be removed, wipes its copy and comes back with a fresh snapshot from the others (see <a href="membership.html">Membership and resync</a>).</p>
+<p>A replica with a hole does not need any of this: it asks to be removed, wipes its copy and comes back with a fresh snapshot from the others (see <a href="membership.html">Membership and resync</a>). An object missing from S3 does not start this: with a wrong bucket in the configuration, every replica would wipe itself.</p>
 <p>Metrics: <code>broker_exchange_lost_ranges</code>, <code>broker_exchange_writes_blocked</code>, <code>broker_exchange_summaries_pending</code>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/integrity.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="backup.html"><span>Previous</span>Backup and restore</a><a class="next" href="kubernetes.html"><span>Next</span>Kubernetes</a></nav>

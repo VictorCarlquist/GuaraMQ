@@ -10,19 +10,60 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Limit for connecting, over every address of the endpoint.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest silence accepted while waiting for a response.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Same for an upload: the server stores the object before it answers.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// After a timeout, requests fail at once for this long: each caller waiting
+/// for its own timeout would hold a read permit (or the boot) for nothing.
+const PAUSE_AFTER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Milliseconds since the first use (a monotonic clock that fits an atomic).
+fn mono_ms() -> u64 {
+    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    START.elapsed().as_millis() as u64
+}
+
+fn is_timeout(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
+}
+
+fn connect(endpoint: &str) -> std::io::Result<TcpStream> {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, format!("{endpoint}: no address"));
+    for addr in endpoint.to_socket_addrs()? {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&addr, left.min(CONNECT_TIMEOUT / 2)) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
 
 #[derive(Clone, Debug)]
 pub struct S3Config {
     /// `host:port` of the S3-compatible endpoint.
     pub endpoint: String,
     /// TLS client configuration for `https://` endpoints.
-    pub tls: Option<std::sync::Arc<tokio_rustls::rustls::ClientConfig>>,
+    pub tls: Option<Arc<tokio_rustls::rustls::ClientConfig>>,
     pub bucket: String,
     pub region: String,
     pub access_key: String,
     pub secret_key: String,
+    /// No request before this instant ([`mono_ms`]); shared by every clone,
+    /// so by all the exchanges of the broker.
+    paused_until: Arc<AtomicU64>,
 }
 
 impl S3Config {
@@ -66,6 +107,7 @@ impl S3Config {
             region: region.to_string(),
             access_key: access_key.to_string(),
             secret_key: secret_key.to_string(),
+            paused_until: Arc::default(),
         })
     }
 }
@@ -221,6 +263,11 @@ fn read_chunked(r: &mut impl BufRead, body: &mut Vec<u8>) -> std::io::Result<()>
     }
 }
 
+/// A 404 whose error code is about the object.
+fn no_such_key(r: &Response) -> bool {
+    String::from_utf8_lossy(&r.body).contains("NoSuchKey")
+}
+
 trait ReadWrite: Read + Write + Send {}
 impl<T: Read + Write + Send> ReadWrite for T {}
 
@@ -234,6 +281,24 @@ impl S3Client {
     }
 
     fn request(
+        &self,
+        method: &str,
+        key: &str,
+        body: &[u8],
+        extra: &[(&str, String)],
+    ) -> std::io::Result<Response> {
+        if mono_ms() < self.cfg.paused_until.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("S3 did not answer in time; waiting before trying again"));
+        }
+        let r = self.send(method, key, body, extra);
+        if r.as_ref().is_err_and(is_timeout) {
+            let until = mono_ms() + PAUSE_AFTER_TIMEOUT.as_millis() as u64;
+            self.cfg.paused_until.store(until, Ordering::Relaxed);
+        }
+        r
+    }
+
+    fn send(
         &self,
         method: &str,
         key: &str,
@@ -284,9 +349,10 @@ impl S3Client {
             self.cfg.access_key
         );
 
-        let tcp = TcpStream::connect(&self.cfg.endpoint)?;
-        tcp.set_read_timeout(Some(Duration::from_secs(60)))?;
-        tcp.set_write_timeout(Some(Duration::from_secs(60)))?;
+        let tcp = connect(&self.cfg.endpoint)?;
+        let silence = if method == "PUT" && !key.is_empty() { UPLOAD_TIMEOUT } else { READ_TIMEOUT };
+        tcp.set_read_timeout(Some(silence))?;
+        tcp.set_write_timeout(Some(silence))?;
         let mut s: Box<dyn ReadWrite> = match &self.cfg.tls {
             None => Box::new(tcp),
             Some(cfg) => {
@@ -328,7 +394,7 @@ impl S3Client {
                 )))
             }
         }
-        let r = self.request("PUT", "", b"", &[])?;
+        let r = self.request("PUT", "", self.create_bucket_body().as_bytes(), &[])?;
         match r.status {
             // 409: created by someone else in the meantime.
             200 | 409 => Ok(()),
@@ -340,9 +406,27 @@ impl S3Client {
         }
     }
 
+    /// AWS creates a bucket outside `us-east-1` only if the request names its
+    /// Region. `auto` is not a Region (Google Cloud Storage, R2).
+    fn create_bucket_body(&self) -> String {
+        match self.cfg.region.as_str() {
+            "" | "us-east-1" | "auto" => String::new(),
+            region => format!(
+                "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+                 <LocationConstraint>{region}</LocationConstraint></CreateBucketConfiguration>"
+            ),
+        }
+    }
+
+    /// Uploads an object. If the bucket turns out to be missing (S3 was down
+    /// at startup), it is created first.
     pub fn put(&self, key: &str, body: &[u8], meta: &[(&str, String)]) -> std::io::Result<()> {
         let extra: Vec<(&str, String)> = meta.to_vec();
-        let r = self.request("PUT", key, body, &extra)?;
+        let mut r = self.request("PUT", key, body, &extra)?;
+        if r.status == 404 {
+            self.ensure_bucket()?;
+            r = self.request("PUT", key, body, &extra)?;
+        }
         if r.status == 200 {
             Ok(())
         } else {
@@ -370,6 +454,19 @@ impl S3Client {
         }
     }
 
+    /// Whether `key` holds `len` bytes uploaded with this CRC32. On AWS a key
+    /// without `s3:ListBucket` gets 403, not 404, for a missing object: that
+    /// is `false` too, and an upload that is really refused says so itself.
+    pub fn holds(&self, key: &str, len: u64, crc: u32) -> std::io::Result<bool> {
+        let r = self.request("HEAD", key, b"", &[])?;
+        match r.status {
+            200 => Ok(r.headers.get("content-length").and_then(|v| v.parse().ok()) == Some(len)
+                && r.headers.get("x-amz-meta-crc32") == Some(&crc.to_string())),
+            403 | 404 => Ok(false),
+            s => Err(std::io::Error::other(format!("HEAD {key}: HTTP {s}"))),
+        }
+    }
+
     /// Deletes an object (a missing object is not an error).
     pub fn delete(&self, key: &str) -> std::io::Result<()> {
         let r = self.request("DELETE", key, b"", &[])?;
@@ -381,6 +478,8 @@ impl S3Client {
 
     /// Bytes `[start, end)` of an object (HTTP `Range`). A server that
     /// ignores the header answers 200 with the whole object, which is sliced.
+    /// `None` only if S3 says that this object does not exist: a 404 for the
+    /// bucket is an error, the objects may be fine.
     pub fn get_range(&self, key: &str, start: u64, end: u64) -> std::io::Result<Option<Vec<u8>>> {
         if end <= start {
             return Ok(Some(Vec::new()));
@@ -390,7 +489,7 @@ impl S3Client {
         match r.status {
             206 if r.body.len() == want => Ok(Some(r.body)),
             200 if r.body.len() as u64 >= end => Ok(Some(r.body[start as usize..end as usize].to_vec())),
-            404 => Ok(None),
+            404 if no_such_key(&r) => Ok(None),
             s => Err(std::io::Error::other(format!(
                 "GET {key} bytes {start}-{}: HTTP {s}, {} bytes",
                 end - 1,
@@ -403,7 +502,7 @@ impl S3Client {
         let r = self.request("GET", key, b"", &[])?;
         match r.status {
             200 => Ok(Some(r.body)),
-            404 => Ok(None),
+            404 if no_such_key(&r) => Ok(None),
             s => Err(std::io::Error::other(format!("GET {key}: HTTP {s}"))),
         }
     }
@@ -524,7 +623,7 @@ mod tests {
 
     /// Plain-HTTP fake server: answers request `i` with `responses[i]` and
     /// records each one as `"METHOD /path"`.
-    fn scripted_s3(responses: Vec<&'static str>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    fn scripted_s3(responses: Vec<&'static str>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -581,6 +680,51 @@ mod tests {
             "HTTP/1.1 409 Conflict\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
         ]);
         client(&url).ensure_bucket().unwrap();
+    }
+
+    const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+
+    #[test]
+    fn create_bucket_names_the_region_only_where_it_is_needed() {
+        let body = |region: &str| {
+            S3Client::new(S3Config::new("http://h", "b", region, "k", "s").unwrap()).create_bucket_body()
+        };
+        for r in ["", "us-east-1", "auto"] {
+            assert_eq!(body(r), "");
+        }
+        assert!(body("us-east-2").contains("<LocationConstraint>us-east-2</LocationConstraint>"));
+    }
+
+    #[test]
+    fn an_upload_creates_the_missing_bucket() {
+        let (url, seen) = scripted_s3(vec![NOT_FOUND, NOT_FOUND, OK_EMPTY, OK_EMPTY]);
+        client(&url).put("x/seg.log", b"hello", &[]).unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["PUT /b/x/seg.log", "HEAD /b", "PUT /b", "PUT /b/x/seg.log"]);
+    }
+
+    #[test]
+    fn only_a_missing_key_counts_as_a_missing_object() {
+        let (url, _) = scripted_s3(vec![
+            "HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n<Error><Code>NoSuchKey</Code></Error>",
+            "HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n<Error><Code>NoSuchBucket</Code></Error>",
+            "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        ]);
+        let c = client(&url);
+        assert!(c.get_range("k", 0, 1).unwrap().is_none());
+        assert!(c.get_range("k", 0, 1).is_err(), "the bucket is gone, not the object");
+        assert!(!c.holds("k", 1, 1).unwrap(), "403: missing, for a key that cannot list");
+    }
+
+    #[test]
+    fn a_silent_server_times_out_once_and_then_pauses() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = client(&format!("http://127.0.0.1:{}", l.local_addr().unwrap().port()));
+        let t = Instant::now();
+        assert!(c.head("k").is_err());
+        assert!(t.elapsed() < READ_TIMEOUT + Duration::from_secs(3), "{:?}", t.elapsed());
+        let t = Instant::now();
+        assert!(c.head("k").is_err());
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     }
 
     #[test]

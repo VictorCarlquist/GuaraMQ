@@ -663,6 +663,7 @@ pub async fn serve(from: NodeId, stream: TcpStream, slots: Vec<Arc<GroupSlot>>) 
                     }
                     // Deliveries flow back with their event (read from this
                     // leader's applied log).
+                    let reader: crate::core::api::BrokerRef = Arc::new(b.clone());
                     let mut pending = Vec::new();
                     while rx.recv_many(&mut pending, DELIVERY_BATCH).await > 0 {
                         while !pending.is_empty() {
@@ -675,15 +676,14 @@ pub async fn serve(from: NodeId, stream: TcpStream, slots: Vec<Arc<GroupSlot>>) 
                                 let _ = out.send(msg).await;
                                 return;
                             }
-                            let events = crate::core::BrokerApi::read_events(&b, &batch).await;
-                            let mut batch = batch.into_iter();
-                            for (event, delivery) in events.into_iter().zip(batch.by_ref()) {
+                            let (read, rest) = crate::core::api::read_deliveries(&reader, batch).await;
+                            for (delivery, event) in read {
                                 let event = event.ok().flatten();
                                 if out.send(BusMsg::Deliver { sub, delivery, event }).await.is_err() {
                                     return;
                                 }
                             }
-                            pending.splice(0..0, batch.map(OutboundEvent::Deliver));
+                            pending.splice(0..0, rest.into_iter().map(OutboundEvent::Deliver));
                         }
                     }
                 });
