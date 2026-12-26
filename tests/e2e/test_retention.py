@@ -499,3 +499,110 @@ def test_a_replica_joins_after_everything_expired():
         assert log_view(victim, x)["head"] == 106
     finally:
         c.close()
+
+
+SIZED = {"x-storage-backend": "embedded_kv", "x-retention-bytes": 8000}
+
+
+def size_limit_by_event(b, x, queue, args, forced=False):
+    """`x-retention-bytes` on a backend that deletes events, not segments."""
+    from test_raft import connect_retry
+    c = connect_retry(b)
+    ch = c.channel()
+    ch.confirm_delivery()
+    ch.exchange_declare(x, "direct", durable=True, arguments={**args, "x-retention-force": forced})
+    ch.queue_declare(queue, durable=True)
+    ch.queue_bind(queue, x, "k")
+    fill(ch, x, 100)
+    if not forced:
+        assert len(drain(ch, queue, 30, timeout=15)) == 30
+        wait_start(b, x, lambda s: s == 31)
+        time.sleep(1)
+        assert log_view(b, x)["log_start"] == 31, "event 31 is still pending"
+        assert len(drain(ch, queue, 70, timeout=15)) == 70
+    # An event takes 160 bytes and its metadata: at most 50 fit, and no fewer
+    # than 15 are left.
+    start, v = 0, wait_start(b, x, lambda s: s > 50)
+    while v["log_start"] != start:  # passes also ran while it was being filled
+        start = v["log_start"]
+        time.sleep(1)
+        v = log_view(b, x, limit=500)
+    assert v["log_start"] == start <= 86 and [e["offset"] for e in v["events"]] == list(range(start, 101)), v
+    if forced:
+        got = drain(ch, queue, 101 - start, timeout=15)
+        assert sorted(m[1].headers["x-global-offset"] for m in got) == list(range(start, 101))
+    # What comes later pushes out as much, and versions go on.
+    fill(ch, x, 10, "later")
+    publish(ch, x, "k", b"e", agg="e0", expected=1)
+    assert len(drain(ch, queue, 11, timeout=15)) == 11
+    v = wait_start(b, x, lambda s: s > start + 5)
+    assert v["head"] == 111 and v["log_start"] <= start + 15, (start, v)
+    c.close()
+    return v["log_start"]
+
+
+@pytest.mark.parametrize("forced", [False, True], ids=["safe", "forced"])
+def test_size_limit_on_embedded_kv(make_broker, forced):
+    """#132"""
+    b = make_broker(*FAST)
+    start = size_limit_by_event(b, "ret.kv", "q", SIZED, forced)
+    b.restart()  # the size is added up again
+    time.sleep(1)
+    assert log_view(b, "ret.kv")["log_start"] == start
+    c = b.connect()
+    ch = c.channel()
+    ch.confirm_delivery()
+    # A limit smaller than an event keeps the newest one.
+    status, body = b.http("/admin/exchanges/ret.kv/config", "PATCH", {"x-retention-bytes": 1})
+    assert status == 200, body
+    assert [e["offset"] for e in wait_start(b, "ret.kv", lambda s: s == 111)["events"]] == [111]
+    time.sleep(1)
+    assert log_view(b, "ret.kv")["log_start"] == 111
+    # Deleted and declared again: nothing is remembered from the old one.
+    ch.exchange_delete("ret.kv")
+    ch.exchange_declare("ret.kv", "direct", durable=True, arguments=SIZED)
+    fill(ch, "ret.kv", 20)
+    time.sleep(1)
+    assert log_view(b, "ret.kv")["log_start"] == 1
+    c.close()
+
+
+def test_size_limit_on_embedded_kv_multi_raft():
+    from test_multi_raft import MultiCluster
+    c = MultiCluster(3, extra=FAST)
+    try:
+        leader = c.leaders()[1]
+        tag = c.tag_for(leader, 1)
+        x = f"{{{tag}}}.kv"
+        start = size_limit_by_event(leader, x, f"{{{tag}}}.q", SIZED)
+        for n in c.nodes:
+            assert wait_start(n, x, lambda s: s == start)["head"] == 111
+    finally:
+        c.close()
+
+
+@pytest.mark.parametrize("forced", [False, True], ids=["safe", "forced"])
+def test_size_limit_on_postgres(forced):
+    from test_cluster_pg import Cluster, pg_available
+    from test_raft import connect_retry
+    if not pg_available():
+        pytest.skip("PostgreSQL container not available")
+    c = Cluster(3, extra=FAST)
+    try:
+        leader, _ = c.leader()
+        args = {"x-storage-backend": "postgres", "x-retention-bytes": 8000}
+        start = size_limit_by_event(leader, "ret.pg", "q", args, forced)
+        # The next leader adds up the size on its own.
+        leader.kill()
+        leader, _ = c.leader(exclude=(leader,))
+        conn = connect_retry(leader)
+        ch = conn.channel()
+        ch.confirm_delivery()
+        fill(ch, "ret.pg", 40, "after")
+        assert len(drain(ch, "q", 40, timeout=15)) == 40
+        v = wait_start(leader, "ret.pg", lambda s: s > start + 30)
+        time.sleep(1)
+        assert v["head"] == 151 and log_view(leader, "ret.pg")["log_start"] <= start + 45, (start, v)
+        conn.close()
+    finally:
+        c.close()

@@ -329,9 +329,27 @@ pub trait EventLogStore: Send + Sync {
     }
 
     /// `(first offset, last offset, bytes)` of each stored unit (segment),
-    /// oldest first — used by size-based retention. Empty if unknown.
+    /// oldest first. Empty if the connector has no such units.
     async fn segment_sizes(&self, _exchange: &str) -> Result<Vec<(u64, u64, u64)>, StorageError> {
         Ok(vec![])
+    }
+
+    /// Size-based retention: the first offset to keep so that the log fits
+    /// in `max` bytes, or the log start if it already does. The newest unit
+    /// (segment or event) stays, whatever its size. The search stops at
+    /// `until`, past which the caller will not delete anyway.
+    async fn first_within_size(&self, exchange: &str, max: u64, until: u64) -> Result<u64, StorageError> {
+        let sizes = self.segment_sizes(exchange).await?;
+        let mut total: u64 = sizes.iter().map(|(_, _, b)| b).sum();
+        let mut keep = self.log_start(exchange).await?;
+        for (_, last, b) in sizes.iter().take(sizes.len().saturating_sub(1)) {
+            if total <= max || keep >= until {
+                break;
+            }
+            total -= b;
+            keep = keep.max(last + 1);
+        }
+        Ok(keep)
     }
 
     /// Physical integrity of the exchange's log (`None` = not tracked by

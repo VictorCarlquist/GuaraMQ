@@ -18,6 +18,7 @@
 //! Segregated pools: a priority pool for the hot path (writes, queue state
 //! and leases) and a bounded pool for historical reads/replays.
 
+use super::log_size::{Counted, LogSizes};
 use crate::core::message::MessageProperties;
 use crate::core::value::{FieldValue, HeaderMap};
 use crate::storage::traits::{
@@ -31,6 +32,15 @@ use sqlx::{Postgres, Row, Transaction};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use tokio::sync::Mutex;
+
+/// Stored bytes of an event, as TOAST left them; the payload is not read.
+macro_rules! event_size {
+    () => {
+        "(pg_column_size(payload) + pg_column_size(properties) + pg_column_size(headers) \
+          + octet_length(routing_key) + octet_length(COALESCE(aggregate_id, '')) \
+          + octet_length(COALESCE(message_id, '')))"
+    };
+}
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS events (
@@ -254,6 +264,7 @@ pub struct PostgresEventLog {
     db: PgShared,
     /// exchange -> next global_offset (`None` = must reload from the DB).
     counters: Mutex<HashMap<String, Option<u64>>>,
+    sizes: LogSizes,
 }
 
 impl PostgresEventLog {
@@ -261,6 +272,7 @@ impl PostgresEventLog {
         Self {
             db,
             counters: Mutex::new(HashMap::new()),
+            sizes: Default::default(),
         }
     }
 
@@ -315,6 +327,7 @@ impl EventLogStore for PostgresEventLog {
             .lock()
             .await
             .insert(exchange.to_string(), None);
+        self.sizes.forget(exchange);
         Ok(())
     }
 
@@ -357,6 +370,7 @@ impl EventLogStore for PostgresEventLog {
             .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
         counters.remove(exchange);
+        self.sizes.forget(exchange);
         Ok(())
     }
 
@@ -511,12 +525,17 @@ impl EventLogStore for PostgresEventLog {
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-        sqlx::query("DELETE FROM events WHERE exchange_name = $1 AND global_offset < $2")
-            .bind(exchange)
-            .bind(before as i64)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
+        let gone = sqlx::query(concat!(
+            "WITH gone AS (DELETE FROM events WHERE exchange_name = $1 AND global_offset < $2 \
+             RETURNING global_offset, ",
+            event_size!(),
+            " AS size) SELECT MIN(global_offset) AS first, COALESCE(SUM(size), 0)::bigint AS bytes FROM gone",
+        ))
+        .bind(exchange)
+        .bind(before as i64)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
         let row = sqlx::query(
             "UPDATE exchanges_meta SET log_start = GREATEST(log_start, $2) \
              WHERE exchange_name = $1 RETURNING log_start",
@@ -526,9 +545,58 @@ impl EventLogStore for PostgresEventLog {
         .fetch_one(&mut *tx)
         .await
         .map_err(db_err)?;
+        let start = row.try_get::<i64, _>("log_start").map_err(db_err)? as u64;
         tx.commit().await.map_err(db_err)?;
+        if let Some(first) = gone.try_get::<Option<i64>, _>("first").map_err(db_err)? {
+            let bytes = gone.try_get::<i64, _>("bytes").map_err(db_err)? as u64;
+            self.sizes.deleted(exchange, first as u64, start, bytes);
+        }
         drop(counters);
-        Ok(row.try_get::<i64, _>("log_start").map_err(db_err)? as u64)
+        Ok(start)
+    }
+
+    async fn first_within_size(&self, exchange: &str, max: u64, until: u64) -> Result<u64, StorageError> {
+        let start = self.log_start(exchange).await?;
+        let head = self.max_offset(exchange).await?;
+        let (mut counted, token) = self.sizes.resume(exchange, start, head);
+        let row = sqlx::query(concat!(
+            "SELECT COALESCE(SUM(",
+            event_size!(),
+            "), 0)::bigint AS bytes FROM events \
+             WHERE exchange_name = $1 AND global_offset > $2 AND global_offset <= $3",
+        ))
+        .bind(exchange)
+        .bind(counted.upto as i64)
+        .bind(head as i64)
+        .fetch_one(&self.db.replay)
+        .await
+        .map_err(db_err)?;
+        let new = row.try_get::<i64, _>("bytes").map_err(db_err)? as u64;
+        counted = Counted { from: start, upto: head, bytes: counted.bytes + new };
+        self.sizes.save(exchange, counted, token);
+        let until = until.min(head).max(start);
+        if counted.bytes <= max || until == start {
+            return Ok(start);
+        }
+        // Follows the primary key and stops at the first event that is enough.
+        let row = sqlx::query(concat!(
+            "SELECT global_offset FROM (SELECT global_offset, SUM(",
+            event_size!(),
+            ") OVER (ORDER BY global_offset ROWS UNBOUNDED PRECEDING) AS gone FROM events \
+             WHERE exchange_name = $1 AND global_offset >= $2 AND global_offset < $3) t \
+             WHERE gone >= $4 ORDER BY global_offset LIMIT 1",
+        ))
+        .bind(exchange)
+        .bind(start as i64)
+        .bind(until as i64)
+        .bind((counted.bytes - max) as i64)
+        .fetch_optional(&self.db.replay)
+        .await
+        .map_err(db_err)?;
+        match row {
+            Some(r) => Ok(r.try_get::<i64, _>("global_offset").map_err(db_err)? as u64 + 1),
+            None => Ok(until),
+        }
     }
 
     /// Drops every event and restarts the log at `start` (restore of a
@@ -568,6 +636,7 @@ impl EventLogStore for PostgresEventLog {
             .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
         *slot = Some(start);
+        self.sizes.forget(exchange);
         Ok(())
     }
 

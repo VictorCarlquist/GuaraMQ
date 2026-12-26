@@ -153,6 +153,10 @@ impl EventLogStore for CompositeEventLog {
         self.route(exchange)?.segment_sizes(exchange).await
     }
 
+    async fn first_within_size(&self, exchange: &str, max: u64, until: u64) -> Result<u64, StorageError> {
+        self.route(exchange)?.first_within_size(exchange, max, until).await
+    }
+
     async fn retired_versions(&self, exchange: &str) -> Result<Vec<(String, u64)>, StorageError> {
         self.route(exchange)?.retired_versions(exchange).await
     }

@@ -176,6 +176,10 @@ impl EventLogStore for Replicated {
         self.local.events.segment_sizes(exchange).await
     }
 
+    async fn first_within_size(&self, exchange: &str, max: u64, until: u64) -> Result<u64, StorageError> {
+        self.local.events.first_within_size(exchange, max, until).await
+    }
+
     async fn storage_health(
         &self,
         exchange: &str,
