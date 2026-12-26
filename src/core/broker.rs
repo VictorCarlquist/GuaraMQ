@@ -1217,10 +1217,32 @@ impl Broker {
             .retain(|e| e.name != name && !physical.contains(&e.name));
         self.inner.registry.partitions.write().unwrap().remove(name);
         for p in &physical {
-            self.inner.registry.exchanges.write().unwrap().remove(p);
+            let handle = self.inner.registry.exchanges.write().unwrap().remove(p);
+            if let Some(mut head) = handle.map(|h| h.head) {
+                // Publishes already accepted reach the queues before the
+                // deletion does.
+                let ended = async { while head.changed().await.is_ok() {} };
+                let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
+            }
             self.inner.events.delete_exchange(p).await?;
         }
         self.save(&snap).await?;
+        // With the topology still locked: nobody declares it again before the
+        // queues let go of the old one. After a crash here, the boot does it.
+        let queues: Vec<QueueSender> =
+            self.inner.registry.queues.read().unwrap().values().map(|q| q.tx.clone()).collect();
+        let mut recorded = Vec::new();
+        for p in &physical {
+            for q in &queues {
+                let (reply, rx) = oneshot::channel();
+                if q.send(QueueMsg::ExchangeDeleted { exchange: p.clone(), reply }).is_ok() {
+                    recorded.push(rx);
+                }
+            }
+        }
+        for rx in recorded {
+            let _ = rx.await;
+        }
         tracing::info!(exchange = %name, "exchange removida");
         Ok(())
     }
@@ -1899,8 +1921,26 @@ async fn scan_pending(
             });
     }
     let mut out = queue::InitialBacklog::default();
+    let names: std::collections::HashSet<&String> = (recovered.checkpoints.keys())
+        .chain(recovered.ack_cursors.keys().map(|(x, _)| x))
+        .chain(recovered.retries.keys().map(|(x, _)| x))
+        .chain(recovered.dlq_entries.values().flatten().map(|e| &e.exchange))
+        .collect();
+    let known: std::collections::BTreeSet<String> =
+        names.into_iter().map(|x| ReplayKey::parse(x).map_or(x.to_string(), |k| k.exchange)).collect();
+    // (The default exchange and `amq.*` cannot be deleted.)
+    out.deleted = known
+        .into_iter()
+        .filter(|x| !x.is_empty() && !x.starts_with("amq.") && !snap.exchanges.iter().any(|e| e.name == *x))
+        .collect();
+    let restarts = ReplayKey::restarts(recovered.checkpoints.keys());
     // Replays with their own progress whose binding still exists.
-    let mut keys: Vec<ReplayKey> = recovered.checkpoints.keys().filter_map(|k| ReplayKey::parse(k)).collect();
+    let mut keys: Vec<ReplayKey> = recovered
+        .checkpoints
+        .keys()
+        .filter_map(|k| ReplayKey::parse(k))
+        .filter(|k| !k.is_restart() && restarts.get(&k.exchange).is_none_or(|r| k.id > r.id))
+        .collect();
     keys.sort_by_key(|k| k.id);
     for k in keys {
         let binding = by_exchange.get(&k.exchange).into_iter().flatten().find(|f| {
@@ -1927,8 +1967,9 @@ async fn scan_pending(
         sources.push((exchange, filters, 0));
     }
     for (exchange, filters, replay) in sources {
+        let restart = restarts.get(exchange).map(|k| k.to_string());
         let (progress, min_start, end) = match replay {
-            0 => (exchange.as_str(), filters.iter().map(|f| f.start_offset).min().unwrap_or(1), u64::MAX),
+            0 => (restart.as_ref().unwrap_or(exchange).as_str(), filters.iter().map(|f| f.start_offset).min().unwrap_or(1), u64::MAX),
             r => {
                 let r = &out.replays[r as usize - 1];
                 (&*r.key, r.filter.start_offset, r.to)
@@ -2240,6 +2281,27 @@ mod tests {
             self.owed.clear();
         }
 
+        /// Deletes the exchange and declares it again; `crash` = the broker
+        /// stops before the queue hears of it.
+        async fn recreate(&mut self, crash: bool) {
+            self.log.delete_exchange("ex").await.unwrap();
+            self.stored.clear();
+            self.owed.clear();
+            self.dead.clear();
+            self.snap.bindings.clear();
+            if crash {
+                let def = self.snap.exchanges.remove(0);
+                self.crash().await;
+                self.snap.exchanges.push(def);
+            } else {
+                self.engine.forget_exchange("ex");
+                self.replays.iter_mut().for_each(|r| r.filter.end_offset = 0);
+                self.filters.clear();
+                self.flush();
+            }
+            self.log.open_exchange("ex", Default::default()).await.unwrap();
+        }
+
         /// What a redrive has not delivered yet is still in the DLQ too.
         async fn crash(&mut self) {
             self.flush();
@@ -2250,6 +2312,9 @@ mod tests {
             self.engine = Self::engine(self.limit, self.epoch, state);
             for r in &initial.replays {
                 self.engine.restore_replay(r.key.clone(), &r.exchange, r.to);
+            }
+            for x in &initial.deleted {
+                self.engine.forget_exchange(x);
             }
             for p in initial.paged_out {
                 self.engine.restore_paged_out(p);
@@ -2279,7 +2344,7 @@ mod tests {
         }
     }
 
-    /// #103, #104, #106: whatever the queue goes through, each event that is
+    /// #103, #104, #106, #135: whatever the queue goes through, each event that is
     /// due is delivered, and none comes back after it was acknowledged.
     #[tokio::test]
     async fn no_event_is_lost_or_repeated_across_replays_and_crashes() {
@@ -2330,6 +2395,13 @@ mod tests {
                     16 if rnd(3) == 0 => {
                         trace.push("purge".into());
                         s.purge();
+                    }
+                    16 if rnd(3) == 0 => {
+                        let crash = rnd(2) == 0;
+                        trace.push(format!("recreate, crash {crash}"));
+                        s.recreate(crash).await;
+                        s.rebind("k1", None);
+                        s.rebind("k2", None);
                     }
                     17 if !s.owed.is_empty() => {
                         let o = *s.owed.iter().nth(rnd(s.owed.len() as u64) as usize).unwrap();

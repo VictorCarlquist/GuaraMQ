@@ -10,9 +10,15 @@
 //! An event belongs to the newest replay whose range and binding match it,
 //! and otherwise to the queue's normal progress ([`owned_by`]). The first
 //! replay of a queue that has no progress in the exchange needs none of this.
+//!
+//! Deleting an exchange uses the same names: another one declared later with
+//! the same name starts again at offset 1, so the queue's normal progress in
+//! it goes under a new key ([`ReplayKey::restart`]), and what is older than
+//! that key no longer counts.
 
 use crate::core::value::HeaderMap;
 use crate::exchange::router::BindingFilter;
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 /// `amq.` names are reserved: no exchange can be called like this.
@@ -37,6 +43,27 @@ impl std::fmt::Display for ReplayKey {
 }
 
 impl ReplayKey {
+    /// Progress in an exchange from its beginning, after the one that had
+    /// the same name was deleted.
+    pub fn restart(id: u64, exchange: &str) -> Self {
+        Self { id, from: 1, to: u64::MAX, binding: 0, exchange: exchange.to_string() }
+    }
+
+    pub fn is_restart(&self) -> bool {
+        self.to == u64::MAX
+    }
+
+    /// The last restart of each exchange among the names of `checkpoints`.
+    pub fn restarts<'a>(checkpoints: impl Iterator<Item = &'a String>) -> HashMap<String, ReplayKey> {
+        let mut out: HashMap<String, ReplayKey> = HashMap::new();
+        for k in checkpoints.filter_map(|k| Self::parse(k)).filter(Self::is_restart) {
+            if out.get(&k.exchange).is_none_or(|o| o.id < k.id) {
+                out.insert(k.exchange.clone(), k);
+            }
+        }
+        out
+    }
+
     pub fn parse(name: &str) -> Option<Self> {
         let mut parts = name.strip_prefix(PREFIX)?.splitn(5, '.');
         Some(Self {

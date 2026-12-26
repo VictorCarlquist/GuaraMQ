@@ -14,7 +14,7 @@ So when your `basic.publish` is confirmed, the event is durable. Not "in memory,
 
 ## Declaring
 
-Every exchange is durable. Since it holds the events that queues point to, it is never dropped on restart or when its last binding goes away: `durable=false` and `auto_delete=true` are accepted (many clients send them by default) and ignored. Remove an exchange with `exchange.delete`.
+Every exchange is durable. Since it holds the events that queues point to, it is never dropped on restart or when its last binding goes away: `durable=false` and `auto_delete=true` are accepted (many clients send them by default) and ignored. Remove an exchange with `exchange.delete`. That deletes its events, also the ones still pending in queues. Declared again with the same name, it is a new exchange: offsets start at 1, and queues have to be bound again.
 
 Declaring an exchange that exists is a no-op when it matches, and fails with `PRECONDITION_FAILED` (406, "inequivalent ...") when the type or an argument differs, for example a different `x-partitions` or `x-storage-backend`, or one missing. Integers and booleans compare by value, whatever encoding the client uses.
 

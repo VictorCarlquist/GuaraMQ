@@ -479,7 +479,11 @@ fn to_new(e: StoredEvent) -> NewEvent {
 fn clamp_replays(st: &mut QueueRecoveredState, heads: &HashMap<String, u64>) {
     let clamp = |name: String| -> Option<String> {
         let Some(mut k) = ReplayKey::parse(&name) else { return Some(name) };
-        k.to = k.to.min(heads.get(&k.exchange).copied()?);
+        let head = heads.get(&k.exchange).copied()?;
+        if k.is_restart() {
+            return Some(name);
+        }
+        k.to = k.to.min(head);
         (k.from <= k.to).then(|| k.to_string())
     };
     st.ack_cursors =
