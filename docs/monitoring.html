@@ -57,95 +57,96 @@
   <main class="content">
     <div class="crumb">Operations</div>
     <article><h1 id="monitoring-and-autoscaling">Monitoring and autoscaling<a class="anchor" href="#monitoring-and-autoscaling" title="Permanent link">#</a></h1>
+<p>GuaraMQ exposes Prometheus metrics for operational visibility, native KEDA scalers aligned with aggregate-level concurrency, and an unauthenticated health endpoint for orchestrator probes.</p>
 <h2 id="prometheus">Prometheus<a class="anchor" href="#prometheus" title="Permanent link">#</a></h2>
-<p>Scrape <code>http://&lt;broker&gt;:8080/metrics</code>. The ones worth a dashboard:</p>
+<p>Configure Prometheus to scrape <code>http://&lt;broker&gt;:8080/metrics</code>. The table below covers the core metrics to put on your dashboards, spanning queue backlog, storage I/O, caching, resource circuit breakers, and Raft consensus:</p>
 <table>
 <thead>
 <tr>
 <th>Metric</th>
-<th>What</th>
+<th>What it measures</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>broker_queue_messages_ready</code></td>
-<td>Events waiting to be delivered</td>
+<td>Events waiting to be delivered to consumers</td>
 </tr>
 <tr>
 <td><code>broker_queue_paged_out</code></td>
-<td>Part of them left in the log past <code>--queue-resident-limit</code> (see <a href="queues.html#memory">Memory</a>)</td>
+<td>Ready events kept on disk in the log because they exceed <code>--queue-resident-limit</code> (see <a href="queues.html#memory">Memory</a>)</td>
 </tr>
 <tr>
 <td><code>broker_queue_in_flight</code></td>
-<td>Events delivered and not acked yet</td>
+<td>Events delivered to consumers and awaiting acknowledgment</td>
 </tr>
 <tr>
 <td><code>broker_queue_active_aggregates</code></td>
-<td>Aggregates with pending or in-flight work</td>
+<td>Aggregates that currently have pending or in-flight work</td>
 </tr>
 <tr>
 <td><code>broker_queue_consumers</code></td>
-<td>Consumers per queue</td>
+<td>Active consumers attached to each queue</td>
 </tr>
 <tr>
 <td><code>broker_queue_max_aggregate_depth</code></td>
-<td>Deepest sub-queue (hot key detector)</td>
+<td>Depth of the deepest per-aggregate sub-queue (useful for spotting hot keys)</td>
 </tr>
 <tr>
 <td><code>broker_queue_quarantined_aggregates</code></td>
-<td>Aggregates stopped by a dead letter</td>
+<td>Aggregates paused behind a dead-lettered event</td>
 </tr>
 <tr>
 <td><code>broker_queue_draining_aggregates</code></td>
-<td>Aggregates being redriven</td>
+<td>Aggregates currently being redriven from the DLQ</td>
 </tr>
 <tr>
 <td><code>broker_queue_dlq_pointers</code></td>
-<td>Events in the DLQ</td>
+<td>Events currently tracked in the dead-letter queue</td>
 </tr>
 <tr>
 <td><code>broker_queue_dead_lettered_total</code></td>
-<td>Dead letters since start</td>
+<td>Cumulative count of dead-lettered events since broker startup</td>
 </tr>
 <tr>
 <td><code>broker_exchange_lost_ranges</code></td>
-<td>Missing log ranges (see <a href="integrity.html">Log integrity</a>)</td>
+<td>Missing log ranges detected on an exchange (see <a href="integrity.html">Log integrity</a>)</td>
 </tr>
 <tr>
 <td><code>broker_exchange_writes_blocked</code></td>
-<td>Exchanges refusing writes until an operator decides</td>
+<td>Exchanges refusing new writes until an operator acknowledges data loss</td>
 </tr>
 <tr>
 <td><code>broker_disk_usage_pct</code>, <code>broker_disk_circuit_breaker_tripped</code></td>
-<td>Disk</td>
+<td>Current disk utilization percentage and whether the disk safety circuit breaker is tripped</td>
 </tr>
 <tr>
 <td><code>broker_tiering_cache_bytes</code>, <code>broker_tiering_cache_segments</code>, <code>broker_tiering_cache_capacity_bytes</code></td>
-<td>Tiered segments downloaded and kept for reads, and <code>--tiering-cache-bytes</code> (see <a href="storage.html#reading-tiered-history">Reading tiered history</a>)</td>
+<td>Tiered segments downloaded from S3 and cached locally for reads, alongside the <code>--tiering-cache-bytes</code> budget (see <a href="storage.html#reading-tiered-history">Reading tiered history</a>)</td>
 </tr>
 <tr>
 <td><code>broker_tiering_downloads_total</code>, <code>broker_tiering_range_reads_total</code>, <code>broker_tiering_downloaded_bytes_total</code>, <code>broker_tiering_cache_hits_total</code></td>
-<td>Reads of tiered history: whole segments downloaded, range requests, bytes from S3, and reads served by the cache</td>
+<td>Tiered history read activity: full segment downloads, byte-range requests, bytes fetched from S3, and reads served directly from the local cache</td>
 </tr>
 <tr>
 <td><code>broker_storage_reads_in_flight{lane}</code>, <code>broker_storage_reads_waiting{lane}</code>, <code>broker_storage_read_permits{lane}</code></td>
-<td>Storage reads running and waiting for a permit, and the lane's budget; <code>lane</code> is <code>tail</code> or <code>historical</code> (see <a href="storage.html#writes-live-reads-and-history">Writes, live reads and history</a>)</td>
+<td>Storage reads currently executing, reads queued for a permit, and total permits configured for each lane (<code>lane</code> is <code>tail</code> or <code>historical</code>; see <a href="storage.html#writes-live-reads-and-history">Writes, live reads and history</a>)</td>
 </tr>
 <tr>
 <td><code>broker_storage_read_wait_seconds{lane}</code>, <code>broker_storage_reads_total{lane}</code></td>
-<td>Histogram of the time reads waited for a permit, and reads since start</td>
+<td>Histogram of time storage reads spent waiting for a permit, and total reads completed since startup</td>
 </tr>
 <tr>
 <td><code>broker_batch_cache_bytes</code>, <code>broker_batch_cache_batches</code>, <code>broker_batch_cache_capacity_bytes</code>, <code>broker_batch_cache_hits_total</code>, <code>broker_batch_cache_misses_total</code></td>
-<td>Log batches kept in memory for deliveries, and how often a read found its batch there (see <a href="storage.html#batches-in-memory">Batches in memory</a>)</td>
+<td>Log batches held in memory to speed up deliveries, cache capacity, and hit/miss counts (see <a href="storage.html#batches-in-memory">Batches in memory</a>)</td>
 </tr>
 <tr>
 <td><code>broker_storage_writes_in_flight</code>, <code>broker_storage_write_threads</code>, <code>broker_storage_writes_total</code>, <code>broker_storage_write_queue_seconds</code></td>
-<td>Writes running on the dedicated threads, their number, writes since start, and a histogram of the time a write waited for a thread</td>
+<td>Writes running on dedicated storage writer threads, thread count, cumulative writes since startup, and a histogram of time spent waiting for an available writer thread</td>
 </tr>
 <tr>
 <td><code>broker_memory_anon_rss_bytes</code>, <code>broker_memory_high_watermark_bytes</code>, <code>broker_memory_circuit_breaker_tripped</code></td>
-<td>Memory (see <a href="queues.html#memory">Memory</a>)</td>
+<td>Anonymous RSS memory usage, configured high watermark, and memory circuit breaker state (see <a href="queues.html#memory">Memory</a>)</td>
 </tr>
 <tr>
 <td><code>broker_leader_epoch</code></td>
@@ -153,25 +154,31 @@
 </tr>
 <tr>
 <td><code>broker_raft_group_leader</code>, <code>broker_raft_group_term</code>, <code>broker_raft_groups_led</code></td>
-<td>Raft groups</td>
+<td>Per-group leadership status, Raft term, and number of Raft groups led by this node</td>
 </tr>
 <tr>
 <td><code>broker_raft_wal_fsyncs_total</code>, <code>broker_raft_wal_appends_total</code>, <code>broker_raft_wal_records_total</code>, <code>broker_raft_wal_bytes_total</code>, <code>broker_raft_wal_segments_deleted_total</code></td>
-<td>Shared Raft log: fsyncs (one per round, for every group), Raft appends of all groups, records and bytes written, segments deleted. Fewer fsyncs than appends means the groups share their fsyncs</td>
+<td>Shared Raft WAL activity across all groups: <code>fsync</code> calls (one per batch round), Raft appends, records and bytes written, and deleted segments. Fewer fsyncs than appends indicates that groups are effectively batching their fsyncs together</td>
 </tr>
 <tr>
 <td><code>broker_raft_append_streams_total{mode}</code></td>
-<td>Replication streams to followers: <code>pipelined</code>, or <code>sequential</code> for peers on an older version</td>
+<td>Active replication streams to followers: <code>pipelined</code> for current peers, or <code>sequential</code> when replicating to peers on an older version</td>
 </tr>
 <tr>
 <td><code>broker_router_forwarded_total</code>, <code>broker_router_resubscribed_total</code></td>
-<td>Multi-Raft routing</td>
+<td>Multi-Raft request forwarding and consumer resubscription counters</td>
 </tr>
 </tbody>
 </table>
-<p>Alert on <code>broker_queue_quarantined_aggregates &gt; 0</code> and on <code>broker_exchange_writes_blocked &gt; 0</code>: both mean someone is waiting. Alert on <code>broker_disk_circuit_breaker_tripped</code> and <code>broker_memory_circuit_breaker_tripped</code> too: while either is 1, publishes are refused.</p>
+<h3 id="recommended-alerts">Recommended alerts<a class="anchor" href="#recommended-alerts" title="Permanent link">#</a></h3>
+<p>Set up alerts on the following conditions, as each signals either blocked work or refused writes:</p>
+<ul>
+<li><code>broker_queue_quarantined_aggregates &gt; 0</code>: at least one aggregate is halted behind a dead letter and waiting for intervention.</li>
+<li><code>broker_exchange_writes_blocked &gt; 0</code>: an exchange is rejecting writes until an operator inspects and accepts the missing log range.</li>
+<li><code>broker_disk_circuit_breaker_tripped == 1</code> or <code>broker_memory_circuit_breaker_tripped == 1</code>: while either breaker is tripped, the broker rejects incoming publishes to protect storage or memory.</li>
+</ul>
 <h2 id="keda">KEDA<a class="anchor" href="#keda" title="Permanent link">#</a></h2>
-<p>Scale consumers on <strong>active aggregates</strong>, not on message counts. An aggregate is processed by one consumer at a time, so 10,000 events of one aggregate need one consumer, not 50.</p>
+<p>Scale consumer deployments on <strong>active aggregates</strong>, not on raw message counts. Because GuaraMQ preserves per-aggregate ordering by delivering each aggregate to only one consumer at a time, 10,000 queued events for a single aggregate can only be processed by one consumer—spinning up 50 replicas would leave 49 idle. Scaling on <code>active_aggregates</code> matches replica count to actual available parallelism.</p>
 <div class="hl"><pre><span></span><code><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">keda.sh/v1alpha1</span>
 <span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ScaledObject</span>
 <span class="nt">metadata</span><span class="p">:</span>
@@ -190,14 +197,19 @@
 <span class="w">        </span><span class="nt">activationTargetValue</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;1&quot;</span>
 </code></pre></div>
 
-<p>For instant scale-from-zero, use the gRPC External Scaler on port 9090 (<code>type: external-push</code>, <code>scalerAddress: guaramq:9090</code>, <code>queue: billing</code>). KEDA's <code>rabbitmq</code> scaler also works: GuaraMQ answers the subset of the RabbitMQ management API it uses (<code>/api/queues/{vhost}/{name}</code>), with <code>messages_ready</code> reporting active aggregates.</p>
-<p>All three work in every mode. In a Raft or Multi-Raft cluster, point KEDA at any node: the answer comes from the leader of the queue's group. While a group has no leader, the scalers answer an error (<code>UNAVAILABLE</code> or 503), never 0, so KEDA keeps the current replica count.</p>
+<p>GuaraMQ supports three KEDA integration options:</p>
+<ul>
+<li><strong>HTTP Metrics API</strong> (shown above): polls <code>http://guaramq:8080/keda/queues/&lt;queue&gt;</code> and reads <code>active_aggregates</code>. Set <code>targetValue</code> to match your consumers' <code>prefetch_count</code> and <code>activationTargetValue: "1"</code> to wake up from zero as soon as an aggregate has work.</li>
+<li><strong>gRPC External Push Scaler</strong>: for instant scale-from-zero without waiting on a polling interval, connect to the gRPC scaler on port <code>9090</code> (<code>type: external-push</code>, <code>scalerAddress: guaramq:9090</code>, <code>queue: billing</code>).</li>
+<li><strong>RabbitMQ scaler compatibility</strong>: KEDA's built-in <code>rabbitmq</code> scaler also works out of the box. GuaraMQ implements the subset of the RabbitMQ management API it queries (<code>/api/queues/{vhost}/{name}</code>), reporting active aggregates in the <code>messages_ready</code> field.</li>
+</ul>
+<p>All three scalers work in every deployment mode. In a Raft or Multi-Raft cluster, you can point KEDA at any broker node: the request is answered by the leader of the queue's Raft group. While a group has no leader (for example, during an election), the scalers return an error (<code>UNAVAILABLE</code> or HTTP <code>503</code>) rather than <code>0</code>, ensuring KEDA preserves the current replica count instead of scaling consumers down prematurely.</p>
 <h2 id="health">Health<a class="anchor" href="#health" title="Permanent link">#</a></h2>
-<p><code>GET /health</code> answers <code>ok</code> and needs no login. Use it for liveness probes.</p></article>
+<p><code>GET /health</code> returns <code>ok</code> and requires no authentication. Point Kubernetes liveness probes and load balancer health checks at this endpoint.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/monitoring.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="console.html"><span>Previous</span>Web console</a><a class="next" href="backup.html"><span>Next</span>Backup and restore</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#prometheus">Prometheus</a></li><li><a href="#keda">KEDA</a></li><li><a href="#health">Health</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#prometheus">Prometheus</a></li><li class="sub"><a href="#recommended-alerts">Recommended alerts</a></li><li><a href="#keda">KEDA</a></li><li><a href="#health">Health</a></li></ul></aside>
 </div>
 <footer class="foot">GuaraMQ is open source. Found something wrong? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Open an issue</a> ;)</footer>
 

@@ -57,7 +57,7 @@
   <main class="content">
     <div class="crumb">Clustering</div>
     <article><h1 id="clustering-overview">Clustering overview<a class="anchor" href="#clustering-overview" title="Permanent link">#</a></h1>
-<p>One node is great until it is not. GuaraMQ has three ways to run as a cluster, and in all of them a write is confirmed only after it is durable on the replicated side.</p>
+<p>A single GuaraMQ node is fast and simple to operate, but production workloads eventually need high availability or more write throughput than one machine can provide. GuaraMQ supports three clustering modes, and all of them uphold the same core guarantee: a write is confirmed to the client only after it is durable on the replicated side.</p>
 <table>
 <thead>
 <tr>
@@ -94,29 +94,30 @@
 </tr>
 </tbody>
 </table>
-<h2 id="things-that-are-the-same-everywhere">Things that are the same everywhere<a class="anchor" href="#things-that-are-the-same-everywhere" title="Permanent link">#</a></h2>
+<h2 id="things-that-are-the-same-everywhere">Shared guarantees across all modes<a class="anchor" href="#things-that-are-the-same-everywhere" title="Permanent link">#</a></h2>
+<p>Even though the storage and consensus layers differ between modes, the operational behavior seen by clients stays consistent:</p>
 <ul>
-<li><strong>One leader runs the actors.</strong> In each group, the leader owns the exchanges and queues. The other nodes forward clients to it, so you can connect to any node.</li>
-<li><strong>Writes are confirmed after replication.</strong> A confirm means committed by PostgreSQL or by the Raft quorum.</li>
-<li><strong>Zombie leaders cannot write.</strong> A node that cannot prove it is the leader is fenced: it stops serving and refuses every write. Deliveries carry <code>x-lock-epoch</code>, derived from the leader term, so acks from an old leader's consumers are ignored.</li>
-<li><strong>Consumers follow the leader.</strong> When leadership moves, consumers are cancelled on the old leader and resubscribe on the new one.</li>
+<li><strong>One leader runs the actors.</strong> Within each group, a single leader owns the exchanges and queues. Other nodes transparently forward client traffic to that leader, so applications can connect to any node in the cluster.</li>
+<li><strong>Writes are confirmed only after replication.</strong> A publish confirm means the write has been committed by PostgreSQL or by a Raft quorum — never just accepted in memory on a single node.</li>
+<li><strong>Zombie leaders cannot write.</strong> If a node can no longer prove it is the active leader, it is fenced: it stops serving traffic and rejects every write. Deliveries also carry an <code>x-lock-epoch</code> derived from the leader term, so acknowledgments coming from consumers attached to a stale leader are ignored.</li>
+<li><strong>Consumers follow leadership changes.</strong> When leadership moves to another node, consumers are cancelled on the old leader and automatically resubscribe on the new one.</li>
 </ul>
 <h2 id="postgresql-lease-mode">PostgreSQL lease mode<a class="anchor" href="#postgresql-lease-mode" title="Permanent link">#</a></h2>
+<p>In PostgreSQL lease mode, <code>N</code> stateless brokers share a single PostgreSQL deployment. One broker holds the active lease and runs the actors, while the remaining brokers proxy client traffic to it and automatically take over if the lease expires (<code>--lease-ttl-ms</code>, default 10 s). Replication and durability are handled entirely by PostgreSQL.</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>--storage-backend<span class="w"> </span>postgres<span class="w"> </span>--postgres-url<span class="w"> </span>postgres://...<span class="w"> </span><span class="se">\</span>
 <span class="w">        </span>--node-id<span class="w"> </span>broker-1<span class="w"> </span>--advertise-amqp<span class="w"> </span><span class="m">10</span>.0.0.1:5672<span class="w"> </span>--advertise-admin<span class="w"> </span><span class="m">10</span>.0.0.1:8080
 </code></pre></div>
 
-<p>N stateless brokers share one PostgreSQL. One holds the lease and runs the actors; the others proxy to it and take over when the lease expires (<code>--lease-ttl-ms</code>, 10 s). Replication and durability are PostgreSQL's job.</p>
-<h2 id="which-one">Which one?<a class="anchor" href="#which-one" title="Permanent link">#</a></h2>
+<h2 id="which-one">Choosing a clustering mode<a class="anchor" href="#which-one" title="Permanent link">#</a></h2>
 <ul>
-<li>Already have PostgreSQL HA you trust? Lease mode is the least moving parts.</li>
-<li>Want no external dependency? <a href="raft.html">Raft</a>.</li>
-<li>One Raft leader is your bottleneck? <a href="multi-raft.html">Multi-Raft</a> spreads leaders across nodes.</li>
+<li><strong>Already run PostgreSQL HA you trust?</strong> PostgreSQL lease mode gives you failover with the fewest moving parts.</li>
+<li><strong>Want zero external dependencies?</strong> Use <a href="raft.html">Raft</a> for built-in consensus over local disk.</li>
+<li><strong>Is a single Raft leader becoming a write bottleneck?</strong> Use <a href="multi-raft.html">Multi-Raft</a> to partition data into multiple groups and spread leaders across nodes.</li>
 </ul></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/clustering.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="releases.html"><span>Previous</span>Releases and upgrades</a><a class="next" href="raft.html"><span>Next</span>Raft</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#things-that-are-the-same-everywhere">Things that are the same everywhere</a></li><li><a href="#postgresql-lease-mode">PostgreSQL lease mode</a></li><li><a href="#which-one">Which one?</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#things-that-are-the-same-everywhere">Shared guarantees across all modes</a></li><li><a href="#postgresql-lease-mode">PostgreSQL lease mode</a></li><li><a href="#which-one">Choosing a clustering mode</a></li></ul></aside>
 </div>
 <footer class="foot">GuaraMQ is open source. Found something wrong? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Open an issue</a> ;)</footer>
 

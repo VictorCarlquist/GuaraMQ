@@ -57,9 +57,9 @@
   <main class="content">
     <div class="crumb">Clustering</div>
     <article><h1 id="raft">Raft<a class="anchor" href="#raft" title="Permanent link">#</a></h1>
-<p>A cluster of 3 or 5 nodes, each with its own local storage, replicated with Raft. No external database.</p>
+<p>Raft mode runs a self-contained cluster of 3 or 5 nodes, where each node keeps its own local storage and replicates state using the Raft consensus protocol — with no external database required. Using an odd number of nodes lets the cluster survive 1 failure (in a 3-node cluster) or 2 failures (in a 5-node cluster) while maintaining a majority quorum.</p>
 <h2 id="starting-a-cluster">Starting a cluster<a class="anchor" href="#starting-a-cluster" title="Permanent link">#</a></h2>
-<p>Every node gets the full peer list, in the format <code>id=raft_addr@amqp_addr@admin_addr@grpc_addr</code>. Three nodes on one machine:</p>
+<p>Every node starts with the full peer list, using the format <code>id=raft_addr@amqp_addr@admin_addr@grpc_addr</code> (node ID followed by its Raft, AMQP, Admin HTTP, and gRPC addresses). Here is how to launch a three-node cluster locally on one machine:</p>
 <div class="hl"><pre><span></span><code><span class="nv">PEERS</span><span class="o">=</span><span class="s2">&quot;1=127.0.0.1:7001@127.0.0.1:5672@127.0.0.1:8080@127.0.0.1:9090,\</span>
 <span class="s2">2=127.0.0.1:7002@127.0.0.1:5673@127.0.0.1:8081@127.0.0.1:9091,\</span>
 <span class="s2">3=127.0.0.1:7003@127.0.0.1:5674@127.0.0.1:8082@127.0.0.1:9092&quot;</span>
@@ -72,20 +72,20 @@
 <span class="k">done</span>
 </code></pre></div>
 
-<p>Connect to any node: the ones that are not the leader forward AMQP and admin traffic to the leader.</p>
+<p>Clients can connect to any node in the cluster: followers automatically forward AMQP and admin traffic to the current leader.</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8081/admin/cluster<span class="w">        </span><span class="c1"># {&quot;mode&quot;: &quot;raft&quot;, &quot;node_id&quot;: &quot;1&quot;, &quot;leader_node_id&quot;: &quot;1&quot;, &quot;leader_epoch&quot;: 2}</span>
 </code></pre></div>
 
-<h2 id="how-it-behaves">How it behaves<a class="anchor" href="#how-it-behaves" title="Permanent link">#</a></h2>
+<h2 id="how-it-behaves">How Raft works in GuaraMQ<a class="anchor" href="#how-it-behaves" title="Permanent link">#</a></h2>
 <ul>
-<li><strong>Writes need a quorum.</strong> 2 of 3, or 3 of 5. Without a quorum, publishes wait instead of being confirmed and lost later.</li>
-<li><strong>Pre-Vote.</strong> A node that was isolated cannot disturb a healthy leader when it comes back.</li>
-<li><strong>Fail-stop on leadership loss.</strong> A leader that loses its term exits (code 75) and comes back as a follower. Let your supervisor restart it.</li>
-<li><strong>One fsync per round, in the Raft log.</strong> Every Raft group of a node writes to one shared log, and each fsync makes durable whatever all of them have pending. Each node applies writes to its own exchange logs and queue state without waiting for the disk, and makes them durable in a checkpoint every second. After a crash it replays the Raft log from the last checkpoint, so nothing confirmed is lost.</li>
-<li><strong>Binary log and RPCs, upgraded in place.</strong> The Raft log and the messages between nodes are binary. A new node still reads a log written by an older one and talks JSON to peers that have not been upgraded yet, so you can upgrade <a href="releases.html">one node at a time</a>. Downgrading is not possible: once a node runs a version with the shared Raft log, an older binary refuses to start on its data. Take a <a href="backup.html">backup</a> first.</li>
-<li><strong>Replication does not wait a round trip per batch.</strong> The leader keeps up to 32 batches in flight to each follower and group, so a network with a millisecond of latency between nodes does not cap commits at one batch per round trip. Peers on an older version get one batch per round trip, as before.</li>
-<li><strong>Lagging followers catch up by snapshot.</strong> Snapshots carry a manifest (topology, queue states, log heads), never the events. The lagging node pulls only the events it is missing, in chunks, from the others.</li>
-<li><strong>Retention is replicated.</strong> Every replica deletes the same range.</li>
+<li><strong>Writes require a quorum.</strong> A commit needs a majority of nodes: 2 of 3, or 3 of 5. Without a quorum, publishes wait rather than being confirmed locally and risking data loss later.</li>
+<li><strong>Pre-Vote prevents election storms.</strong> A node that was temporarily isolated checks whether peers are healthy before starting a real election, so reconnecting after a partition does not disrupt a healthy leader.</li>
+<li><strong>Fail-stop on leadership loss.</strong> If a leader loses its term, it exits immediately with code <code>75</code> and rejoins as a follower when restarted. Run GuaraMQ under a process supervisor that restarts it automatically.</li>
+<li><strong>One fsync per round in a shared Raft log.</strong> Every Raft group on a node writes to one shared Raft log, so each <code>fsync</code> makes pending entries durable for all groups at once. Each node then applies committed writes to its local exchange logs and queue state without blocking on disk, flushing them in a checkpoint every second. After a crash, the node replays the Raft log from the last checkpoint so no confirmed message is lost.</li>
+<li><strong>Binary log and RPCs with rolling upgrades.</strong> Both the Raft log and inter-node RPCs use a binary format. Newer nodes can still read logs written by older versions and fall back to JSON when talking to peers that have not been upgraded yet, allowing you to upgrade <a href="releases.html">one node at a time</a>. Downgrading is not possible: once a node runs a version with the shared Raft log, an older binary refuses to start on its data. Take a <a href="backup.html">backup</a> before upgrading.</li>
+<li><strong>Pipelined replication.</strong> The leader keeps up to 32 batches in flight per follower and group, so network latency (such as a 1 ms round trip between nodes) does not cap commits at one batch per round trip. Peers on an older version fall back to one batch per round trip, as before.</li>
+<li><strong>Lightweight snapshot catch-up.</strong> Lagging followers catch up using snapshots that carry only a manifest (topology, queue states, and log heads) — never the events themselves. The lagging node pulls only the missing events, in chunks, from its peers.</li>
+<li><strong>Replicated retention.</strong> Retention policies are replicated through Raft so every replica deletes the exact same range.</li>
 </ul>
 <h2 id="tuning">Tuning<a class="anchor" href="#tuning" title="Permanent link">#</a></h2>
 <table>
@@ -118,12 +118,12 @@
 </tr>
 </tbody>
 </table>
-<p>On a busy or noisy network, raise the election timeouts before anything else.</p>
-<p>Adding and removing nodes at runtime, and repairing a broken replica, are in <a href="membership.html">Membership and resync</a>.</p></article>
+<p>On a busy or noisy network, increase the election timeouts before tuning anything else.</p>
+<p>For adding or removing nodes at runtime, and repairing a broken replica, see <a href="membership.html">Membership and resync</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/raft.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="clustering.html"><span>Previous</span>Clustering overview</a><a class="next" href="multi-raft.html"><span>Next</span>Multi-Raft</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#starting-a-cluster">Starting a cluster</a></li><li><a href="#how-it-behaves">How it behaves</a></li><li><a href="#tuning">Tuning</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#starting-a-cluster">Starting a cluster</a></li><li><a href="#how-it-behaves">How Raft works in GuaraMQ</a></li><li><a href="#tuning">Tuning</a></li></ul></aside>
 </div>
 <footer class="foot">GuaraMQ is open source. Found something wrong? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Open an issue</a> ;)</footer>
 

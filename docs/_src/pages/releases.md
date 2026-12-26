@@ -1,40 +1,43 @@
 # Releases and upgrades
 
-Every release is a git tag. Pushing `vX.Y.Z` runs the tests, builds the image for amd64 and arm64, scans it, signs it and publishes the GitHub Release. Nobody builds a release on a laptop.
+Every GuaraMQ release is automated from a git tag. Pushing `vX.Y.Z` triggers CI to run the full test suite, build multi-architecture images (`amd64` and `arm64`), scan for vulnerabilities, sign the artifacts, and publish the GitHub Release. No release is ever built manually on a laptop.
 
 ## Images
 
-Images live in the GitHub Container Registry:
+Container images are published to the GitHub Container Registry:
 
 ```bash
 docker pull ghcr.io/victorcarlquist/guaramq:0.2.0
 ```
 
-| Tag | Points to | Moves? |
+| Tag | Points to | Mutable? |
 |---|---|---|
-| `0.2.1` | exactly that release | never |
-| `0.2` | the newest `0.2.x` | yes, on every patch |
-| `latest` | the newest stable release | yes |
-| `0.3.0-rc.1` | a release candidate | never; does not move `0.2` or `latest` |
-| `edge` | the last commit on `main` | on every merge |
-| `sha-3f76433` | one commit on `main` | never |
+| `0.2.1` | Exactly that release | Never |
+| `0.2` | The latest `0.2.x` release | Yes, updated on every patch |
+| `latest` | The newest stable release | Yes |
+| `0.3.0-rc.1` | A release candidate | Never; does not move `0.2` or `latest` |
+| `edge` | The latest commit on `main` | Yes, updated on every merge |
+| `sha-3f76433` | A specific commit on `main` | Never |
 
-In production, pin the full version (`0.2.1`), or better, the digest (`ghcr.io/victorcarlquist/guaramq@sha256:...`). `latest` and `edge` are for your laptop.
+In production, always pin the full version (`0.2.1`) or, even better, the immutable digest (`ghcr.io/victorcarlquist/guaramq@sha256:...`). Reserve `latest` and `edge` for local development.
 
-> there is no `0` tag while the version is 0.x: in 0.x a minor can break things.
+!!! note
+    There is no floating `0` tag while GuaraMQ is in `0.x`, because minor releases during `0.x` may introduce breaking changes.
 
-The image is distroless: glibc and the `guaramq` binary, no shell, no package manager, no OpenSSL (TLS is rustls). It runs as the `nonroot` user (uid 65532), keeps data in `/data` and weighs about 17 MB to download.
+The container image is distroless: it contains only `glibc` and the `guaramq` binary—no shell, no package manager, and no OpenSSL (TLS is handled by `rustls`). It runs as the `nonroot` user (UID `65532`), stores data in `/data`, and is roughly 17 MB to download.
 
 ## What is checked before a release
 
-- Clippy, unit tests and the whole e2e suite (with PostgreSQL and an S3 server).
-- Trivy on `Cargo.lock` and on the image: a HIGH or CRITICAL advisory that has a fix blocks the release.
-- The binary is built with `cargo auditable`, so scanners also see the crates compiled into it, not just the OS packages.
-- The tag must match the version in `Cargo.toml` and point to a commit on `main`.
+Before a release is published, the pipeline verifies:
+
+- **Code quality and tests**: Clippy, unit tests, and the full end-to-end test suite (running against PostgreSQL and an S3 server).
+- **Vulnerability scanning**: Trivy scans both `Cargo.lock` and the final container image; any `HIGH` or `CRITICAL` advisory with an available fix blocks the release.
+- **Auditable binary**: The binary is compiled with `cargo auditable`, allowing scanners to inspect the Rust crates embedded in the executable—not just OS-level packages.
+- **Tag integrity**: The git tag must match the version in `Cargo.toml` and point to a commit on `main`.
 
 ## Verifying an image
 
-Images are signed with [cosign](https://docs.sigstore.dev/) in keyless mode: the signature says "built by the image workflow of this repository, from this tag". There is no key to leak.
+Images are signed with [cosign](https://docs.sigstore.dev/) in keyless mode. Rather than relying on a static key that could leak, the signature cryptographically attests that the image was built by this repository's image workflow from the corresponding git tag:
 
 ```bash
 cosign verify ghcr.io/victorcarlquist/guaramq:0.2.0 \
@@ -42,7 +45,7 @@ cosign verify ghcr.io/victorcarlquist/guaramq:0.2.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Each image also carries an SBOM and a build provenance attestation:
+Every image also ships with an SBOM and a build provenance attestation:
 
 ```bash
 docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.2.0 --format '{{ json .SBOM }}'
@@ -50,41 +53,41 @@ docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.2.0 --format 
 
 ## Versions
 
-GuaraMQ follows [SemVer](https://semver.org). For a broker, "compatible" means more than the API: it means the **data on disk** and the **protocol between cluster nodes**.
+GuaraMQ follows [SemVer](https://semver.org). For a message broker, compatibility covers more than client APIs—it also encompasses the **on-disk data format** and the **inter-node cluster protocol**:
 
 | Release | Data on disk | Cluster protocol | Rolling upgrade |
 |---|---|---|---|
-| patch (`0.2.0` → `0.2.1`) | unchanged | unchanged | yes |
-| minor, while 0.x (`0.2` → `0.3`) | may change; reads the previous minor | may change | the release notes say |
-| major, from 1.0 | may need a migration | may change | the release notes have the steps |
+| Patch (`0.2.0` → `0.2.1`) | Unchanged | Unchanged | Yes |
+| Minor, while `0.x` (`0.2` → `0.3`) | May change; reads the previous minor | May change | Check the release notes |
+| Major, from `1.0` | May require a migration | May change | Follow the steps in the release notes |
 
-Rules that never change:
+Compatibility guarantees that never change:
 
-- A new version always opens the data of the previous minor. You never have to restore a backup to upgrade one step.
-- Skipping minors (`0.2` → `0.4`) is not supported: go through `0.3`.
-- Downgrades are not supported once the new version wrote to the data directory. Take a [backup](backup.html) before upgrading.
+- A new version always opens data written by the previous minor release. You never need to restore a backup to upgrade one step.
+- Skipping minor versions (`0.2` → `0.4`) is not supported: upgrade sequentially through `0.3`.
+- Downgrades are not supported once the new version has written to the data directory. Take a [backup](backup.html) before upgrading.
 
 ## Upgrading a cluster
 
-For a patch, or a minor whose notes say rolling upgrades are supported:
+For a patch release, or a minor release whose notes confirm rolling upgrade support:
 
-1. Upgrade one follower at a time. Wait until it is back in the group (`GET /admin/cluster`) before the next one.
-2. Upgrade the leader last. Leadership moves to an upgraded node.
+1. Upgrade followers one at a time, waiting for each node to rejoin its group (`GET /admin/cluster`) before upgrading the next.
+2. Upgrade the leader last so leadership transfers cleanly to an already-upgraded node.
 
-If the notes say the upgrade is not rolling, stop the whole cluster, upgrade every node, then start it again.
+If the release notes state that a rolling upgrade is not supported, stop the entire cluster, upgrade all nodes, and start the cluster back up.
 
 ## Security fixes
 
-Base images and crates are bumped by Dependabot every week. Every merge publishes `edge`. When a fix matters (an advisory that affects GuaraMQ), it ships as a new patch release: a published tag is never rebuilt, so `0.2.1` is the same bytes forever.
+Dependabot updates base images and Rust crates every week, and every merge to `main` publishes a fresh `edge` image. When an advisory affects GuaraMQ, the fix is released as a new patch version. Published tags are never rebuilt or overwritten—`0.2.1` always refers to the exact same bytes.
 
 ## Cutting a release (maintainers)
 
 ```bash
-# 1. bump the version in Cargo.toml, merge it to main
-# 2. tag the merge commit and push the tag
+# 1. Bump the version in Cargo.toml and merge it into main
+# 2. Tag the merge commit and push the tag
 git switch main && git pull
 git tag -s v0.2.0 -m "GuaraMQ 0.2.0"
 git push origin v0.2.0
 ```
 
-For a release candidate, tag `v0.2.0-rc.1` (Cargo.toml can already say `0.2.0`). The workflow refuses a tag that does not match `Cargo.toml` or that is not on `main`.
+To publish a release candidate, tag `v0.2.0-rc.1` (`Cargo.toml` can already be set to `0.2.0`). The release workflow rejects any tag that does not match `Cargo.toml` or is not on `main`.

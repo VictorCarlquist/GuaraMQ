@@ -57,9 +57,9 @@
   <main class="content">
     <div class="crumb">Operations</div>
     <article><h1 id="releases-and-upgrades">Releases and upgrades<a class="anchor" href="#releases-and-upgrades" title="Permanent link">#</a></h1>
-<p>Every release is a git tag. Pushing <code>vX.Y.Z</code> runs the tests, builds the image for amd64 and arm64, scans it, signs it and publishes the GitHub Release. Nobody builds a release on a laptop.</p>
+<p>Every GuaraMQ release is automated from a git tag. Pushing <code>vX.Y.Z</code> triggers CI to run the full test suite, build multi-architecture images (<code>amd64</code> and <code>arm64</code>), scan for vulnerabilities, sign the artifacts, and publish the GitHub Release. No release is ever built manually on a laptop.</p>
 <h2 id="images">Images<a class="anchor" href="#images" title="Permanent link">#</a></h2>
-<p>Images live in the GitHub Container Registry:</p>
+<p>Container images are published to the GitHub Container Registry:</p>
 <div class="hl"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.2.0
 </code></pre></div>
 
@@ -68,67 +68,69 @@
 <tr>
 <th>Tag</th>
 <th>Points to</th>
-<th>Moves?</th>
+<th>Mutable?</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>0.2.1</code></td>
-<td>exactly that release</td>
-<td>never</td>
+<td>Exactly that release</td>
+<td>Never</td>
 </tr>
 <tr>
 <td><code>0.2</code></td>
-<td>the newest <code>0.2.x</code></td>
-<td>yes, on every patch</td>
+<td>The latest <code>0.2.x</code> release</td>
+<td>Yes, updated on every patch</td>
 </tr>
 <tr>
 <td><code>latest</code></td>
-<td>the newest stable release</td>
-<td>yes</td>
+<td>The newest stable release</td>
+<td>Yes</td>
 </tr>
 <tr>
 <td><code>0.3.0-rc.1</code></td>
-<td>a release candidate</td>
-<td>never; does not move <code>0.2</code> or <code>latest</code></td>
+<td>A release candidate</td>
+<td>Never; does not move <code>0.2</code> or <code>latest</code></td>
 </tr>
 <tr>
 <td><code>edge</code></td>
-<td>the last commit on <code>main</code></td>
-<td>on every merge</td>
+<td>The latest commit on <code>main</code></td>
+<td>Yes, updated on every merge</td>
 </tr>
 <tr>
 <td><code>sha-3f76433</code></td>
-<td>one commit on <code>main</code></td>
-<td>never</td>
+<td>A specific commit on <code>main</code></td>
+<td>Never</td>
 </tr>
 </tbody>
 </table>
-<p>In production, pin the full version (<code>0.2.1</code>), or better, the digest (<code>ghcr.io/victorcarlquist/guaramq@sha256:...</code>). <code>latest</code> and <code>edge</code> are for your laptop.</p>
-<blockquote>
-<p>there is no <code>0</code> tag while the version is 0.x: in 0.x a minor can break things.</p>
-</blockquote>
-<p>The image is distroless: glibc and the <code>guaramq</code> binary, no shell, no package manager, no OpenSSL (TLS is rustls). It runs as the <code>nonroot</code> user (uid 65532), keeps data in <code>/data</code> and weighs about 17 MB to download.</p>
+<p>In production, always pin the full version (<code>0.2.1</code>) or, even better, the immutable digest (<code>ghcr.io/victorcarlquist/guaramq@sha256:...</code>). Reserve <code>latest</code> and <code>edge</code> for local development.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>There is no floating <code>0</code> tag while GuaraMQ is in <code>0.x</code>, because minor releases during <code>0.x</code> may introduce breaking changes.</p>
+</div>
+<p>The container image is distroless: it contains only <code>glibc</code> and the <code>guaramq</code> binary—no shell, no package manager, and no OpenSSL (TLS is handled by <code>rustls</code>). It runs as the <code>nonroot</code> user (UID <code>65532</code>), stores data in <code>/data</code>, and is roughly 17 MB to download.</p>
 <h2 id="what-is-checked-before-a-release">What is checked before a release<a class="anchor" href="#what-is-checked-before-a-release" title="Permanent link">#</a></h2>
+<p>Before a release is published, the pipeline verifies:</p>
 <ul>
-<li>Clippy, unit tests and the whole e2e suite (with PostgreSQL and an S3 server).</li>
-<li>Trivy on <code>Cargo.lock</code> and on the image: a HIGH or CRITICAL advisory that has a fix blocks the release.</li>
-<li>The binary is built with <code>cargo auditable</code>, so scanners also see the crates compiled into it, not just the OS packages.</li>
-<li>The tag must match the version in <code>Cargo.toml</code> and point to a commit on <code>main</code>.</li>
+<li><strong>Code quality and tests</strong>: Clippy, unit tests, and the full end-to-end test suite (running against PostgreSQL and an S3 server).</li>
+<li><strong>Vulnerability scanning</strong>: Trivy scans both <code>Cargo.lock</code> and the final container image; any <code>HIGH</code> or <code>CRITICAL</code> advisory with an available fix blocks the release.</li>
+<li><strong>Auditable binary</strong>: The binary is compiled with <code>cargo auditable</code>, allowing scanners to inspect the Rust crates embedded in the executable—not just OS-level packages.</li>
+<li><strong>Tag integrity</strong>: The git tag must match the version in <code>Cargo.toml</code> and point to a commit on <code>main</code>.</li>
 </ul>
 <h2 id="verifying-an-image">Verifying an image<a class="anchor" href="#verifying-an-image" title="Permanent link">#</a></h2>
-<p>Images are signed with <a href="https://docs.sigstore.dev/">cosign</a> in keyless mode: the signature says "built by the image workflow of this repository, from this tag". There is no key to leak.</p>
+<p>Images are signed with <a href="https://docs.sigstore.dev/">cosign</a> in keyless mode. Rather than relying on a static key that could leak, the signature cryptographically attests that the image was built by this repository's image workflow from the corresponding git tag:</p>
 <div class="hl"><pre><span></span><code>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.2.0<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">&#39;^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
 
-<p>Each image also carries an SBOM and a build provenance attestation:</p>
+<p>Every image also ships with an SBOM and a build provenance attestation:</p>
 <div class="hl"><pre><span></span><code>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.2.0<span class="w"> </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .SBOM }}&#39;</span>
 </code></pre></div>
 
 <h2 id="versions">Versions<a class="anchor" href="#versions" title="Permanent link">#</a></h2>
-<p>GuaraMQ follows <a href="https://semver.org">SemVer</a>. For a broker, "compatible" means more than the API: it means the <strong>data on disk</strong> and the <strong>protocol between cluster nodes</strong>.</p>
+<p>GuaraMQ follows <a href="https://semver.org">SemVer</a>. For a message broker, compatibility covers more than client APIs—it also encompasses the <strong>on-disk data format</strong> and the <strong>inter-node cluster protocol</strong>:</p>
 <table>
 <thead>
 <tr>
@@ -140,49 +142,49 @@
 </thead>
 <tbody>
 <tr>
-<td>patch (<code>0.2.0</code> → <code>0.2.1</code>)</td>
-<td>unchanged</td>
-<td>unchanged</td>
-<td>yes</td>
+<td>Patch (<code>0.2.0</code> → <code>0.2.1</code>)</td>
+<td>Unchanged</td>
+<td>Unchanged</td>
+<td>Yes</td>
 </tr>
 <tr>
-<td>minor, while 0.x (<code>0.2</code> → <code>0.3</code>)</td>
-<td>may change; reads the previous minor</td>
-<td>may change</td>
-<td>the release notes say</td>
+<td>Minor, while <code>0.x</code> (<code>0.2</code> → <code>0.3</code>)</td>
+<td>May change; reads the previous minor</td>
+<td>May change</td>
+<td>Check the release notes</td>
 </tr>
 <tr>
-<td>major, from 1.0</td>
-<td>may need a migration</td>
-<td>may change</td>
-<td>the release notes have the steps</td>
+<td>Major, from <code>1.0</code></td>
+<td>May require a migration</td>
+<td>May change</td>
+<td>Follow the steps in the release notes</td>
 </tr>
 </tbody>
 </table>
-<p>Rules that never change:</p>
+<p>Compatibility guarantees that never change:</p>
 <ul>
-<li>A new version always opens the data of the previous minor. You never have to restore a backup to upgrade one step.</li>
-<li>Skipping minors (<code>0.2</code> → <code>0.4</code>) is not supported: go through <code>0.3</code>.</li>
-<li>Downgrades are not supported once the new version wrote to the data directory. Take a <a href="backup.html">backup</a> before upgrading.</li>
+<li>A new version always opens data written by the previous minor release. You never need to restore a backup to upgrade one step.</li>
+<li>Skipping minor versions (<code>0.2</code> → <code>0.4</code>) is not supported: upgrade sequentially through <code>0.3</code>.</li>
+<li>Downgrades are not supported once the new version has written to the data directory. Take a <a href="backup.html">backup</a> before upgrading.</li>
 </ul>
 <h2 id="upgrading-a-cluster">Upgrading a cluster<a class="anchor" href="#upgrading-a-cluster" title="Permanent link">#</a></h2>
-<p>For a patch, or a minor whose notes say rolling upgrades are supported:</p>
+<p>For a patch release, or a minor release whose notes confirm rolling upgrade support:</p>
 <ol>
-<li>Upgrade one follower at a time. Wait until it is back in the group (<code>GET /admin/cluster</code>) before the next one.</li>
-<li>Upgrade the leader last. Leadership moves to an upgraded node.</li>
+<li>Upgrade followers one at a time, waiting for each node to rejoin its group (<code>GET /admin/cluster</code>) before upgrading the next.</li>
+<li>Upgrade the leader last so leadership transfers cleanly to an already-upgraded node.</li>
 </ol>
-<p>If the notes say the upgrade is not rolling, stop the whole cluster, upgrade every node, then start it again.</p>
+<p>If the release notes state that a rolling upgrade is not supported, stop the entire cluster, upgrade all nodes, and start the cluster back up.</p>
 <h2 id="security-fixes">Security fixes<a class="anchor" href="#security-fixes" title="Permanent link">#</a></h2>
-<p>Base images and crates are bumped by Dependabot every week. Every merge publishes <code>edge</code>. When a fix matters (an advisory that affects GuaraMQ), it ships as a new patch release: a published tag is never rebuilt, so <code>0.2.1</code> is the same bytes forever.</p>
+<p>Dependabot updates base images and Rust crates every week, and every merge to <code>main</code> publishes a fresh <code>edge</code> image. When an advisory affects GuaraMQ, the fix is released as a new patch version. Published tags are never rebuilt or overwritten—<code>0.2.1</code> always refers to the exact same bytes.</p>
 <h2 id="cutting-a-release-maintainers">Cutting a release (maintainers)<a class="anchor" href="#cutting-a-release-maintainers" title="Permanent link">#</a></h2>
-<div class="hl"><pre><span></span><code><span class="c1"># 1. bump the version in Cargo.toml, merge it to main</span>
-<span class="c1"># 2. tag the merge commit and push the tag</span>
+<div class="hl"><pre><span></span><code><span class="c1"># 1. Bump the version in Cargo.toml and merge it into main</span>
+<span class="c1"># 2. Tag the merge commit and push the tag</span>
 git<span class="w"> </span>switch<span class="w"> </span>main<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>git<span class="w"> </span>pull
 git<span class="w"> </span>tag<span class="w"> </span>-s<span class="w"> </span>v0.2.0<span class="w"> </span>-m<span class="w"> </span><span class="s2">&quot;GuaraMQ 0.2.0&quot;</span>
 git<span class="w"> </span>push<span class="w"> </span>origin<span class="w"> </span>v0.2.0
 </code></pre></div>
 
-<p>For a release candidate, tag <code>v0.2.0-rc.1</code> (Cargo.toml can already say <code>0.2.0</code>). The workflow refuses a tag that does not match <code>Cargo.toml</code> or that is not on <code>main</code>.</p></article>
+<p>To publish a release candidate, tag <code>v0.2.0-rc.1</code> (<code>Cargo.toml</code> can already be set to <code>0.2.0</code>). The release workflow rejects any tag that does not match <code>Cargo.toml</code> or is not on <code>main</code>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/releases.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="kubernetes.html"><span>Previous</span>Kubernetes</a><a class="next" href="clustering.html"><span>Next</span>Clustering overview</a></nav>
   </main>

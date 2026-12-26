@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tipos de exchange e roteamento | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/routing.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/routing.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/routing.html">
@@ -57,30 +57,30 @@
   <main class="content">
     <div class="crumb">Recursos</div>
     <article><h1 id="exchange-types-and-routing">Tipos de exchange e roteamento<a class="anchor" href="#exchange-types-and-routing" title="Permanent link">#</a></h1>
-<p>Os quatro tipos de exchange do AMQP funcionam como você conhece do RabbitMQ. A diferença é que todos eles gravam primeiro num log e só depois roteiam ponteiros.</p>
+<p>O GuaraMQ suporta os quatro tipos padrão de exchange do AMQP, funcionando exatamente como você já conhece do RabbitMQ. A diferença fundamental está no que acontece na publicação: toda exchange grava o evento primeiro no seu log durável e só depois roteia ponteiros leves para as filas correspondentes. Como o log da exchange é a fonte de verdade, as mensagens não são duplicadas entre filas e qualquer fila vinculada depois pode fazer replay do histórico diretamente desse log.</p>
 <table>
 <thead>
 <tr>
 <th>Tipo</th>
-<th>Roteia para as filas cujo binding...</th>
+<th>Roteia para filas cujo binding...</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>direct</code></td>
-<td>tem a chave igual à routing key</td>
+<td>tem a chave exatamente igual à routing key da mensagem</td>
 </tr>
 <tr>
 <td><code>fanout</code></td>
-<td>existe (toda fila ligada)</td>
+<td>existe (entrega para toda fila vinculada, ignorando a routing key)</td>
 </tr>
 <tr>
 <td><code>topic</code></td>
-<td>tem um padrão que combina com a routing key (<code>*</code> = uma palavra, <code>#</code> = zero ou mais)</td>
+<td>tem um padrão compatível com a routing key (<code>*</code> casa com uma palavra; <code>#</code> casa com zero ou mais palavras)</td>
 </tr>
 <tr>
 <td><code>headers</code></td>
-<td>tem argumentos que combinam com os headers da mensagem (<code>x-match: all</code> ou <code>any</code>)</td>
+<td>tem argumentos compatíveis com os headers da mensagem (<code>x-match: all</code> exige todos os headers; <code>x-match: any</code> exige pelo menos um)</td>
 </tr>
 </tbody>
 </table>
@@ -90,20 +90,21 @@
 </code></pre></div>
 
 <h2 id="the-default-exchange">A exchange padrão<a class="anchor" href="#the-default-exchange" title="Permanent link">#</a></h2>
-<p>Publicar em <code>""</code> com o nome da fila como routing key funciona, como no RabbitMQ. Ela também é um log.</p>
+<p>Assim como no RabbitMQ, você pode publicar diretamente na exchange padrão (<code>""</code>) usando o nome da fila de destino como routing key. No GuaraMQ, a exchange padrão também é respaldada por um log durável.</p>
 <h2 id="unroutable-messages">Mensagens não roteáveis<a class="anchor" href="#unroutable-messages" title="Permanent link">#</a></h2>
-<p>Se nenhuma fila combina, o evento ainda assim é gravado no log (para que uma fila ligada mais tarde com <code>x-replay-from</code> possa recebê-lo). Com <code>mandatory=True</code>, você também recebe o <code>basic.return</code> de sempre.</p>
+<p>Se nenhuma fila corresponder ao evento, ele ainda assim é gravado no log da exchange. Dessa forma, uma fila vinculada mais tarde com <code>x-replay-from</code> consegue recuperar esses eventos normalmente. Quando você publica com <code>mandatory=True</code>, o broker também envia o <code>basic.return</code> padrão do AMQP para avisar que nenhuma fila recebeu a mensagem naquele momento.</p>
 <h2 id="headers-exchange">Exchange headers<a class="anchor" href="#headers-exchange" title="Permanent link">#</a></h2>
+<p>Uma exchange do tipo <code>headers</code> faz o roteamento com base nos headers da mensagem em vez de usar a routing key:</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">exchange_declare</span><span class="p">(</span><span class="s2">&quot;docs&quot;</span><span class="p">,</span> <span class="s2">&quot;headers&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">queue_bind</span><span class="p">(</span><span class="s2">&quot;pdf-eu&quot;</span><span class="p">,</span> <span class="s2">&quot;docs&quot;</span><span class="p">,</span> <span class="n">arguments</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-match&quot;</span><span class="p">:</span> <span class="s2">&quot;all&quot;</span><span class="p">,</span> <span class="s2">&quot;format&quot;</span><span class="p">:</span> <span class="s2">&quot;pdf&quot;</span><span class="p">,</span> <span class="s2">&quot;region&quot;</span><span class="p">:</span> <span class="s2">&quot;eu&quot;</span><span class="p">})</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">queue_bind</span><span class="p">(</span><span class="s2">&quot;any-pdf&quot;</span><span class="p">,</span> <span class="s2">&quot;docs&quot;</span><span class="p">,</span> <span class="n">arguments</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-match&quot;</span><span class="p">:</span> <span class="s2">&quot;any&quot;</span><span class="p">,</span> <span class="s2">&quot;format&quot;</span><span class="p">:</span> <span class="s2">&quot;pdf&quot;</span><span class="p">})</span>
 </code></pre></div>
 
-<p>O replay de um binding (<code>x-replay-from</code>) reavalia os headers de cada evento histórico, então o resultado é o mesmo que teria se a fila estivesse lá desde o começo.</p>
+<p>Ao fazer replay de um binding com <code>x-replay-from</code>, o GuaraMQ reavalia os headers de cada evento histórico no log. O resultado é exatamente o mesmo que você teria se a fila estivesse vinculada desde o início.</p>
 <h2 id="what-is-not-supported">O que não é suportado<a class="anchor" href="#what-is-not-supported" title="Permanent link">#</a></h2>
 <ul>
 <li>Bindings de exchange para exchange (<code>exchange.bind</code>).</li>
-<li><code>basic.get</code> (puxar uma mensagem): use <code>basic.consume</code>, ou leia o log com um <a href="streams.html">consumidor de stream</a>.</li>
+<li><code>basic.get</code> (consumo pontual sob demanda): use <code>basic.consume</code> ou leia o log diretamente com um <a href="streams.html">consumidor de stream</a>.</li>
 </ul>
 <p>Próximo: <a href="partitions.html">partições</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/routing.md">Editar esta página no GitHub</a></div>

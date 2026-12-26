@@ -57,17 +57,24 @@
   <main class="content">
     <div class="crumb">Concepts</div>
     <article><h1 id="dead-letters-and-redrive">Dead letters and redrive<a class="anchor" href="#dead-letters-and-redrive" title="Permanent link">#</a></h1>
-<p>Some events just do not work: a bug, bad data, a dependency that is down for hours. After <code>x-max-retries</code> deliveries (or a <code>basic.reject</code>), the event becomes a dead letter.</p>
+<p>Sometimes an event simply cannot be processed — because of an application bug, malformed data, or a downstream dependency that stays unavailable for hours. After <code>x-max-retries</code> delivery attempts (or an explicit <code>basic.reject</code> / <code>basic.nack(requeue=False)</code>), the broker moves the event to the dead-letter queue (DLQ).</p>
 <h2 id="quarantine-why-the-aggregate-stops">Quarantine: why the aggregate stops<a class="anchor" href="#quarantine-why-the-aggregate-stops" title="Permanent link">#</a></h2>
-<p>Here is the Event Sourcing catch: if event 5 of <code>order-42</code> failed, delivering event 6 would apply changes on top of a state that never got event 5. So by default the whole aggregate goes into <strong>quarantine</strong>:</p>
+<p>In Event Sourcing, ordering matters: if event 5 of <code>order-42</code> fails to apply, delivering event 6 would update state that never received event 5, silently corrupting the aggregate. To prevent that, GuaraMQ puts the entire aggregate into <strong>quarantine</strong> by default:</p>
 <ul>
-<li>event 5 goes to the DLQ;</li>
-<li>events 6, 7, ... of <code>order-42</code>, including future ones, wait in the DLQ too, in order;</li>
-<li>every other aggregate keeps flowing normally.</li>
+<li>Event 5 moves to the DLQ.</li>
+<li>Events 6, 7, and any future events for <code>order-42</code> also queue up in the DLQ in order.</li>
+<li>Every other aggregate in the queue continues flowing unaffected.</li>
 </ul>
-<p>That is the <code>cascade-aggregate</code> policy (default). If your events are independent, use <code>x-dlq-policy: message-only</code>: only the failed event is moved and the aggregate continues with the next one.</p>
+<p>This default behavior is controlled by <code>x-dlq-policy: cascade-aggregate</code>. If events within an aggregate are independent and safe to process out of sequence, set <code>x-dlq-policy: message-only</code> on the queue instead: only the failing event moves to the DLQ, and the aggregate keeps advancing to the next event.</p>
 <h2 id="the-dlq-stores-pointers-too">The DLQ stores pointers too<a class="anchor" href="#the-dlq-stores-pointers-too" title="Permanent link">#</a></h2>
-<p>Dead letters are pointers to the log, like everything else, with the reason, the retry count and the time. The reasons are <code>max_retries_exceeded</code>, <code>rejected_no_requeue</code>, <code>ack_timeout</code> and <code>preceding_event_dead_lettered</code> (an event that waited behind a quarantined one). If you set <code>x-dead-letter-exchange</code>, a copy of the event is also published there, with these headers:</p>
+<p>Just like regular queues, the DLQ stores lightweight pointers back to the exchange log — never duplicate payloads — along with the failure reason, retry count, and timestamp. Failure reasons are:</p>
+<ul>
+<li><code>max_retries_exceeded</code>: the event reached <code>x-max-retries</code> deliveries without being acknowledged.</li>
+<li><code>rejected_no_requeue</code>: the consumer explicitly rejected the event without requeuing.</li>
+<li><code>ack_timeout</code>: the event timed out on its final retry attempt.</li>
+<li><code>preceding_event_dead_lettered</code>: the event was parked in the DLQ because an earlier event in the same aggregate was quarantined.</li>
+</ul>
+<p>If you configure <code>x-dead-letter-exchange</code> on the queue, GuaraMQ also publishes a copy of the failed event to that exchange with these diagnostic headers:</p>
 <table>
 <thead>
 <tr>
@@ -78,36 +85,36 @@
 <tbody>
 <tr>
 <td><code>x-original-queue</code></td>
-<td>The queue where it died</td>
+<td>The queue where the event failed</td>
 </tr>
 <tr>
 <td><code>x-original-exchange</code></td>
-<td>The exchange it came from</td>
+<td>The exchange the event originated from</td>
 </tr>
 <tr>
 <td><code>x-dlq-reason</code></td>
-<td>Why</td>
+<td>The failure reason</td>
 </tr>
 <tr>
 <td><code>x-retry-count</code></td>
-<td>How many deliveries</td>
+<td>Total number of delivery attempts</td>
 </tr>
 <tr>
 <td><code>x-failed-at</code></td>
-<td>When (AMQP timestamp)</td>
+<td>When the event was dead-lettered (AMQP timestamp)</td>
 </tr>
 </tbody>
 </table>
 <h2 id="redrive">Redrive<a class="anchor" href="#redrive" title="Permanent link">#</a></h2>
-<p>Fixed the bug? Redrive the aggregate (or the whole queue):</p>
+<p>Once you fix the underlying bug or recover the dependency, redrive the quarantined aggregate — or the entire queue — via the Admin API:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/queues/billing/redrive<span class="w"> </span><span class="se">\</span>
 <span class="w">     </span>-H<span class="w"> </span><span class="s1">&#39;content-type: application/json&#39;</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;aggregate_id&quot;: &quot;order-42&quot;}&#39;</span>
 </code></pre></div>
 
-<p>The aggregate goes to <code>draining</code> state: its dead events are delivered again, in order, and once the DLQ is empty for it, it is back to normal. Without <code>aggregate_id</code>, every quarantined aggregate of the queue is redriven.</p>
-<p>The <a href="console.html">web console</a> shows the DLQ of each queue with reasons, and has a redrive button per aggregate.</p>
+<p>The aggregate enters the <code>draining</code> state: its dead-lettered events are redelivered in their original order, and once its DLQ entries are cleared, the aggregate returns to normal operation. Omit <code>aggregate_id</code> from the request body to redrive every quarantined aggregate in the queue.</p>
+<p>You can also inspect each queue's DLQ, view failure reasons, and trigger per-aggregate redrives from the <a href="console.html">web console</a>.</p>
 <h2 id="metrics-to-watch">Metrics to watch<a class="anchor" href="#metrics-to-watch" title="Permanent link">#</a></h2>
-<p><code>broker_queue_quarantined_aggregates</code>, <code>broker_queue_dlq_pointers</code> and <code>broker_queue_dead_lettered_total</code> (see <a href="monitoring.html">Monitoring</a>). A quarantined aggregate means a customer waiting, so alert on it.</p>
+<p>Track <code>broker_queue_quarantined_aggregates</code>, <code>broker_queue_dlq_pointers</code>, and <code>broker_queue_dead_lettered_total</code> (see <a href="monitoring.html">Monitoring</a>). Because a quarantined aggregate usually means a customer or workflow is stalled, set up an alert on <code>broker_queue_quarantined_aggregates</code>.</p>
 <p>Next: <a href="idempotency.html">idempotent publishing</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/dead-letters.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="delivery.html"><span>Previous</span>Delivery and acknowledgements</a><a class="next" href="idempotency.html"><span>Next</span>Idempotent publishing</a></nav>

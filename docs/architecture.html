@@ -57,26 +57,26 @@
   <main class="content">
     <div class="crumb">Concepts</div>
     <article><h1 id="architecture-interactive">Architecture (interactive)<a class="anchor" href="#architecture-interactive" title="Permanent link">#</a></h1>
-<p>The whole broker on one screen. Click any box to read about it, press <strong>Play</strong> to follow one event from the publisher to the consumers, and switch to <strong>Raft cluster</strong> to see where replication fits.</p>
-<div class="arch" id="arch"><noscript>This diagram needs JavaScript. The same path is described in <a href="exchanges.html">Exchanges are logs</a> and <a href="queues.html">Queues and aggregates</a>.</noscript></div>
+<p>Explore the entire broker on a single interactive screen. Click any component to read what it does, press <strong>Play a publish</strong> to follow an event from publisher to consumer, and toggle <strong>Raft cluster</strong> to see where replication fits into the write path.</p>
+<div class="arch" id="arch"><noscript>This diagram requires JavaScript. The same flow is explained in <a href="exchanges.html">Exchanges are logs</a> and <a href="queues.html">Queues and aggregates</a>.</noscript></div>
 <script src="assets/architecture.js"></script>
 
 <h2 id="the-path-of-one-event">The path of one event<a class="anchor" href="#the-path-of-one-event" title="Permanent link">#</a></h2>
 <ol>
-<li>The <strong>publisher</strong> sends the event with its aggregate (<code>order-42</code>) and, if it wants, the version it expects.</li>
-<li>The <strong>exchange actor</strong>, the only writer of that log, checks the version and whether this is a retry.</li>
-<li>The event is appended to the <strong>log</strong>, with one <code>fsync</code> per batch. In a Raft cluster that <code>fsync</code> happens in the Raft log instead, and a quorum of nodes must have the entry; each node syncs its own log later, in a checkpoint.</li>
-<li>Only now the publisher gets its <strong>confirm</strong>.</li>
-<li>The <strong>router</strong> gives each matching queue a pointer, the event's offset. No copies.</li>
-<li>Each <strong>queue</strong> delivers the head of the aggregate's sub-queue. The next event of <code>order-42</code> waits; other aggregates keep flowing. A long backlog stays in the log and is read back as the queue drains.</li>
-<li>The <strong>consumer</strong> gets the payload, read from the log by offset.</li>
-<li>The <strong>ack</strong> is persisted and the next event of the aggregate is unlocked.</li>
+<li>The <strong>publisher</strong> sends an event tagged with its aggregate ID (<code>order-42</code>) and, optionally, the version it expects.</li>
+<li>The <strong>exchange actor</strong> — the single writer for that log — checks the expected version and verifies whether the publish is a duplicate retry.</li>
+<li>The event is appended to the <strong>log</strong>, sharing a single <code>fsync</code> per batch (group commit). In a Raft cluster, that <code>fsync</code> happens in the Raft log instead and waits for a quorum of nodes to persist the entry; each node flushes its local exchange log asynchronously during a periodic checkpoint.</li>
+<li>Only after persistence succeeds does the publisher receive <strong>confirmation</strong>.</li>
+<li>The <strong>router</strong> hands each matching queue a lightweight pointer — the event's offset in the log — without copying the payload.</li>
+<li>Each <strong>queue</strong> delivers the head of the aggregate's sub-queue. The next event for <code>order-42</code> waits for an ack while other aggregates continue flowing in parallel. If a backlog grows large, excess pointers stay in the log and are paged back into memory as the queue drains.</li>
+<li>The <strong>consumer</strong> receives the payload, read directly from the exchange log by offset.</li>
+<li>Once the consumer finishes processing, the <strong>ack</strong> is persisted and the next event for that aggregate is unlocked.</li>
 </ol>
 <h2 id="where-to-go-next">Where to go next<a class="anchor" href="#where-to-go-next" title="Permanent link">#</a></h2>
 <ul>
-<li><a href="exchanges.html">Exchanges are logs</a> and <a href="queues.html">Queues and aggregates</a> explain each half in detail.</li>
-<li><a href="clustering.html">Clustering overview</a> covers PostgreSQL lease, Raft and Multi-Raft.</li>
-<li>The <a href="https://github.com/VictorCarlquist/GuaraMQ/blob/main/ARCHITECTURE.md">architecture manifesto</a> has the full design, trade-offs and known limitations.</li>
+<li><a href="exchanges.html">Exchanges are logs</a> and <a href="queues.html">Queues and aggregates</a> dive deep into each half of the broker's architecture.</li>
+<li><a href="clustering.html">Clustering overview</a> explains PostgreSQL lease mode, Raft, and Multi-Raft.</li>
+<li>The <a href="https://github.com/VictorCarlquist/GuaraMQ/blob/main/ARCHITECTURE.md">architecture manifesto</a> covers the full design, trade-offs, and known limitations.</li>
 </ul></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/architecture.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="tutorial.html"><span>Previous</span>Tutorial: your first app</a><a class="next" href="exchanges.html"><span>Next</span>Exchanges are logs</a></nav>

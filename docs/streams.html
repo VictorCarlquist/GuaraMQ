@@ -57,17 +57,17 @@
   <main class="content">
     <div class="crumb">Features</div>
     <article><h1 id="streams-and-consumer-groups">Streams and consumer groups<a class="anchor" href="#streams-and-consumer-groups" title="Permanent link">#</a></h1>
-<p>Queues are great for work: each event processed once, retries, DLQ. Sometimes you want something else: read the whole history, or several independent readers, each at its own pace, like Kafka. For that, consume the exchange log directly.</p>
+<p>Queues are ideal for work distribution: each event is processed once, with built-in retries and DLQs. Sometimes, though, you need a different pattern—reading the entire event history from the beginning, or running several independent readers over the same events at their own pace, much like Kafka. For those workloads, you can consume an exchange's log directly as a stream.</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">basic_qos</span><span class="p">(</span><span class="n">prefetch_count</span><span class="o">=</span><span class="mi">100</span><span class="p">)</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">basic_consume</span><span class="p">(</span><span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="n">on_message</span><span class="p">,</span> <span class="n">arguments</span><span class="o">=</span><span class="p">{</span>
-    <span class="s2">&quot;x-consumer-group&quot;</span><span class="p">:</span> <span class="s2">&quot;billing&quot;</span><span class="p">,</span>   <span class="c1"># position kept by the server</span>
+    <span class="s2">&quot;x-consumer-group&quot;</span><span class="p">:</span> <span class="s2">&quot;billing&quot;</span><span class="p">,</span>   <span class="c1"># position tracked by the server</span>
     <span class="s2">&quot;x-stream-offset&quot;</span><span class="p">:</span> <span class="s2">&quot;first&quot;</span><span class="p">,</span>      <span class="c1"># where a new group starts</span>
 <span class="p">})</span>
 </code></pre></div>
 
-<p>Note the first argument: it is the <strong>exchange name</strong>, not a queue. <code>x-stream-offset</code> and/or <code>x-consumer-group</code> is what tells GuaraMQ to read the log.</p>
+<p>Notice the first argument to <code>basic_consume</code>: it is the <strong>exchange name</strong>, not a queue name. Passing <code>x-stream-offset</code> and/or <code>x-consumer-group</code> tells GuaraMQ to read directly from the exchange log instead of a queue.</p>
 <h2 id="where-to-start">Where to start<a class="anchor" href="#where-to-start" title="Permanent link">#</a></h2>
-<p><code>x-stream-offset</code> accepts:</p>
+<p><code>x-stream-offset</code> determines where reading begins:</p>
 <table>
 <thead>
 <tr>
@@ -82,45 +82,45 @@
 </tr>
 <tr>
 <td><code>"last"</code></td>
-<td>The newest event</td>
+<td>The newest event currently in the log</td>
 </tr>
 <tr>
 <td><code>"next"</code> (default)</td>
-<td>Only what is published from now on</td>
+<td>Only events published from now on</td>
 </tr>
 <tr>
-<td>an offset, e.g. <code>1200</code></td>
-<td>That offset</td>
+<td>an integer offset, e.g. <code>1200</code></td>
+<td>That exact offset</td>
 </tr>
 <tr>
 <td>an AMQP timestamp</td>
-<td>The first event at or after that time</td>
+<td>The first event at or after that timestamp</td>
 </tr>
 </tbody>
 </table>
-<p>Each delivery carries <code>x-global-offset</code>, so you always know where you are.</p>
+<p>Every delivered message carries an <code>x-global-offset</code> header, so your consumer always knows its exact position in the log.</p>
 <h2 id="consumer-groups">Consumer groups<a class="anchor" href="#consumer-groups" title="Permanent link">#</a></h2>
-<p>With <code>x-consumer-group</code>, the server remembers the position of the group: the first offset not yet acked. Disconnect, restart the broker, come back next week: the group continues where it stopped, and <code>x-stream-offset</code> is only used the very first time.</p>
+<p>When you specify <code>x-consumer-group</code>, the broker tracks the group's position: the first offset that has not yet been acknowledged. Disconnect, restart the broker, or come back a week later—the group picks up right where it left off, and <code>x-stream-offset</code> is only used the very first time the group is initialized.</p>
 <ul>
-<li>Positions are saved every 100 ms, on rebalance and when a member leaves. After a crash, at most the last 100 ms of acks are delivered again.</li>
-<li>In Raft modes, positions are replicated like everything else.</li>
-<li>Different groups are independent: <code>billing</code> and <code>audit</code> read the same exchange at their own pace.</li>
+<li><strong>Checkpointing:</strong> Positions are persisted every 100 ms, during rebalances, and whenever a member leaves cleanly. After an unexpected crash, at most the last 100 ms of acked events are delivered again.</li>
+<li><strong>Replication:</strong> In Raft modes, group positions are replicated alongside all other broker state.</li>
+<li><strong>Isolation:</strong> Different groups are completely independent, so <code>billing</code> and <code>audit</code> can read the same exchange concurrently at their own pace.</li>
 </ul>
 <h2 id="partitions-and-members">Partitions and members<a class="anchor" href="#partitions-and-members" title="Permanent link">#</a></h2>
-<p>Several consumers with the same group split the exchange's <a href="partitions.html">partitions</a> among themselves. A member joins or leaves, the partitions are rebalanced, and a partition that moves restarts from the group's position (unacked events are delivered again: at-least-once).</p>
-<p>A plain exchange has one partition, so one member reads and the others wait as standby.</p>
+<p>Multiple consumers sharing the same consumer group automatically divide the exchange's <a href="partitions.html">partitions</a> among themselves. Whenever a member joins or leaves, GuaraMQ rebalances the partitions, and any partition that moves to a new owner resumes from the group's committed position. Unacked events are redelivered, giving at-least-once semantics.</p>
+<p>An unpartitioned exchange has only one partition, so a single member actively reads while any additional members in the group wait on standby to take over if it disconnects.</p>
 <h2 id="acks-and-nacks">Acks and nacks<a class="anchor" href="#acks-and-nacks" title="Permanent link">#</a></h2>
 <table>
 <thead>
 <tr>
-<th>You do</th>
+<th>Action</th>
 <th>Effect</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>basic.ack</code></td>
-<td>Moves the group's position forward</td>
+<td>Advances the group's position forward</td>
 </tr>
 <tr>
 <td><code>basic.nack(requeue=True)</code></td>
@@ -128,24 +128,25 @@
 </tr>
 <tr>
 <td><code>basic.nack(requeue=False)</code> / <code>basic.reject</code></td>
-<td>Skips it (counts as processed)</td>
+<td>Skips the event (counts it as processed)</td>
 </tr>
 <tr>
 <td><code>no_ack=True</code></td>
-<td>Commits on send</td>
+<td>Commits immediately on send</td>
 </tr>
 </tbody>
 </table>
-<p><code>basic.cancel</code> stops new deliveries, but acks of events already in flight still count.</p>
+<p>Calling <code>basic.cancel</code> stops new deliveries, while acks for events already in flight still count toward the group's position.</p>
 <h2 id="managing-groups">Managing groups<a class="anchor" href="#managing-groups" title="Permanent link">#</a></h2>
+<p>You can inspect, reposition, and delete consumer groups through the HTTP admin API:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/admin/consumer-groups<span class="w">                       </span><span class="c1"># members, owners, position, lag</span>
 curl<span class="w"> </span>-X<span class="w"> </span>PUT<span class="w"> </span>localhost:8080/admin/consumer-groups/billing/offsets<span class="w"> </span><span class="se">\</span>
 <span class="w">     </span>-H<span class="w"> </span><span class="s1">&#39;content-type: application/json&#39;</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;exchange&quot;: &quot;orders&quot;, &quot;offset&quot;: &quot;first&quot;}&#39;</span>
-curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span><span class="s2">&quot;localhost:8080/admin/consumer-groups/billing?exchange=orders&quot;</span><span class="w">   </span><span class="c1"># only without members</span>
+curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span><span class="s2">&quot;localhost:8080/admin/consumer-groups/billing?exchange=orders&quot;</span><span class="w">   </span><span class="c1"># only when no members are active</span>
 </code></pre></div>
 
-<p>The offset can be <code>"first"</code>, <code>"last"</code>, <code>"next"</code>, a number or <code>{"timestamp_ms": T}</code>, and you can pass <code>"partition": n</code> to move only one. Moving a group with active members works: they restart from the new position.</p>
-<p>The <a href="console.html">web console</a> has a <em>Consumer groups</em> page with lag per partition and buttons for all of this.</p>
+<p>The <code>offset</code> field accepts <code>"first"</code>, <code>"last"</code>, <code>"next"</code>, a numeric offset, or <code>{"timestamp_ms": T}</code>. You can also pass <code>"partition": n</code> to move a single partition instead of all of them. Repositioning a group with active members works seamlessly: they immediately restart from the new position.</p>
+<p>The <a href="console.html">web console</a> includes a <em>Consumer groups</em> page showing per-partition lag and buttons for all of these operations.</p>
 <p>Next: <a href="transactions.html">transactions</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/streams.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="retention.html"><span>Previous</span>Retention</a><a class="next" href="transactions.html"><span>Next</span>Transactions</a></nav>

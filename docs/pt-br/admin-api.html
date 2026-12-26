@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>API HTTP de administração | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/admin-api.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/admin-api.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/admin-api.html">
@@ -57,7 +57,8 @@
   <main class="content">
     <div class="crumb">Referência</div>
     <article><h1 id="admin-http-api">API HTTP de administração<a class="anchor" href="#admin-http-api" title="Permanent link">#</a></h1>
-<p>Tudo o que o <a href="console.html">console web</a> faz passa por esta API, na porta de administração (8080). Com <code>--users-file</code>, ela pede login HTTP Basic: usuários <code>monitoring</code> podem chamar <code>GET</code>, usuários <code>administrator</code> podem chamar tudo (veja <a href="security.html">Segurança</a>). Requisições e respostas são JSON.</p>
+<p>Tudo o que o <a href="console.html">console web</a> faz passa por esta API HTTP na porta de administração (<code>8080</code>). Todas as requisições e respostas usam JSON.</p>
+<p>Quando <code>--users-file</code> está configurado, os endpoints exigem autenticação HTTP Basic: usuários com perfil <code>monitoring</code> podem chamar endpoints <code>GET</code>, enquanto usuários <code>administrator</code> têm acesso completo (veja <a href="security.html">Segurança</a>).</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-u<span class="w"> </span>admin:secret<span class="w"> </span>localhost:8080/admin/overview
 </code></pre></div>
 
@@ -65,26 +66,26 @@
 <table>
 <thead>
 <tr>
-<th>Rota</th>
-<th>O quê</th>
+<th>Endpoint</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /health</code></td>
-<td><code>ok</code> (sem login)</td>
+<td>Retorna <code>ok</code> (sem autenticação).</td>
 </tr>
 <tr>
 <td><code>GET /metrics</code></td>
-<td>Prometheus (<a href="monitoring.html">Monitoramento</a>)</td>
+<td>Métricas no formato Prometheus (<a href="monitoring.html">Monitoramento</a>).</td>
 </tr>
 <tr>
 <td><code>GET /keda/queues/{queue}</code></td>
-<td>Métricas da fila para o KEDA (<code>active_aggregates</code>, <code>in_flight</code>, ...)</td>
+<td>Métricas da fila para o KEDA (<code>active_aggregates</code>, <code>in_flight</code>, etc.).</td>
 </tr>
 <tr>
 <td><code>GET /api/queues/{vhost}/{queue}</code></td>
-<td>Subconjunto da API do RabbitMQ para o scaler <code>rabbitmq</code> do KEDA</td>
+<td>Subconjunto da API do RabbitMQ compatível com o scaler <code>rabbitmq</code> do KEDA.</td>
 </tr>
 </tbody>
 </table>
@@ -92,30 +93,30 @@
 <table>
 <thead>
 <tr>
-<th>Rota</th>
-<th>O quê</th>
+<th>Endpoint</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /admin/overview</code></td>
-<td>Exchanges, filas e as suas métricas</td>
+<td>Exchanges, filas e suas respectivas métricas.</td>
 </tr>
 <tr>
 <td><code>GET /admin/topology</code></td>
-<td>Exchanges, filas e bindings</td>
+<td>Exchanges, filas e bindings.</td>
 </tr>
 <tr>
 <td><code>GET /admin/queues</code></td>
-<td>Métricas de todas as filas</td>
+<td>Métricas de todas as filas.</td>
 </tr>
 <tr>
 <td><code>GET /admin/stats/overview</code>, <code>/admin/stats/latest</code></td>
-<td>Séries temporais e taxas mais recentes (últimos 10 minutos)</td>
+<td>Séries temporais e taxas mais recentes dos últimos 10 minutos.</td>
 </tr>
 <tr>
 <td><code>GET /admin/stats/queues/{q}</code>, <code>/admin/stats/exchanges/{x}</code></td>
-<td>Séries temporais de uma fila ou exchange</td>
+<td>Séries temporais de uma fila ou exchange específica.</td>
 </tr>
 </tbody>
 </table>
@@ -123,44 +124,44 @@
 <table>
 <thead>
 <tr>
-<th>Rota</th>
-<th>O quê</th>
+<th>Endpoint</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /admin/exchanges/{x}/events</code></td>
-<td>Navega pelo log: <code>from</code>, <code>before</code>, <code>at_ms</code>, <code>aggregate</code>, <code>q</code> (busca de texto), <code>partition</code>, <code>limit</code></td>
+<td>Navega pelo log da exchange. Parâmetros de query: <code>from</code>, <code>before</code>, <code>at_ms</code>, <code>aggregate</code>, <code>q</code> (busca textual), <code>partition</code>, <code>limit</code>.</td>
 </tr>
 <tr>
 <td><code>GET /admin/exchanges/{x}/events/{offset}</code></td>
-<td>Um evento com headers e payload</td>
+<td>Retorna um único evento com headers e payload.</td>
 </tr>
 <tr>
 <td><code>GET /admin/exchanges/{x}/aggregates/{id}</code></td>
-<td>Reconstrói um agregado: o snapshot mais recente mais os eventos depois dele (<code>from_version</code>, <code>limit</code>)</td>
+<td>Reconstrói um agregado: snapshot mais recente seguido dos eventos posteriores (<code>from_version</code>, <code>limit</code>).</td>
 </tr>
 <tr>
 <td><code>PUT /admin/exchanges/{x}/aggregates/{id}/snapshot</code></td>
-<td><code>{"version": n, "content_type": "...", "payload": ...}</code></td>
+<td>Grava um snapshot: <code>{"version": n, "content_type": "...", "payload": ...}</code>.</td>
 </tr>
 <tr>
 <td><code>PATCH /admin/exchanges/{x}/config</code></td>
-<td>Muda o codec, o tamanho do segmento ou a retenção em tempo de execução</td>
+<td>Altera codec de compressão, tamanho de segmento ou retenção em tempo de execução.</td>
 </tr>
 <tr>
 <td><code>GET /admin/exchanges/{x}/storage</code></td>
-<td>Integridade do log: estado e intervalos perdidos</td>
+<td>Consulta o estado de integridade do log e eventuais intervalos perdidos.</td>
 </tr>
 <tr>
 <td><code>POST /admin/exchanges/{x}/storage/accept-loss</code></td>
-<td>Reconhece os intervalos perdidos (<a href="integrity.html">Integridade do log</a>)</td>
+<td>Reconhece intervalos perdidos (<a href="integrity.html">Integridade do log</a>).</td>
 </tr>
 </tbody>
 </table>
 <h3 id="aggregate-snapshots">Snapshots de agregado<a class="anchor" href="#aggregate-snapshots" title="Permanent link">#</a></h3>
-<p>Um snapshot é o estado de um agregado numa versão, calculado pela sua aplicação. O broker só o guarda, para que as leituras possam começar dele em vez do primeiro evento.</p>
-<p>Salve um:</p>
+<p>Um snapshot representa o estado de um agregado em uma determinada versão, calculado pela sua aplicação. O GuaraMQ apenas armazena esse ponto de partida para que leituras futuras retomem a partir dele em vez de reprocessar desde o primeiro evento.</p>
+<p>Para salvar um snapshot:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>PUT<span class="w"> </span>localhost:8080/admin/exchanges/accounts/aggregates/acc-7/snapshot<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s1">&#39;Content-Type: application/json&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;version&quot;: 120, &quot;payload&quot;: {&quot;balance&quot;: 4200, &quot;status&quot;: &quot;active&quot;}}&#39;</span>
@@ -170,16 +171,16 @@
 </code></pre></div>
 
 <ul>
-<li><code>version</code> (obrigatório): a versão do último evento que o snapshot inclui. Ela precisa estar entre 1 e a versão atual do agregado; senão a resposta é <code>400</code>. Uma exchange desconhecida dá <code>404</code>.</li>
+<li><code>version</code> (obrigatório): versão do último evento incorporado ao snapshot. Deve estar entre <code>1</code> e a versão atual do agregado; caso contrário, a API retorna <code>400</code>. Para uma exchange inexistente, o retorno é <code>404</code>.</li>
 <li><code>payload</code> (obrigatório):<ul>
-<li>qualquer valor JSON (objeto, array, número...) é guardado como JSON, e o <code>content_type</code> padrão é <code>application/json</code>;</li>
-<li>uma string JSON é guardada como os seus bytes UTF-8, com o <code>content_type</code> que você informar (por exemplo <code>text/plain</code>, ou XML). Binário não é decodificado: envie base64 numa string se precisar, e decodifique você mesmo.</li>
+<li>qualquer valor JSON que não seja string (objeto, array, número, etc.) é salvo como JSON, com <code>content_type</code> padrão <code>application/json</code>;</li>
+<li>uma string JSON é salva como seus bytes UTF-8 brutos, usando o <code>content_type</code> informado (por exemplo, <code>text/plain</code> ou XML). Dados binários não são decodificados automaticamente: se precisar gravar binário, envie em base64 dentro de uma string e decodifique na sua aplicação.</li>
 </ul>
 </li>
-<li><code>content_type</code> (opcional): veja acima.</li>
-<li>Um snapshot novo substitui o anterior do agregado.</li>
+<li><code>content_type</code> (opcional): tipo de conteúdo do payload (veja as regras acima).</li>
+<li>Salvar um novo snapshot substitui o snapshot anterior daquele agregado.</li>
 </ul>
-<p>Leia o agregado:</p>
+<p>Para ler o agregado:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/admin/exchanges/accounts/aggregates/acc-7
 </code></pre></div>
 
@@ -197,35 +198,35 @@
 </code></pre></div>
 
 <ul>
-<li>Sem <code>from_version</code>, a resposta traz o snapshot mais recente (ou <code>null</code>) e os eventos depois dele.</li>
-<li>Com <code>from_version</code>, o snapshot é pulado (<code>null</code>) e os eventos começam naquela versão, então <code>from_version=1</code> reconstrói desde o início.</li>
-<li><code>limit</code>: eventos por chamada, 1000 por padrão, no máximo 100000. Peça de novo com <code>from_version</code> = última versão + 1 para ler o resto.</li>
-<li>Os payloads aparecem como JSON quando o content type é JSON, como string quando são texto UTF-8, e como <code>{"hex": "..."}</code> nos outros casos.</li>
+<li>Sem <code>from_version</code>, a resposta traz o snapshot mais recente (ou <code>null</code> se não houver) seguido dos eventos gravados depois dele.</li>
+<li>Com <code>from_version</code>, o snapshot é ignorado (<code>null</code>) e os eventos começam naquela versão — usar <code>from_version=1</code> reconstrói o agregado desde o início.</li>
+<li><code>limit</code>: máximo de eventos por chamada (<code>1000</code> por padrão, até <code>100000</code>). Para ler o restante, faça uma nova requisição com <code>from_version</code> igual à última versão retornada + 1.</li>
+<li>Os payloads são retornados como JSON quando o content type é JSON, como string quando forem texto UTF-8 válido e como <code>{"hex": "..."}</code> nos demais casos.</li>
 </ul>
 <h2 id="queues">Filas<a class="anchor" href="#queues" title="Permanent link">#</a></h2>
 <table>
 <thead>
 <tr>
-<th>Rota</th>
-<th>O quê</th>
+<th>Endpoint</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /admin/queues/{q}/inspect</code></td>
-<td>Snapshot: subfilas, entregas em voo, consumidores, DLQ (nada é consumido)</td>
+<td>Inspeção não destrutiva da fila: subfilas, entregas em andamento (<em>in-flight</em>), consumidores e DLQ (nada é consumido).</td>
 </tr>
 <tr>
 <td><code>GET /admin/queues/{q}/pending</code></td>
-<td>Eventos pendentes em ordem de entrega (<code>aggregate</code>, <code>skip</code>, <code>limit</code>)</td>
+<td>Eventos pendentes em ordem de entrega (<code>aggregate</code>, <code>skip</code>, <code>limit</code>).</td>
 </tr>
 <tr>
 <td><code>POST /admin/queues/{q}/purge</code></td>
-<td>Descarta os eventos pendentes</td>
+<td>Descarta todos os eventos pendentes da fila.</td>
 </tr>
 <tr>
 <td><code>POST /admin/queues/{q}/redrive</code></td>
-<td>Faz o redrive da DLQ; opcional <code>{"aggregate_id": "..."}</code></td>
+<td>Faz o redrive dos eventos da DLQ; corpo opcional <code>{"aggregate_id": "..."}</code> para reprocessar apenas um agregado.</td>
 </tr>
 </tbody>
 </table>
@@ -233,22 +234,22 @@
 <table>
 <thead>
 <tr>
-<th>Rota</th>
-<th>O quê</th>
+<th>Endpoint</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /admin/consumer-groups</code></td>
-<td>Grupos, membros, donos das partições, posições e lag</td>
+<td>Grupos de consumidores, membros, atribuição de partições, offsets confirmados e lag.</td>
 </tr>
 <tr>
 <td><code>PUT /admin/consumer-groups/{g}/offsets</code></td>
-<td><code>{"exchange": "...", "partition": n?, "offset": "first" \| "last" \| "next" \| N \| {"timestamp_ms": T}}</code></td>
+<td>Reposiciona offsets do grupo: <code>{"exchange": "...", "partition": n?, "offset": "first" \| "last" \| "next" \| N \| {"timestamp_ms": T}}</code>.</td>
 </tr>
 <tr>
 <td><code>DELETE /admin/consumer-groups/{g}?exchange=X</code></td>
-<td>Esquece um grupo sem membros</td>
+<td>Remove um grupo de consumidores sem membros ativos.</td>
 </tr>
 </tbody>
 </table>
@@ -256,18 +257,18 @@
 <table>
 <thead>
 <tr>
-<th>Rota</th>
-<th>O quê</th>
+<th>Endpoint</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>POST /admin/backup</code></td>
-<td>Backup incremental em <code>--backup-dir/&lt;name&gt;</code> (corpo <code>{"name": "..."}</code>, padrão <code>default</code>)</td>
+<td>Dispara um backup incremental em <code>--backup-dir/&lt;name&gt;</code> (corpo opcional <code>{"name": "..."}</code>, padrão <code>default</code>).</td>
 </tr>
 <tr>
 <td><code>GET /admin/backups</code></td>
-<td>Os backups e o conteúdo deles</td>
+<td>Lista os backups existentes e seu conteúdo.</td>
 </tr>
 </tbody>
 </table>
@@ -275,42 +276,42 @@
 <table>
 <thead>
 <tr>
-<th>Rota</th>
-<th>O quê</th>
+<th>Endpoint</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /admin/cluster</code></td>
-<td>Modo (<code>single-node</code>, <code>postgres</code> ou <code>raft</code>), nó que atende a requisição, líder e época (o termo do Raft); no Multi-Raft, cada grupo com líder, termo, índices e réplicas</td>
+<td>Modo do cluster (<code>single-node</code>, <code>postgres</code> ou <code>raft</code>), nó que atendeu à requisição, líder e época (termo do Raft); no Multi-Raft, cada grupo com líder, termo, índices e réplicas.</td>
 </tr>
 <tr>
 <td><code>GET /admin/cluster/members</code></td>
-<td>Membros do Raft: líder, votantes, learners, operações em andamento</td>
+<td>Membros do Raft: líder, votantes, <em>learners</em> e operações em andamento.</td>
 </tr>
 <tr>
 <td><code>POST /admin/cluster/members</code></td>
-<td>Adiciona um nó: <code>{"node_id", "raft", "amqp", "admin", "grpc"}</code> (responde 202)</td>
+<td>Adiciona um nó ao cluster: <code>{"node_id", "raft", "amqp", "admin", "grpc"}</code> (retorna <code>202</code>).</td>
 </tr>
 <tr>
 <td><code>DELETE /admin/cluster/members/{id}</code></td>
-<td>Remove um nó (recusado sem uma maioria viva)</td>
+<td>Remove um nó do cluster (recusado se não houver maioria ativa).</td>
 </tr>
 <tr>
 <td><code>POST /admin/cluster/members/{id}/resync</code></td>
-<td>Ressincroniza a réplica de um nó</td>
+<td>Ressincroniza a réplica de um nó.</td>
 </tr>
 <tr>
 <td><code>GET</code>, <code>POST /admin/groups/{g}/members</code>, <code>DELETE</code>, <code>POST .../{id}/resync</code></td>
-<td>O mesmo por grupo, no Multi-Raft</td>
+<td>Endpoints equivalentes por grupo no modo Multi-Raft.</td>
 </tr>
 <tr>
 <td><code>GET /admin/placement/{name}</code></td>
-<td>Multi-Raft: hash tag, grupo e líder de um nome</td>
+<td>Multi-Raft: retorna a hash tag, o grupo e o líder de um nome.</td>
 </tr>
 <tr>
 <td><code>POST /admin/groups/{g}/transfer-leader/{node}</code></td>
-<td>Multi-Raft: move o líder de um grupo</td>
+<td>Multi-Raft: transfere a liderança de um grupo para outro nó.</td>
 </tr>
 </tbody>
 </table></article>

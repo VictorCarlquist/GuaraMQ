@@ -1,11 +1,11 @@
-<!-- source: a6aff08e16b8 -->
-# Versões e atualizações {#releases-and-upgrades}
+<!-- source: 8e1971ab37d7 -->
+# Releases e atualizações {#releases-and-upgrades}
 
-Toda versão é uma tag git. Enviar `vX.Y.Z` roda os testes, compila a imagem para amd64 e arm64, faz o scan, assina e publica o GitHub Release. Ninguém compila uma versão no notebook.
+Toda release do GuaraMQ é automatizada a partir de uma tag git. Enviar `vX.Y.Z` dispara o pipeline de CI para executar a suíte de testes, compilar imagens multiarquitetura (`amd64` e `arm64`), fazer a varredura de vulnerabilidades, assinar os artefatos e publicar o GitHub Release. Nenhuma release é gerada manualmente em um notebook.
 
 ## Imagens {#images}
 
-As imagens ficam no GitHub Container Registry:
+As imagens de contêiner são publicadas no GitHub Container Registry:
 
 ```bash
 docker pull ghcr.io/victorcarlquist/guaramq:0.2.0
@@ -13,29 +13,32 @@ docker pull ghcr.io/victorcarlquist/guaramq:0.2.0
 
 | Tag | Aponta para | Muda? |
 |---|---|---|
-| `0.2.1` | exatamente aquela versão | nunca |
-| `0.2` | a `0.2.x` mais nova | sim, a cada patch |
-| `latest` | a versão estável mais nova | sim |
-| `0.3.0-rc.1` | uma release candidate | nunca; não move `0.2` nem `latest` |
-| `edge` | o último commit na `main` | a cada merge |
-| `sha-3f76433` | um commit na `main` | nunca |
+| `0.2.1` | Exatamente aquela release | Nunca |
+| `0.2` | A versão `0.2.x` mais recente | Sim, a cada patch |
+| `latest` | A release estável mais recente | Sim |
+| `0.3.0-rc.1` | Uma release candidate | Nunca; não move `0.2` nem `latest` |
+| `edge` | O último commit na `main` | Sim, a cada merge |
+| `sha-3f76433` | Um commit específico na `main` | Nunca |
 
-Em produção, fixe a versão completa (`0.2.1`) ou, melhor ainda, o digest (`ghcr.io/victorcarlquist/guaramq@sha256:...`). `latest` e `edge` são para o seu notebook.
+Em produção, fixe sempre a versão completa (`0.2.1`) ou, melhor ainda, o digest imutável (`ghcr.io/victorcarlquist/guaramq@sha256:...`). Deixe `latest` e `edge` apenas para desenvolvimento local.
 
-> não existe a tag `0` enquanto a versão for 0.x: na 0.x, uma minor pode quebrar coisas.
+!!! note "Nota"
+    Não existe uma tag flutuante `0` enquanto o GuaraMQ estiver na série `0.x`, pois versões *minor* durante a fase `0.x` podem introduzir mudanças incompatíveis.
 
-A imagem é distroless: glibc e o binário `guaramq`, sem shell, sem gerenciador de pacotes, sem OpenSSL (o TLS é rustls). Ela roda como o usuário `nonroot` (uid 65532), guarda os dados em `/data` e tem cerca de 17 MB para baixar.
+A imagem é *distroless*: contém apenas `glibc` e o binário `guaramq` — sem shell, sem gerenciador de pacotes e sem OpenSSL (o TLS é tratado pelo `rustls`). Ela executa como o usuário `nonroot` (UID `65532`), armazena os dados em `/data` e tem cerca de 17 MB para download.
 
-## O que é verificado antes de uma versão {#what-is-checked-before-a-release}
+## O que é verificado antes de cada release {#what-is-checked-before-a-release}
 
-- Clippy, testes unitários e a suíte e2e inteira (com PostgreSQL e um servidor S3).
-- Trivy no `Cargo.lock` e na imagem: um alerta HIGH ou CRITICAL que tenha correção bloqueia a versão.
-- O binário é compilado com `cargo auditable`, então os scanners também enxergam os crates compilados nele, não só os pacotes do sistema.
-- A tag precisa bater com a versão no `Cargo.toml` e apontar para um commit na `main`.
+Antes de publicar uma nova versão, o pipeline valida:
 
-## Verificando uma imagem {#verifying-an-image}
+- **Qualidade de código e testes**: Clippy, testes unitários e toda a suíte ponta a ponta (*e2e*), executada com PostgreSQL e um servidor S3.
+- **Varredura de vulnerabilidades**: Trivy no `Cargo.lock` e na imagem final; qualquer alerta `HIGH` ou `CRITICAL` que já possua correção bloqueia a release.
+- **Binário auditável**: o executável é compilado com `cargo auditable`, permitindo que scanners inspecionem também os crates Rust compilados no binário, e não apenas os pacotes do sistema operacional.
+- **Consistência da tag**: a tag git precisa corresponder à versão em `Cargo.toml` e apontar para um commit na branch `main`.
 
-As imagens são assinadas com o [cosign](https://docs.sigstore.dev/) no modo keyless: a assinatura diz "compilada pelo workflow de imagem deste repositório, a partir desta tag". Não existe chave para vazar.
+## Verificando a autenticidade de uma imagem {#verifying-an-image}
+
+As imagens são assinadas com o [cosign](https://docs.sigstore.dev/) no modo *keyless*. Em vez de depender de uma chave estática que poderia vazar, a assinatura comprova criptograficamente que a imagem foi compilada pelo workflow oficial deste repositório a partir da tag correspondente:
 
 ```bash
 cosign verify ghcr.io/victorcarlquist/guaramq:0.2.0 \
@@ -43,49 +46,49 @@ cosign verify ghcr.io/victorcarlquist/guaramq:0.2.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Cada imagem também traz um SBOM e um atestado de proveniência do build:
+Cada imagem também inclui um SBOM e um atestado de proveniência de build:
 
 ```bash
 docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.2.0 --format '{{ json .SBOM }}'
 ```
 
-## Versões {#versions}
+## Versionamento e compatibilidade {#versions}
 
-O GuaraMQ segue o [SemVer](https://semver.org). Para um broker, "compatível" significa mais que a API: significa os **dados em disco** e o **protocolo entre os nós do cluster**.
+O GuaraMQ segue o [SemVer](https://semver.org). Para um message broker, compatibilidade vai além das APIs de cliente — ela também envolve o **formato dos dados em disco** e o **protocolo entre os nós do cluster**:
 
-| Versão | Dados em disco | Protocolo do cluster | Atualização rolling |
+| Tipo de release | Dados em disco | Protocolo do cluster | Atualização *rolling* |
 |---|---|---|---|
-| patch (`0.2.0` → `0.2.1`) | sem mudança | sem mudança | sim |
-| minor, enquanto 0.x (`0.2` → `0.3`) | pode mudar; lê a minor anterior | pode mudar | as notas da versão dizem |
-| major, a partir da 1.0 | pode precisar de migração | pode mudar | as notas da versão trazem os passos |
+| Patch (`0.2.0` → `0.2.1`) | Sem alterações | Sem alterações | Sim |
+| Minor, enquanto `0.x` (`0.2` → `0.3`) | Pode mudar; lê a minor anterior | Pode mudar | Verifique as notas da release |
+| Major, a partir de `1.0` | Pode exigir migração | Pode mudar | Siga os passos nas notas da release |
 
-Regras que nunca mudam:
+Regras de compatibilidade que nunca mudam:
 
-- Uma versão nova sempre abre os dados da minor anterior. Você nunca precisa restaurar um backup para atualizar um passo.
-- Pular minors (`0.2` → `0.4`) não é suportado: passe pela `0.3`.
-- Downgrades não são suportados depois que a versão nova gravou no diretório de dados. Faça um [backup](backup.html) antes de atualizar.
+- Uma versão nova sempre abre os dados gravados pela versão *minor* imediatamente anterior. Você nunca precisa restaurar um backup para avançar um passo.
+- Pular versões *minor* (`0.2` → `0.4`) não é suportado: atualize em sequência passando pela `0.3`.
+- Downgrades não são suportados depois que a nova versão gravar no diretório de dados. Faça um [backup](backup.html) antes de atualizar.
 
 ## Atualizando um cluster {#upgrading-a-cluster}
 
-Para um patch, ou uma minor cujas notas dizem que a atualização rolling é suportada:
+Para uma release patch, ou para uma minor cujas notas confirmem suporte a atualização *rolling*:
 
-1. Atualize um seguidor por vez. Espere ele voltar ao grupo (`GET /admin/cluster`) antes do próximo.
-2. Atualize o líder por último. A liderança passa para um nó já atualizado.
+1. Atualize um seguidor por vez, aguardando cada nó retornar ao seu grupo (`GET /admin/cluster`) antes de passar para o próximo.
+2. Atualize o líder por último, permitindo que a liderança migre de forma limpa para um nó já atualizado.
 
-Se as notas dizem que a atualização não é rolling, pare o cluster inteiro, atualize todos os nós e inicie de novo.
+Se as notas da release indicarem que a atualização não suporta modo *rolling*, pare o cluster inteiro, atualize todos os nós e inicie o cluster novamente.
 
 ## Correções de segurança {#security-fixes}
 
-As imagens base e os crates são atualizados pelo Dependabot toda semana. Todo merge publica `edge`. Quando uma correção importa (um alerta que afeta o GuaraMQ), ela sai como uma nova versão patch: uma tag publicada nunca é recompilada, então `0.2.1` são os mesmos bytes para sempre.
+As imagens base e os crates Rust são atualizados semanalmente pelo Dependabot, e cada merge na `main` publica uma nova imagem `edge`. Quando um alerta de segurança afeta o GuaraMQ, a correção sai em uma nova versão patch. Tags já publicadas nunca são recompiladas ou sobrescritas — `0.2.1` sempre corresponde exatamente aos mesmos bytes.
 
-## Lançando uma versão (mantenedores) {#cutting-a-release-maintainers}
+## Publicando uma release (mantenedores) {#cutting-a-release-maintainers}
 
 ```bash
-# 1. bump the version in Cargo.toml, merge it to main
-# 2. tag the merge commit and push the tag
+# 1. Atualize a versão no Cargo.toml e faça o merge na main
+# 2. Crie a tag no commit de merge e envie a tag
 git switch main && git pull
 git tag -s v0.2.0 -m "GuaraMQ 0.2.0"
 git push origin v0.2.0
 ```
 
-Para uma release candidate, crie a tag `v0.2.0-rc.1` (o Cargo.toml já pode dizer `0.2.0`). O workflow recusa uma tag que não bate com o `Cargo.toml` ou que não está na `main`.
+Para uma release candidate, crie a tag `v0.2.0-rc.1` (o `Cargo.toml` já pode estar com `0.2.0`). O workflow recusa qualquer tag que não corresponda ao `Cargo.toml` ou que não esteja na `main`.

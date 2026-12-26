@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Console web | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/console.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/console.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/console.html">
@@ -57,47 +57,47 @@
   <main class="content">
     <div class="crumb">Operação</div>
     <article><h1 id="web-console">Console web<a class="anchor" href="#web-console" title="Permanent link">#</a></h1>
-<p>Abra <code>http://localhost:8080/ui</code>. O console vem embutido no binário, funciona em todos os modos (nó único e clusters) e não precisa de mais nada instalado.</p>
+<p>Acesse <code>http://localhost:8080/ui</code> no navegador. O console web já vem embutido no binário do GuaraMQ, funciona da mesma forma em nó único ou em cluster e não exige nenhuma instalação adicional.</p>
 <p><img alt="A página de visão geral do console do GuaraMQ" class="shot" loading="lazy" src="../assets/screens/overview.png" /></p>
 <h2 id="nothing-is-consumed">Nada é consumido<a class="anchor" href="#nothing-is-consumed" title="Permanent link">#</a></h2>
-<p>Toda visão lê o log ou tira um snapshot de uma fila. Olhar uma mensagem nunca a tira da fila nem a marca como reentregue. (No RabbitMQ, "Get messages" tira a mensagem da cabeça da fila e a coloca de volta.)</p>
+<p>Todas as telas do console leem diretamente do log de eventos ou tiram um snapshot não destrutivo da fila. Inspecionar uma mensagem nunca a remove da fila nem a marca como reentregue — diferente do "Get messages" do RabbitMQ, que retira a mensagem do início da fila e a recoloca depois.</p>
 <blockquote>
-<p>e você pode inspecionar qualquer mensagem da fila, não só a mais antiga ;)</p>
+<p>E você pode inspecionar qualquer mensagem pendente da fila, não apenas a mais antiga ;)</p>
 </blockquote>
 <h2 id="overview">Visão geral<a class="anchor" href="#overview" title="Permanent link">#</a></h2>
-<p>Totais no topo (mensagens prontas e em voo, agregados ativos, quarentenas, DLQ, consumidores), dois gráficos dos últimos 10 minutos (uma amostra a cada 5 s, coletada pelo servidor) e as filas mais movimentadas. Tudo se atualiza a cada 5 segundos; desmarque a caixa no canto superior direito para congelar.</p>
+<p>A página inicial resume a saúde do broker de relance: totalizadores no topo (mensagens prontas e em andamento, agregados ativos, quarentenas, volume na DLQ e consumidores conectados), dois gráficos dos últimos 10 minutos (com amostras coletadas pelo servidor a cada 5 segundos) e uma tabela com as filas mais movimentadas. A tela se atualiza automaticamente a cada 5 segundos; desmarque a opção no canto superior direito para pausar as atualizações durante uma investigação.</p>
 <h2 id="exchanges-and-the-log-browser">Exchanges e o navegador de log<a class="anchor" href="#exchanges-and-the-log-browser" title="Permanent link">#</a></h2>
 <p><img alt="A lista de exchanges" class="shot" loading="lazy" src="../assets/screens/exchanges.png" /></p>
-<p>A lista mostra os eventos, a taxa de publicação e a integridade de cada exchange. Clique numa para abrir o <strong>navegador de log</strong>:</p>
+<p>A tela de Exchanges lista o total de eventos, a taxa de publicação e o status de integridade de cada exchange. Clique em uma exchange para abrir o <strong>navegador de log</strong>:</p>
 <p><img alt="O navegador de log da exchange orders" class="shot" loading="lazy" src="../assets/screens/log-browser.png" /></p>
 <ul>
-<li>Navegue dos mais novos para os mais antigos, a partir de um offset ou de uma data e hora (busca binária no log).</li>
-<li>Filtre por agregado para reconstruir o histórico dele em ordem de versão.</li>
-<li>Busque texto nos payloads, headers e ids, dentro de uma janela que você escolhe.</li>
-<li>Escolha a partição, nas exchanges particionadas.</li>
+<li>Navegue dos eventos mais recentes para os mais antigos, salte para um offset específico ou busque por data e hora (via busca binária no log).</li>
+<li>Filtre por ID de agregado para reconstruir o histórico completo de uma entidade em ordem de versão.</li>
+<li>Pesquise texto em payloads, headers e IDs de mensagem dentro da janela que você escolher.</li>
+<li>Alterne entre partições quando a exchange for particionada.</li>
 </ul>
-<p>Clique num evento para ver tudo sobre ele, com um link que você pode compartilhar:</p>
+<p>Clique em qualquer evento para abrir o painel lateral com payload, headers e metadados completos, incluindo um link compartilhável:</p>
 <p><img alt="O painel de detalhes do evento" class="shot" loading="lazy" src="../assets/screens/event.png" /></p>
 <h2 id="queues-and-the-inspector">Filas e o inspetor<a class="anchor" href="#queues-and-the-inspector" title="Permanent link">#</a></h2>
 <p><img alt="A lista de filas" class="shot" loading="lazy" src="../assets/screens/queues.png" /></p>
-<p>Clique numa fila para abrir o <strong>inspetor</strong>. A primeira aba mostra as subfilas por agregado, das mais profundas para as mais rasas: as chaves quentes.</p>
+<p>Clique em uma fila para abrir o <strong>inspetor</strong>. A primeira aba lista as subfilas agrupadas por agregado, ordenadas da mais profunda para a mais rasa, destacando imediatamente as chaves quentes:</p>
 <p><img alt="Subfilas por agregado da fila billing" class="shot" loading="lazy" src="../assets/screens/queue-subqueues.png" /></p>
-<p><strong>Messages</strong> lista os eventos pendentes na ordem exata em que serão entregues, por agregado, com o estado de cada um (pronto, em voo, parado atrás de uma quarentena, reentrega):</p>
+<p>A aba <strong>Messages</strong> lista os eventos pendentes na ordem exata em que serão entregues por agregado, exibindo o estado de cada um (pronto, em andamento, retido por quarentena ou aguardando reentrega):</p>
 <p><img alt="Mensagens pendentes em ordem de entrega" class="shot" loading="lazy" src="../assets/screens/queue-messages.png" /></p>
-<p><strong>In flight</strong> mostra cada entrega com o seu <code>x-lock-epoch</code>, o consumidor que a segura, há quanto tempo foi enviada e quando a sua trava expira:</p>
-<p><img alt="Entregas em voo" class="shot" loading="lazy" src="../assets/screens/queue-inflight.png" /></p>
-<p><strong>DLQ</strong> mostra as dead letters com o motivo e um botão de redrive por agregado. Aqui você vê uma quarentena em ação: depois que um evento de um pedido falhou, os eventos seguintes daquele pedido esperam na DLQ como <code>preceding_event_dead_lettered</code>, em ordem, enquanto todos os outros pedidos continuam fluindo (veja <a href="dead-letters.html">Dead letters e redrive</a>).</p>
+<p>A aba <strong>In flight</strong> mostra cada entrega ativa com o seu <code>x-lock-epoch</code>, o consumidor responsável por ela, há quanto tempo foi despachada e quando o seu lock de entrega expira:</p>
+<p><img alt="Entregas em andamento" class="shot" loading="lazy" src="../assets/screens/queue-inflight.png" /></p>
+<p>A aba <strong>DLQ</strong> exibe os eventos em dead letter, o motivo da falha e um botão de redrive por agregado. Na captura abaixo, você vê uma quarentena em ação: depois que um evento de um pedido falhou, os eventos seguintes daquele mesmo pedido ficam aguardando na DLQ com o motivo <code>preceding_event_dead_lettered</code>, preservando a ordem enquanto todos os outros pedidos seguem fluindo normalmente (veja <a href="dead-letters.html">Dead letters e redrive</a>).</p>
 <p><img alt="A DLQ da fila fraud-check" class="shot" loading="lazy" src="../assets/screens/queue-dlq.png" /></p>
-<p>As outras abas mostram os consumidores (prefetch, em voo, estado), as novas tentativas e o backlog por exchange com a idade do evento pendente mais antigo.</p>
+<p>As demais abas mostram os consumidores conectados (prefetch, entregas em andamento e estado), as retentativas agendadas e o backlog por exchange junto com a idade do evento pendente mais antigo.</p>
 <h2 id="consumer-groups">Grupos de consumidores<a class="anchor" href="#consumer-groups" title="Permanent link">#</a></h2>
-<p>Lag por partição, quem é dono de cada partição e botões para mover a posição de um grupo ou apagá-lo (veja <a href="streams.html">Streams</a>).</p>
+<p>A página de grupos de consumidores mostra o lag por partição, qual consumidor detém cada partição e os controles para reposicionar o offset de um grupo ou removê-lo (veja <a href="streams.html">Streams</a>).</p>
 <p><img alt="A página de grupos de consumidores" class="shot" loading="lazy" src="../assets/screens/consumer-groups.png" /></p>
 <h2 id="cluster">Cluster<a class="anchor" href="#cluster" title="Permanent link">#</a></h2>
-<p>Em nó único, com lease do PostgreSQL ou em <a href="raft.html">Raft</a>, a página mostra o modo, o nó que atende a requisição, o líder e sua época. Os seguidores encaminham as requisições de administração para o líder. No Raft, a época é o termo, e a tabela de membros mostra os votantes, os learners e seus endereços.</p>
-<p>No <a href="multi-raft.html">Multi-Raft</a>, a página mostra o líder, o termo, os índices do log e aplicados e as réplicas de cada grupo.</p>
+<p>Em nó único, com lease no PostgreSQL ou em <a href="raft.html">Raft</a> de grupo único, a página exibe o modo ativo, o nó que está atendendo a requisição, o líder atual e sua época (os seguidores encaminham automaticamente requisições administrativas para o líder). No Raft, a época corresponde ao termo, e a tabela de membros mostra votantes, learners e seus endereços anunciados.</p>
+<p>No <a href="multi-raft.html">Multi-Raft</a>, a página detalha essas informações por grupo Raft, mostrando o líder, o termo, os índices do log e aplicados e as réplicas de cada grupo.</p>
 <h2 id="login">Login<a class="anchor" href="#login" title="Permanent link">#</a></h2>
-<p>Com <code>--users-file</code>, o console pede login. Usuários <code>monitoring</code> podem olhar; usuários <code>administrator</code> também podem fazer redrive, purge e mover grupos de consumidores (veja <a href="security.html">Segurança</a>).</p>
-<p>Os dados vêm da mesma <a href="admin-api.html">API HTTP de administração</a> que você pode usar em scripts.</p></article>
+<p>Quando <code>--users-file</code> está habilitado, o console solicita login. Usuários com a tag <code>monitoring</code> têm acesso somente leitura; usuários com a tag <code>administrator</code> também podem fazer redrive de dead letters, executar purge em filas e reposicionar grupos de consumidores (veja <a href="security.html">Segurança</a>).</p>
+<p>Todos os dados exibidos no console vêm da mesma <a href="admin-api.html">API HTTP de administração</a> que você pode usar em scripts e automações.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/console.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="security.html"><span>Anterior</span>Usuários, permissões e TLS</a><a class="next" href="monitoring.html"><span>Próxima</span>Monitoramento e autoscaling</a></nav>
   </main>

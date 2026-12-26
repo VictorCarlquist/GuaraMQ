@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Backup e restauração | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/backup.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/backup.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/backup.html">
@@ -57,43 +57,44 @@
   <main class="content">
     <div class="crumb">Operação</div>
     <article><h1 id="backup-and-restore">Backup e restauração<a class="anchor" href="#backup-and-restore" title="Permanent link">#</a></h1>
-<p>Os backups são lógicos e incrementais, e passam pelas mesmas interfaces de armazenamento que todo o resto. Por isso funcionam com qualquer backend, e você pode restaurar num backend diferente (backup do <code>fs_log</code>, restauração no <code>embedded_kv</code>).</p>
-<h2 id="with-the-broker-running">Com o broker rodando<a class="anchor" href="#with-the-broker-running" title="Permanent link">#</a></h2>
-<p>Inicie o broker com <code>--backup-dir /backups</code>, e então:</p>
+<p>Os backups do GuaraMQ são <strong>lógicos</strong> e <strong>incrementais</strong>. Como tanto o backup quanto a restauração passam pelas mesmas interfaces de armazenamento usadas pelo restante do broker — em vez de copiar arquivos internos diretamente —, o mecanismo funciona com qualquer backend e permite até migrar entre backends diferentes (por exemplo, fazer backup de <code>fs_log</code> e restaurar em <code>embedded_kv</code>).</p>
+<h2 id="with-the-broker-running">Com o broker em execução<a class="anchor" href="#with-the-broker-running" title="Permanent link">#</a></h2>
+<p>Você pode gerar backups consistentes online sem interromper o tráfego. Inicie o broker com <code>--backup-dir /backups</code> e, em seguida, acione e liste os backups pela API administrativa:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-u<span class="w"> </span>admin:...<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/backup<span class="w"> </span><span class="se">\</span>
 <span class="w">     </span>-H<span class="w"> </span><span class="s1">&#39;content-type: application/json&#39;</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;name&quot;: &quot;nightly&quot;}&#39;</span>
 curl<span class="w"> </span>-u<span class="w"> </span>admin:...<span class="w"> </span>localhost:8080/admin/backups
 </code></pre></div>
 
-<p>Rode de novo com o mesmo nome e só o que mudou é exportado.</p>
-<h2 id="offline">Offline<a class="anchor" href="#offline" title="Permanent link">#</a></h2>
-<p>Com o broker parado, usando as mesmas opções de armazenamento do broker:</p>
+<p>Ao executar a requisição novamente com o mesmo <code>name</code>, o broker realiza uma exportação incremental, gravando apenas o que mudou desde o backup anterior.</p>
+<h2 id="offline">Backup e restauração offline<a class="anchor" href="#offline" title="Permanent link">#</a></h2>
+<p>Com o broker parado, utilize a CLI <code>guaramq</code> com as mesmas opções de armazenamento configuradas no broker:</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>backup<span class="w">  </span>--to<span class="w"> </span>/backups/nightly<span class="w"> </span>--data-dir<span class="w"> </span>./data
-guaramq<span class="w"> </span>restore<span class="w"> </span>--from<span class="w"> </span>/backups/nightly<span class="w"> </span>--data-dir<span class="w"> </span>./data-new<span class="w">                          </span><span class="c1"># everything</span>
-guaramq<span class="w"> </span>restore<span class="w"> </span>--from<span class="w"> </span>/backups/nightly<span class="w"> </span>--data-dir<span class="w"> </span>./data-new<span class="w"> </span>--until-ms<span class="w"> </span><span class="m">1764430000000</span><span class="w">  </span><span class="c1"># point in time</span>
+guaramq<span class="w"> </span>restore<span class="w"> </span>--from<span class="w"> </span>/backups/nightly<span class="w"> </span>--data-dir<span class="w"> </span>./data-new<span class="w">                          </span><span class="c1"># restauração completa</span>
+guaramq<span class="w"> </span>restore<span class="w"> </span>--from<span class="w"> </span>/backups/nightly<span class="w"> </span>--data-dir<span class="w"> </span>./data-new<span class="w"> </span>--until-ms<span class="w"> </span><span class="m">1764430000000</span><span class="w">  </span><span class="c1"># ponto no tempo</span>
 </code></pre></div>
 
-<h2 id="a-new-cluster-from-a-backup">Um cluster novo a partir de um backup<a class="anchor" href="#a-new-cluster-from-a-backup" title="Permanent link">#</a></h2>
+<h2 id="a-new-cluster-from-a-backup">Criando um novo cluster a partir de um backup<a class="anchor" href="#a-new-cluster-from-a-backup" title="Permanent link">#</a></h2>
+<p>Para inicializar um novo cluster Raft ou Multi-Raft diretamente a partir de um backup, passe <code>--restore-from</code> ao subir os nós:</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>--storage-backend<span class="w"> </span>raft<span class="w"> </span>...<span class="w"> </span>--restore-from<span class="w"> </span>/backups/nightly
 </code></pre></div>
 
-<p>O primeiro líder restaura pelo Raft, então todas as réplicas recebem os dados. No Multi-Raft há um diretório por grupo (<code>group-&lt;g&gt;</code>), e o cluster novo precisa ter o mesmo número de grupos.</p>
+<p>O primeiro líder eleito executa a restauração por meio do Raft, garantindo que todas as réplicas recebam os mesmos dados. No modo Multi-Raft, o backup contém um diretório por grupo (<code>group-&lt;g&gt;</code>), e o novo cluster precisa ser configurado com o mesmo número de grupos.</p>
 <h2 id="how-it-works">Como funciona<a class="anchor" href="#how-it-works" title="Permanent link">#</a></h2>
 <ul>
-<li><strong>Incremental</strong>: os logs são append-only, então cada execução exporta só os offsets depois do backup anterior. Se uma exchange foi recriada, ou se a retenção apagou além do fim do backup, essa exchange é exportada de novo do zero. Um backup pode guardar mais histórico que o log ao vivo.</li>
-<li><strong>Consistente e seguro contra quedas</strong>: o estado das filas é lido antes das cabeças dos logs, então nenhuma fila aponta além dos eventos exportados. Arquivos novos levam um número de geração, cada bloco tem um CRC, e o <code>manifest.json</code> é substituído de forma atômica no fim. Um backup interrompido deixa o anterior intacto.</li>
-<li><strong>Ponto no tempo</strong>: cada log volta ao seu último evento com <code>timestamp &lt;= until</code>. As posições das filas, as novas tentativas, os ponteiros da DLQ e os bindings são ajustados para que nada aponte para um offset que não existe mais.</li>
-<li><strong>As versões são preservadas</strong>: as versões dos agregados anteriores ao primeiro offset do backup são salvas, então um log restaurado nunca reutiliza uma versão.</li>
-<li><strong>Destino seguro</strong>: a restauração só roda num destino vazio. Foi interrompida? Rode de novo e ela continua de onde parou.</li>
+<li><strong>Incremental</strong>: como os logs de eventos são <em>append-only</em>, cada execução exporta apenas os offsets gravados após o backup anterior. Se uma exchange for recriada, ou se a política de retenção remover eventos além do ponto final do último backup, essa exchange é exportada novamente do zero. Assim, um backup pode manter um histórico mais longo do que o log ao vivo.</li>
+<li><strong>Consistente e seguro contra falhas</strong>: o estado das filas é lido antes das cabeças dos logs, garantindo que nenhuma fila restaurada aponte além dos eventos exportados. Novos arquivos recebem um número de geração, cada bloco possui um checksum CRC e o arquivo <code>manifest.json</code> é substituído atomicamente ao final. Se o backup for interrompido no meio, o backup anterior permanece intacto.</li>
+<li><strong>Recuperação em um ponto no tempo</strong>: ao restaurar com <code>--until-ms</code>, cada log retrocede até o último evento com <code>timestamp &lt;= until</code>. Posições de filas, novas tentativas agendadas, ponteiros da DLQ e bindings são ajustados automaticamente para que nada referencie um offset que não existe mais.</li>
+<li><strong>Preservação de versões</strong>: as versões dos agregados anteriores ao primeiro offset do backup são registradas, garantindo que um log restaurado nunca reutilize uma versão já emitida.</li>
+<li><strong>Destino seguro e retomável</strong>: a restauração só grava em um diretório de destino vazio para evitar sobrescritas acidentais. Se o processo for interrompido, basta executá-lo novamente para continuar de onde parou.</li>
 </ul>
 <div class="admonition note">
 <p class="admonition-title">Nota</p>
-<p>Os snapshots de agregado (<code>PUT .../snapshot</code>) são um cache reconstruído a partir dos eventos, então não entram no backup.</p>
+<p>Os snapshots de agregado (<code>PUT .../snapshot</code>) funcionam como um cache reconstruído a partir dos eventos e, por isso, não entram no backup.</p>
 </div></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/backup.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="monitoring.html"><span>Anterior</span>Monitoramento e autoscaling</a><a class="next" href="integrity.html"><span>Próxima</span>Integridade do log</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#with-the-broker-running">Com o broker rodando</a></li><li><a href="#offline">Offline</a></li><li><a href="#a-new-cluster-from-a-backup">Um cluster novo a partir de um backup</a></li><li><a href="#how-it-works">Como funciona</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#with-the-broker-running">Com o broker em execução</a></li><li><a href="#offline">Backup e restauração offline</a></li><li><a href="#a-new-cluster-from-a-backup">Criando um novo cluster a partir de um backup</a></li><li><a href="#how-it-works">Como funciona</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

@@ -57,7 +57,7 @@
   <main class="content">
     <div class="crumb">Features</div>
     <article><h1 id="exchange-types-and-routing">Exchange types and routing<a class="anchor" href="#exchange-types-and-routing" title="Permanent link">#</a></h1>
-<p>The four AMQP exchange types work the way you know from RabbitMQ. The difference is that every one of them writes to a log first and routes pointers after.</p>
+<p>GuaraMQ supports the four standard AMQP exchange types, and they work just as you would expect from RabbitMQ. The key architectural difference is what happens on publish: every exchange writes the event to its durable log first, and only then routes lightweight pointers to matching queues. Because the exchange log is the source of truth, messages are never duplicated across queues, and any queue bound later can replay past events from the same log.</p>
 <table>
 <thead>
 <tr>
@@ -68,19 +68,19 @@
 <tbody>
 <tr>
 <td><code>direct</code></td>
-<td>key equals the routing key</td>
+<td>key exactly matches the message's routing key</td>
 </tr>
 <tr>
 <td><code>fanout</code></td>
-<td>exists (every bound queue)</td>
+<td>exists (delivers to every bound queue, ignoring routing keys)</td>
 </tr>
 <tr>
 <td><code>topic</code></td>
-<td>pattern matches the routing key (<code>*</code> = one word, <code>#</code> = zero or more)</td>
+<td>pattern matches the routing key (<code>*</code> matches one word; <code>#</code> matches zero or more words)</td>
 </tr>
 <tr>
 <td><code>headers</code></td>
-<td>arguments match the message headers (<code>x-match: all</code> or <code>any</code>)</td>
+<td>arguments match the message headers (<code>x-match: all</code> requires every header to match; <code>x-match: any</code> requires at least one)</td>
 </tr>
 </tbody>
 </table>
@@ -90,20 +90,21 @@
 </code></pre></div>
 
 <h2 id="the-default-exchange">The default exchange<a class="anchor" href="#the-default-exchange" title="Permanent link">#</a></h2>
-<p>Publishing to <code>""</code> with the queue name as routing key works, like in RabbitMQ. It is a log too.</p>
+<p>Just like in RabbitMQ, you can publish directly to the default exchange (<code>""</code>) using the target queue's name as the routing key. In GuaraMQ, the default exchange is backed by a durable log as well.</p>
 <h2 id="unroutable-messages">Unroutable messages<a class="anchor" href="#unroutable-messages" title="Permanent link">#</a></h2>
-<p>If no queue matches, the event is still written to the log (so a queue bound later with <code>x-replay-from</code> can get it). With <code>mandatory=True</code>, you also get the usual <code>basic.return</code>.</p>
+<p>When an event matches no bound queues, GuaraMQ still appends it to the exchange log. That way, a queue bound later with <code>x-replay-from</code> can still catch up on those events. If you publish with <code>mandatory=True</code>, the broker also sends back the standard AMQP <code>basic.return</code> notification so the publisher knows no queue matched at publish time.</p>
 <h2 id="headers-exchange">Headers exchange<a class="anchor" href="#headers-exchange" title="Permanent link">#</a></h2>
+<p>A <code>headers</code> exchange routes based on message header attributes rather than a routing key:</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">exchange_declare</span><span class="p">(</span><span class="s2">&quot;docs&quot;</span><span class="p">,</span> <span class="s2">&quot;headers&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">queue_bind</span><span class="p">(</span><span class="s2">&quot;pdf-eu&quot;</span><span class="p">,</span> <span class="s2">&quot;docs&quot;</span><span class="p">,</span> <span class="n">arguments</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-match&quot;</span><span class="p">:</span> <span class="s2">&quot;all&quot;</span><span class="p">,</span> <span class="s2">&quot;format&quot;</span><span class="p">:</span> <span class="s2">&quot;pdf&quot;</span><span class="p">,</span> <span class="s2">&quot;region&quot;</span><span class="p">:</span> <span class="s2">&quot;eu&quot;</span><span class="p">})</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">queue_bind</span><span class="p">(</span><span class="s2">&quot;any-pdf&quot;</span><span class="p">,</span> <span class="s2">&quot;docs&quot;</span><span class="p">,</span> <span class="n">arguments</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-match&quot;</span><span class="p">:</span> <span class="s2">&quot;any&quot;</span><span class="p">,</span> <span class="s2">&quot;format&quot;</span><span class="p">:</span> <span class="s2">&quot;pdf&quot;</span><span class="p">})</span>
 </code></pre></div>
 
-<p>Replaying a binding (<code>x-replay-from</code>) re-evaluates the headers of every historical event, so the result is the same as if the queue had been there all along.</p>
+<p>When you replay a binding with <code>x-replay-from</code>, GuaraMQ re-evaluates the headers of every historical event in the log. The queue receives the exact same set of events it would have seen if it had been bound from the very beginning.</p>
 <h2 id="what-is-not-supported">What is not supported<a class="anchor" href="#what-is-not-supported" title="Permanent link">#</a></h2>
 <ul>
 <li>Exchange-to-exchange bindings (<code>exchange.bind</code>).</li>
-<li><code>basic.get</code> (pull one message): use <code>basic.consume</code>, or read the log with a <a href="streams.html">stream consumer</a>.</li>
+<li><code>basic.get</code> (pulling a single message on demand): use <code>basic.consume</code>, or read the log directly with a <a href="streams.html">stream consumer</a>.</li>
 </ul>
 <p>Next: <a href="partitions.html">partitions</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/routing.md">Edit this page on GitHub</a></div>

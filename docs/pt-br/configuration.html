@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Configuração | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/configuration.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/configuration.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/configuration.html">
@@ -56,291 +56,318 @@
   <aside class="sidebar" id="sidebar"><details><summary>Primeiros passos</summary><ul><li><a href="index.html">Visão geral</a></li><li><a href="install.html">Instalação</a></li><li><a href="tutorial.html">Tutorial: sua primeira aplicação</a></li></ul></details><details><summary>Conceitos</summary><ul><li><a href="architecture.html">Arquitetura (interativa)</a></li><li><a href="exchanges.html">Exchanges são logs</a></li><li><a href="queues.html">Filas e agregados</a></li><li><a href="delivery.html">Entrega e confirmações (acks)</a></li><li><a href="dead-letters.html">Dead letters e redrive</a></li><li><a href="idempotency.html">Publicação idempotente</a></li></ul></details><details><summary>Recursos</summary><ul><li><a href="routing.html">Tipos de exchange e roteamento</a></li><li><a href="partitions.html">Partições</a></li><li><a href="retention.html">Retenção</a></li><li><a href="streams.html">Streams e grupos de consumidores</a></li><li><a href="transactions.html">Transações</a></li></ul></details><details><summary>Clientes e protocolos</summary><ul><li><a href="amqp091.html">AMQP 0-9-1 (Pika)</a></li><li><a href="amqp10.html">AMQP 1.0</a></li><li><a href="consumer-middleware.html">Middleware de consumidor em Python</a></li></ul></details><details open><summary>Operação</summary><ul><li><a href="configuration.html" class="on" aria-current="page">Configuração</a></li><li><a href="storage.html">Backends de armazenamento</a></li><li><a href="data.html">Diretório de dados e volumes</a></li><li><a href="security.html">Usuários, permissões e TLS</a></li><li><a href="console.html">Console web</a></li><li><a href="monitoring.html">Monitoramento e autoscaling</a></li><li><a href="backup.html">Backup e restauração</a></li><li><a href="integrity.html">Integridade do log</a></li><li><a href="kubernetes.html">Kubernetes</a></li><li><a href="releases.html">Versões e atualizações</a></li></ul></details><details><summary>Cluster</summary><ul><li><a href="clustering.html">Visão geral do cluster</a></li><li><a href="raft.html">Raft</a></li><li><a href="multi-raft.html">Multi-Raft</a></li><li><a href="membership.html">Membros e ressincronização</a></li></ul></details><details><summary>Referência</summary><ul><li><a href="arguments.html">Argumentos e headers</a></li><li><a href="admin-api.html">API HTTP de administração</a></li></ul></details></aside>
   <main class="content">
     <div class="crumb">Operação</div>
-    <article><div class="admonition note i18n-notice"><p>A versão em inglês desta página mudou depois desta tradução. <a href="../configuration.html" hreflang="en">Leia o original</a></p></div><h1 id="configuration">Configuração<a class="anchor" href="#configuration" title="Permanent link">#</a></h1>
-<p>Tudo é uma opção de linha de comando, e toda opção também funciona como variável de ambiente: em maiúsculas, <code>-</code> vira <code>_</code>, com o prefixo <code>GUARAMQ_</code>.</p>
+    <article><h1 id="configuration">Configuração<a class="anchor" href="#configuration" title="Permanent link">#</a></h1>
+<p>O GuaraMQ não usa arquivo de configuração. Todas as configurações são passadas por opções de linha de comando e também podem ser definidas via variáveis de ambiente: basta converter o nome da flag para maiúsculas, trocar <code>-</code> por <code>_</code> e adicionar o prefixo <code>GUARAMQ_</code>.</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>--data-dir<span class="w"> </span>/var/lib/guaramq<span class="w"> </span>--storage-backend<span class="w"> </span>embedded_kv
-<span class="c1"># same thing:</span>
+<span class="c1"># equivalente usando variáveis de ambiente:</span>
 <span class="nv">GUARAMQ_DATA_DIR</span><span class="o">=</span>/var/lib/guaramq<span class="w"> </span><span class="nv">GUARAMQ_STORAGE_BACKEND</span><span class="o">=</span>embedded_kv<span class="w"> </span>guaramq
 </code></pre></div>
 
-<p>A linha de comando vence o ambiente. <code>guaramq --help</code> mostra a lista completa. Os padrões estão entre parênteses abaixo.</p>
+<p>As flags de linha de comando têm precedência sobre as variáveis de ambiente. Execute <code>guaramq --help</code> para ver a lista completa de opções. Os valores padrão estão indicados entre parênteses nas tabelas abaixo.</p>
 <h2 id="network">Rede<a class="anchor" href="#network" title="Permanent link">#</a></h2>
+<p>Opções de escuta de rede, negociação de protocolo e limites de conexão.</p>
 <table>
 <thead>
 <tr>
 <th>Opção</th>
-<th>O quê</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>--amqp-addr</code> (<code>0.0.0.0:5672</code>)</td>
-<td>AMQP 0-9-1 e 1.0</td>
+<td>Endereço de escuta para conexões AMQP 0-9-1 e AMQP 1.0</td>
 </tr>
 <tr>
 <td><code>--admin-addr</code> (<code>0.0.0.0:8080</code>)</td>
-<td>API de administração, console, métricas, KEDA HTTP</td>
+<td>Endereço de escuta da API HTTP de administração, console web, métricas Prometheus e scaler HTTP do KEDA</td>
 </tr>
 <tr>
 <td><code>--grpc-addr</code> (<code>0.0.0.0:9090</code>)</td>
-<td>KEDA External Scaler; vazio desliga</td>
+<td>Endereço de escuta do servidor gRPC do KEDA External Scaler; deixe vazio para desabilitar</td>
 </tr>
 <tr>
 <td><code>--max-connections</code> (10000)</td>
-<td>Limite de conexões</td>
+<td>Número máximo de conexões simultâneas de clientes</td>
 </tr>
 <tr>
 <td><code>--heartbeat-sec</code> (15) / <code>--max-heartbeat-sec</code> (600)</td>
-<td>Heartbeat proposto / maior aceito</td>
+<td>Intervalo de heartbeat proposto pelo broker e maior intervalo aceito dos clientes</td>
 </tr>
 <tr>
 <td><code>--frame-max</code> (131072)</td>
-<td><code>frame_max</code> negociado</td>
+<td>Tamanho máximo de frame AMQP (<code>frame_max</code>) negociado na abertura da conexão</td>
 </tr>
 <tr>
 <td><code>--sniffer-timeout-ms</code> (5000)</td>
-<td>Tempo para enviar o header do protocolo</td>
+<td>Tempo máximo para um cliente recém-conectado enviar o header de protocolo antes de a conexão ser encerrada</td>
 </tr>
 </tbody>
 </table>
 <h2 id="storage">Armazenamento<a class="anchor" href="#storage" title="Permanent link">#</a></h2>
+<p>Opções de persistência em disco local, caches, isolamento de I/O, PostgreSQL e tiering no S3.</p>
 <table>
 <thead>
 <tr>
 <th>Opção</th>
-<th>O quê</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>--data-dir</code> (<code>./data</code>)</td>
-<td>Onde tudo fica</td>
+<td>Diretório raiz onde ficam todos os logs e o estado local do broker</td>
 </tr>
 <tr>
 <td><code>--storage-backend</code> (<code>fs_log</code>)</td>
-<td><code>fs_log</code>, <code>embedded_kv</code>, <code>hybrid</code>, <code>postgres</code> ou <code>raft</code> (veja <a href="storage.html">Armazenamento</a>)</td>
+<td>Backend de armazenamento padrão do broker: <code>fs_log</code>, <code>embedded_kv</code>, <code>hybrid</code>, <code>postgres</code> ou <code>raft</code> (veja <a href="storage.html">Armazenamento</a>)</td>
 </tr>
 <tr>
 <td><code>--segment-max-bytes</code> (64 MiB)</td>
-<td>Tamanho padrão de segmento</td>
+<td>Tamanho máximo padrão de um arquivo de segmento antes de ser fechado</td>
 </tr>
 <tr>
 <td><code>--max-open-segments</code> (128)</td>
-<td>Arquivos de segmento abertos por exchange (LRU)</td>
+<td>Limite de arquivos de segmento abertos simultaneamente por exchange (política LRU)</td>
 </tr>
 <tr>
 <td><code>--max-batch-raw-bytes</code> (16 MiB)</td>
-<td>Maior lote de escrita</td>
+<td>Tamanho máximo (sem compressão) de um único lote de escrita</td>
 </tr>
 <tr>
 <td><code>--disk-circuit-breaker-pct</code> (85)</td>
-<td>Recusa publicações acima deste uso de disco; 101 desliga</td>
+<td>Percentual de uso do disco acima do qual novas publicações são recusadas; <code>101</code> desabilita a proteção</td>
 </tr>
 <tr>
 <td><code>--queue-resident-limit</code> (100000)</td>
-<td>Ponteiros pendentes por fila mantidos na RAM; o resto do backlog é lido de volta do log. 0 = sem limite (veja <a href="queues.html#memory">Memória</a>)</td>
+<td>Número máximo de ponteiros pendentes mantidos em RAM por fila; o restante do backlog é relido do log sob demanda. <code>0</code> = sem limite (veja <a href="queues.html#memory">Memória</a>)</td>
 </tr>
 <tr>
 <td><code>--memory-high-watermark</code> (80% do limite do cgroup)</td>
-<td>Recusa publicações acima desta memória, em bytes; 0 desliga (veja <a href="queues.html#memory">Memória</a>)</td>
+<td>Limite de memória, em bytes, acima do qual novas publicações são recusadas; <code>0</code> desabilita (veja <a href="queues.html#memory">Memória</a>)</td>
 </tr>
 <tr>
 <td><code>--wal-snapshot-every</code> (10000)</td>
-<td>Transições de estado das filas entre snapshots</td>
+<td>Número de transições de estado das filas entre snapshots do WAL</td>
 </tr>
 <tr>
 <td><code>--cold-compaction-interval-ms</code> (30000)</td>
-<td>Intervalo da rodada em segundo plano que recomprime os segmentos fechados (exchanges com <code>x-cold-compression-codec</code>) e os envia para o S3. No máximo 4 segmentos por rodada. 0 desliga a rodada, inclusive os uploads para o S3 (veja <a href="storage.html#s3-tiering">Tiering no S3</a>)</td>
+<td>Intervalo da rodada em segundo plano que recomprime segmentos fechados (em exchanges com <code>x-cold-compression-codec</code>) e envia segmentos elegíveis para o S3. Processa no máximo 4 segmentos por rodada. <code>0</code> desabilita a rodada inteira, inclusive os uploads para o S3 (veja <a href="storage.html#s3-tiering">Tiering no S3</a>)</td>
 </tr>
 <tr>
 <td><code>--replay-io-limit-mbps</code> (0)</td>
-<td>Limita os replays do histórico e os downloads do S3 de segmentos enviados para lá, nas leituras; 0 = ilimitado (veja <a href="storage.html#reading-tiered-history">Lendo o histórico no S3</a>)</td>
+<td>Limite de banda para replays de histórico e downloads de segmentos do S3 durante leituras; <code>0</code> = ilimitado (veja <a href="storage.html#reading-tiered-history">Lendo o histórico no S3</a>)</td>
+</tr>
+<tr>
+<td><code>--batch-cache-bytes</code> (64 MiB)</td>
+<td>Limite global de memória do broker para manter lotes do log descomprimidos em cache e acelerar entregas; <code>0</code> desabilita (veja <a href="storage.html#batches-in-memory">Lotes em memória</a>)</td>
+</tr>
+<tr>
+<td><code>--io-write-threads</code> (512)</td>
+<td>Número máximo de threads dedicadas exclusivamente a escritas (appends no log, <code>fsync</code>, WAL das filas, snapshots), criadas sob demanda; o log compartilhado do Raft usa sua própria thread de escrita (veja <a href="storage.html#writes-live-reads-and-history">Escritas, leituras ao vivo e histórico</a>)</td>
+</tr>
+<tr>
+<td><code>--io-tail-reads</code> (128)</td>
+<td>Número máximo de leituras simultâneas próximas à ponta do log (entregas ao vivo e consultas no caminho de publicação); <code>0</code> = ilimitado</td>
+</tr>
+<tr>
+<td><code>--io-historical-reads</code> (1 a cada 4 CPUs, mínimo 1)</td>
+<td>Número máximo de leituras históricas simultâneas (replays, filas atrasadas e segmentos no S3); <code>0</code> = ilimitado</td>
 </tr>
 <tr>
 <td><code>--retention-interval-ms</code> (30000)</td>
-<td>Com que frequência a <a href="retention.html">retenção</a> roda</td>
+<td>Intervalo de execução da varredura de <a href="retention.html">retenção</a></td>
 </tr>
 <tr>
 <td><code>--postgres-url</code>, <code>--pg-hot-pool</code> (16), <code>--pg-replay-pool</code> (4)</td>
-<td>Conector PostgreSQL</td>
+<td>URL de conexão do PostgreSQL e tamanhos dos pools para tráfego ao vivo (<code>hot</code>) e replays de histórico (<code>replay</code>)</td>
 </tr>
 <tr>
 <td><code>--s3-endpoint</code>, <code>--s3-bucket</code>, <code>--s3-region</code>, <code>--s3-access-key</code>, <code>--s3-secret-key</code></td>
-<td>Tiering no S3 dos segmentos fechados, enviados como estão no disco (sem compressão, a menos que a exchange defina um codec)</td>
+<td>Configuração de tiering no S3 para segmentos fechados, enviados exatamente como estão no disco (sem compressão, a menos que a exchange defina um codec)</td>
 </tr>
 <tr>
 <td><code>--tiering-keep-local-segments</code> (4)</td>
-<td>Segmentos fechados mantidos no disco local</td>
+<td>Quantidade de segmentos fechados mais recentes mantidos no disco local após o envio dos mais antigos para o S3</td>
 </tr>
 <tr>
 <td><code>--tiering-cache-bytes</code> (512 MiB)</td>
-<td>Segmentos do S3 baixados para leitura e guardados para as próximas, somando todas as exchanges; sai primeiro o usado há mais tempo, e cai para um segmento quando o disco se aproxima do circuit breaker (veja <a href="storage.html#reading-tiered-history">Lendo o histórico no S3</a>)</td>
+<td>Cache em disco compartilhado por todas as exchanges para segmentos baixados do S3 durante leituras; descarta primeiro os menos usados recentemente (LRU) e reduz para um único segmento quando o disco se aproxima do circuit breaker (veja <a href="storage.html#reading-tiered-history">Lendo o histórico no S3</a>)</td>
+</tr>
+<tr>
+<td><code>--index-cache-bytes</code> (32 MiB)</td>
+<td>Limite do cache de páginas do índice de agregados de cada exchange (<code>fs_log</code>). Como ele preenche até esse tamanho e não encolhe, conta como memória residente por exchange — reduza o valor se rodar várias exchanges com um <code>--memory-high-watermark</code> baixo</td>
 </tr>
 <tr>
 <td><code>--s3-ca-file</code></td>
-<td>CA para validar endpoints S3 <code>https://</code></td>
+<td>Arquivo de CA customizado para validar endpoints S3 <code>https://</code></td>
 </tr>
 </tbody>
 </table>
 <h2 id="queues">Filas<a class="anchor" href="#queues" title="Permanent link">#</a></h2>
+<p>Valores padrão de entrega, retentativa e deduplicação aplicados quando a fila ou a exchange não define argumentos próprios.</p>
 <table>
 <thead>
 <tr>
 <th>Opção</th>
-<th>O quê</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>--default-max-retries</code> (5)</td>
-<td><code>x-max-retries</code> padrão</td>
+<td>Valor padrão de <code>x-max-retries</code> antes de enviar um evento para a DLQ</td>
 </tr>
 <tr>
 <td><code>--default-ack-timeout-ms</code> (30000)</td>
-<td><code>x-ack-timeout-ms</code> padrão</td>
+<td>Valor padrão de <code>x-ack-timeout-ms</code> antes de reentregar uma mensagem sem ack</td>
 </tr>
 <tr>
 <td><code>--default-prefetch</code> (1000)</td>
-<td>Limite usado quando um consumidor pede <code>prefetch_count=0</code></td>
+<td>Limite de prefetch aplicado quando um consumidor solicita <code>prefetch_count=0</code></td>
 </tr>
 <tr>
 <td><code>--sweeper-interval-ms</code> (500)</td>
-<td>Com que frequência as travas expiradas são verificadas</td>
+<td>Intervalo de verificação de locks de entrega expirados</td>
 </tr>
 <tr>
 <td><code>--idempotency-cache-capacity</code> (100000)</td>
-<td>Message ids em memória por exchange</td>
+<td>Quantidade de IDs de mensagem mantidos em memória por exchange para deduplicação</td>
 </tr>
 </tbody>
 </table>
 <h2 id="security">Segurança<a class="anchor" href="#security" title="Permanent link">#</a></h2>
+<p>Opções de autenticação, controle de acesso e criptografia de transporte.</p>
 <table>
 <thead>
 <tr>
 <th>Opção</th>
-<th>O quê</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>--users-file</code></td>
-<td>Usuários, hashes de senha e permissões; liga o controle de acesso</td>
+<td>Caminho para o arquivo JSON com usuários, hashes de senha e permissões; ativa o controle de acesso</td>
 </tr>
 <tr>
 <td><code>--username</code> / <code>--password</code> (<code>guest</code>/<code>guest</code>)</td>
-<td>O único usuário do modo de desenvolvimento</td>
+<td>Credenciais do único usuário disponível no modo de desenvolvimento (quando <code>--users-file</code> não é informado)</td>
 </tr>
 <tr>
 <td><code>--tls-cert</code>, <code>--tls-key</code></td>
-<td>Liga AMQPS e HTTPS na administração</td>
+<td>Certificado e chave privada em PEM; ativa AMQPS e HTTPS na porta de administração</td>
 </tr>
 <tr>
 <td><code>--tls-client-ca</code></td>
-<td>Exige certificados de cliente (TLS mútuo)</td>
+<td>Bundle de CA usado para exigir e validar certificados de cliente (mTLS)</td>
 </tr>
 <tr>
 <td><code>--amqps-addr</code> (<code>0.0.0.0:5671</code>)</td>
-<td>Porta AMQPS</td>
+<td>Endereço de escuta para conexões AMQPS</td>
 </tr>
 <tr>
 <td><code>--amqp-plain</code> (true)</td>
-<td>Mantém a porta AMQP sem TLS quando o TLS está ligado</td>
+<td>Mantém a porta AMQP sem TLS aberta junto com AMQPS quando o TLS está ativo</td>
 </tr>
 <tr>
 <td><code>--admin-tls</code> (true)</td>
-<td>Administração por HTTPS quando o TLS está ligado</td>
+<td>Serve a API de administração e o console web via HTTPS quando o TLS está ativo</td>
 </tr>
 </tbody>
 </table>
 <h2 id="backup">Backup<a class="anchor" href="#backup" title="Permanent link">#</a></h2>
+<p>Opções para backups online e restauração na inicialização.</p>
 <table>
 <thead>
 <tr>
 <th>Opção</th>
-<th>O quê</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>--backup-dir</code></td>
-<td>Raiz do <code>POST /admin/backup</code>; vazio desliga</td>
+<td>Diretório raiz usado por <code>POST /admin/backup</code>; deixe vazio para desabilitar backups online</td>
 </tr>
 <tr>
 <td><code>--restore-from</code>, <code>--restore-until-ms</code></td>
-<td>Restaura na inicialização quando ainda não há topologia</td>
+<td>Restaura a partir de um diretório de backup na inicialização (opcionalmente até um timestamp em milissegundos) quando ainda não existe topologia</td>
 </tr>
 </tbody>
 </table>
 <h2 id="clustering">Cluster<a class="anchor" href="#clustering" title="Permanent link">#</a></h2>
+<p>Opções para clusterização via lease no PostgreSQL, Raft de grupo único e Multi-Raft.</p>
 <table>
 <thead>
 <tr>
 <th>Opção</th>
-<th>O quê</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>--node-id</code>, <code>--advertise-amqp</code>, <code>--advertise-admin</code></td>
-<td>Identidade e endereços públicos (modo PostgreSQL)</td>
+<td>Identidade do nó e endereços públicos anunciados (modo PostgreSQL)</td>
 </tr>
 <tr>
 <td><code>--lease-ttl-ms</code> (10000) / <code>--lease-renew-ms</code> (3000)</td>
-<td>Lease do líder (modo PostgreSQL)</td>
+<td>TTL e intervalo de renovação do lease do líder (modo PostgreSQL)</td>
 </tr>
 <tr>
 <td><code>--raft-node-id</code>, <code>--raft-addr</code>, <code>--raft-peers</code></td>
-<td>Identidade, endereço e peers do Raft (<code>id=raft@amqp@admin@grpc,...</code>)</td>
+<td>Identidade, endereço de escuta e lista de peers do Raft (<code>id=raft@amqp@admin@grpc,...</code>)</td>
 </tr>
 <tr>
 <td><code>--raft-heartbeat-ms</code> (50)</td>
-<td>Heartbeat do Raft</td>
+<td>Intervalo de heartbeat do líder Raft</td>
 </tr>
 <tr>
 <td><code>--raft-append-window</code> (32)</td>
-<td>Lotes de AppendEntries em voo por seguidor e grupo (0 = um por ida e volta)</td>
+<td>Máximo de lotes <code>AppendEntries</code> simultâneos pendentes de confirmação por seguidor e por grupo (<code>0</code> = um lote por round-trip)</td>
 </tr>
 <tr>
 <td><code>--raft-election-timeout-min-ms</code> / <code>-max-ms</code> (150 / 300)</td>
-<td>Timeouts de eleição</td>
+<td>Faixa aleatória de timeout de eleição do Raft</td>
 </tr>
 <tr>
 <td><code>--raft-snapshot-every</code> (50000)</td>
-<td>Entradas do log entre snapshots</td>
+<td>Número de entradas do log Raft entre snapshots</td>
 </tr>
 <tr>
 <td><code>--raft-local-mode</code> (<code>fs_log</code>)</td>
-<td>Armazenamento local de cada réplica</td>
+<td>Backend de armazenamento local usado por cada réplica Raft</td>
 </tr>
 <tr>
 <td><code>--raft-groups</code> (1)</td>
-<td>Mais de 1 = <a href="multi-raft.html">Multi-Raft</a></td>
+<td>Número de grupos Raft; valores maiores que 1 ativam o <a href="multi-raft.html">Multi-Raft</a></td>
 </tr>
 <tr>
 <td><code>--raft-default-group</code> (0)</td>
-<td>Grupo dos nomes sem hash tag</td>
+<td>Grupo Raft atribuído a recursos cujos nomes não têm hash tag</td>
 </tr>
 <tr>
 <td><code>--raft-replicas</code> (0 = todos)</td>
-<td>Réplicas por grupo (réplicas parciais)</td>
+<td>Número de réplicas por grupo Raft (<code>0</code> replica em todos os nós; valores menores ativam replicação parcial)</td>
 </tr>
 <tr>
 <td><code>--raft-cache-budget-mb</code> (256) / <code>--raft-event-cache-mb</code> (64)</td>
-<td>Orçamento de memória</td>
+<td>Limites de memória dos caches do Raft e do cache de eventos Raft</td>
 </tr>
 <tr>
 <td><code>--raft-balance-interval-ms</code> (3000)</td>
-<td>Balanceamento de líderes</td>
+<td>Intervalo de balanceamento de líderes entre os nós</td>
 </tr>
 <tr>
 <td><code>--raft-resync-check-ms</code> (10000)</td>
-<td>Verificação de integridade das réplicas; 0 desliga a ressincronização automática</td>
+<td>Intervalo da verificação de integridade das réplicas; <code>0</code> desabilita a ressincronização automática</td>
 </tr>
 </tbody>
 </table>
 <h2 id="offline-commands">Comandos offline<a class="anchor" href="#offline-commands" title="Permanent link">#</a></h2>
-<div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>hash-password<span class="w"> </span>&lt;password&gt;<span class="w">                 </span><span class="c1"># hash for --users-file</span>
-guaramq<span class="w"> </span>backup<span class="w"> </span>--to<span class="w"> </span>&lt;dir&gt;<span class="w"> </span><span class="o">[</span>storage<span class="w"> </span>options<span class="o">]</span><span class="w">      </span><span class="c1"># broker stopped</span>
+<p>Subcomandos executados diretamente pela CLI para gerar credenciais ou operar sobre o diretório de dados com o broker parado.</p>
+<div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>hash-password<span class="w"> </span>&lt;password&gt;<span class="w">                 </span><span class="c1"># gera o hash de senha para --users-file</span>
+guaramq<span class="w"> </span>backup<span class="w"> </span>--to<span class="w"> </span>&lt;dir&gt;<span class="w"> </span><span class="o">[</span>storage<span class="w"> </span>options<span class="o">]</span><span class="w">      </span><span class="c1"># faz backup com o broker parado</span>
 guaramq<span class="w"> </span>restore<span class="w"> </span>--from<span class="w"> </span>&lt;dir&gt;<span class="w"> </span><span class="o">[</span>--until-ms<span class="w"> </span>&lt;ms&gt;<span class="o">]</span><span class="w"> </span><span class="o">[</span>storage<span class="w"> </span>options<span class="o">]</span>
 </code></pre></div></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/configuration.md">Editar esta página no GitHub</a></div>

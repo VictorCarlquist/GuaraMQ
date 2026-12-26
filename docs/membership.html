@@ -57,46 +57,46 @@
   <main class="content">
     <div class="crumb">Clustering</div>
     <article><h1 id="membership-and-resync">Membership and resync<a class="anchor" href="#membership-and-resync" title="Permanent link">#</a></h1>
-<p>Nodes come and go. In Raft modes you can add and remove them at runtime, and a replica that loses data repairs itself.</p>
+<p>In production, nodes are added, replaced, and decommissioned over time. In both Raft and Multi-Raft modes, you can change cluster membership at runtime without downtime, and a replica that loses local data can repair itself safely.</p>
 <h2 id="adding-a-node">Adding a node<a class="anchor" href="#adding-a-node" title="Permanent link">#</a></h2>
-<p>Start the new node with <code>--raft-peers</code> listing itself and the others, then tell the cluster:</p>
+<p>Start the new node with <code>--raft-peers</code> listing both itself and the existing nodes, then register it with the cluster:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/cluster/members<span class="w"> </span>-H<span class="w"> </span><span class="s1">&#39;content-type: application/json&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">     </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;node_id&quot;: 4, &quot;raft&quot;: &quot;10.0.0.4:7000&quot;, &quot;amqp&quot;: &quot;10.0.0.4:5672&quot;, &quot;admin&quot;: &quot;10.0.0.4:8080&quot;, &quot;grpc&quot;: &quot;10.0.0.4:9090&quot;}&#39;</span>
 curl<span class="w"> </span>localhost:8080/admin/cluster/members<span class="w">        </span><span class="c1"># leader, voters, learners, operations in progress</span>
 </code></pre></div>
 
-<p>The node joins as a <em>learner</em> (it does not count for the quorum yet), catches up through a snapshot, and is promoted to voter. The call answers <code>202</code> right away; follow the progress with <code>GET</code>.</p>
+<p>The new node joins first as a <em>learner</em> — it receives replicated data without counting toward the quorum yet, so an empty node never slows down or threatens commits. Once it catches up through a snapshot, the cluster promotes it to <em>voter</em>. The <code>POST</code> returns <code>202</code> immediately; use <code>GET</code> to follow progress.</p>
 <h2 id="removing-a-node">Removing a node<a class="anchor" href="#removing-a-node" title="Permanent link">#</a></h2>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span>localhost:8080/admin/cluster/members/2
 </code></pre></div>
 
-<p>Refused (<code>409</code>) if the remaining voters would not have a live majority. You cannot remove your way into a cluster that stops writing.</p>
+<p>Removal is refused (<code>409</code>) if the remaining voters would no longer have a live majority. This safeguard prevents you from accidentally shrinking the cluster to a point where it can no longer commit writes.</p>
 <h2 id="automatic-resync">Automatic resync<a class="anchor" href="#automatic-resync" title="Permanent link">#</a></h2>
-<p>Each node checks its own replica every <code>--raft-resync-check-ms</code> (10 s). If a segment is missing:</p>
+<p>Each node checks its own local replica every <code>--raft-resync-check-ms</code> (10 s). If a segment is missing, the node runs an automatic recovery workflow:</p>
 <ol>
-<li>the node asks the leader to remove it;</li>
-<li>it writes a <code>RESYNC</code> marker and stops (exit 75, the supervisor restarts it);</li>
-<li>on restart it wipes its copy of the data and asks to join again as a learner;</li>
-<li>it gets a snapshot from the others and is promoted.</li>
+<li>It asks the leader to remove it from the membership.</li>
+<li>It writes a <code>RESYNC</code> marker and exits (code <code>75</code>, so your supervisor restarts it).</li>
+<li>On restart, it wipes its local copy of the data and asks to rejoin as a learner.</li>
+<li>It pulls a snapshot from its peers and is promoted back to voter.</li>
 </ol>
-<p>Why not just wipe and restart? A voter that forgets its data also forgets its vote and the entries it acknowledged; if it kept voting, committed data could be lost. Leaving first makes it safe.</p>
-<p>You can also trigger it by hand:</p>
+<p>Why not just wipe the disk and restart the node directly? A voter that loses its data also loses the record of its votes and the entries it already acknowledged. If it came back immediately as a voting member, it could break quorum guarantees and cause already-committed data to be lost. Leaving the voter set first makes recovery safe.</p>
+<p>You can also trigger a resync manually:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/cluster/members/3/resync
 </code></pre></div>
 
-<p>Or create an empty <code>RESYNC</code> file in the node's data directory before restarting it.</p>
+<p>Alternatively, create an empty <code>RESYNC</code> file in the node's data directory before restarting it.</p>
 <h2 id="multi-raft">Multi-Raft<a class="anchor" href="#multi-raft" title="Permanent link">#</a></h2>
-<p>The same, per group, on any node:</p>
+<p>In Multi-Raft mode, the same operations are available per group on any node:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/admin/groups/0/members
 curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/groups/0/members<span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;node_id&quot;: 3, &quot;raft&quot;: &quot;...&quot;, ...}&#39;</span>
 curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span>localhost:8080/admin/groups/0/members/3
 curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/groups/0/members/3/resync
 </code></pre></div>
 
-<p>That is how you grow or shrink a group created with <code>--raft-replicas</code>.</p>
+<p>This is how you grow or shrink a group created with <code>--raft-replicas</code>.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
-<p>In Multi-Raft a resync restarts the whole node; its other groups just catch up from their logs.</p>
+<p>In Multi-Raft, a resync restarts the whole node; its other groups simply catch up from their logs.</p>
 </div></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/membership.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="multi-raft.html"><span>Previous</span>Multi-Raft</a><a class="next" href="arguments.html"><span>Next</span>Arguments and headers</a></nav>

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Monitoramento e autoscaling | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/monitoring.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/monitoring.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/monitoring.html">
@@ -56,80 +56,97 @@
   <aside class="sidebar" id="sidebar"><details><summary>Primeiros passos</summary><ul><li><a href="index.html">Visão geral</a></li><li><a href="install.html">Instalação</a></li><li><a href="tutorial.html">Tutorial: sua primeira aplicação</a></li></ul></details><details><summary>Conceitos</summary><ul><li><a href="architecture.html">Arquitetura (interativa)</a></li><li><a href="exchanges.html">Exchanges são logs</a></li><li><a href="queues.html">Filas e agregados</a></li><li><a href="delivery.html">Entrega e confirmações (acks)</a></li><li><a href="dead-letters.html">Dead letters e redrive</a></li><li><a href="idempotency.html">Publicação idempotente</a></li></ul></details><details><summary>Recursos</summary><ul><li><a href="routing.html">Tipos de exchange e roteamento</a></li><li><a href="partitions.html">Partições</a></li><li><a href="retention.html">Retenção</a></li><li><a href="streams.html">Streams e grupos de consumidores</a></li><li><a href="transactions.html">Transações</a></li></ul></details><details><summary>Clientes e protocolos</summary><ul><li><a href="amqp091.html">AMQP 0-9-1 (Pika)</a></li><li><a href="amqp10.html">AMQP 1.0</a></li><li><a href="consumer-middleware.html">Middleware de consumidor em Python</a></li></ul></details><details open><summary>Operação</summary><ul><li><a href="configuration.html">Configuração</a></li><li><a href="storage.html">Backends de armazenamento</a></li><li><a href="data.html">Diretório de dados e volumes</a></li><li><a href="security.html">Usuários, permissões e TLS</a></li><li><a href="console.html">Console web</a></li><li><a href="monitoring.html" class="on" aria-current="page">Monitoramento e autoscaling</a></li><li><a href="backup.html">Backup e restauração</a></li><li><a href="integrity.html">Integridade do log</a></li><li><a href="kubernetes.html">Kubernetes</a></li><li><a href="releases.html">Versões e atualizações</a></li></ul></details><details><summary>Cluster</summary><ul><li><a href="clustering.html">Visão geral do cluster</a></li><li><a href="raft.html">Raft</a></li><li><a href="multi-raft.html">Multi-Raft</a></li><li><a href="membership.html">Membros e ressincronização</a></li></ul></details><details><summary>Referência</summary><ul><li><a href="arguments.html">Argumentos e headers</a></li><li><a href="admin-api.html">API HTTP de administração</a></li></ul></details></aside>
   <main class="content">
     <div class="crumb">Operação</div>
-    <article><div class="admonition note i18n-notice"><p>A versão em inglês desta página mudou depois desta tradução. <a href="../monitoring.html" hreflang="en">Leia o original</a></p></div><h1 id="monitoring-and-autoscaling">Monitoramento e autoscaling<a class="anchor" href="#monitoring-and-autoscaling" title="Permanent link">#</a></h1>
+    <article><h1 id="monitoring-and-autoscaling">Monitoramento e autoscaling<a class="anchor" href="#monitoring-and-autoscaling" title="Permanent link">#</a></h1>
+<p>O GuaraMQ oferece métricas no formato Prometheus para visibilidade operacional, scalers nativos para KEDA alinhados ao paralelismo por agregado e um endpoint de saúde sem autenticação para probes de orquestradores.</p>
 <h2 id="prometheus">Prometheus<a class="anchor" href="#prometheus" title="Permanent link">#</a></h2>
-<p>Colete <code>http://&lt;broker&gt;:8080/metrics</code>. As que merecem um dashboard:</p>
+<p>Configure o Prometheus para coletar <code>http://&lt;broker&gt;:8080/metrics</code>. A tabela abaixo reúne as principais métricas para acompanhar nos seus dashboards, cobrindo filas, I/O de armazenamento, caches, circuit breakers de recursos e consenso Raft:</p>
 <table>
 <thead>
 <tr>
 <th>Métrica</th>
-<th>O quê</th>
+<th>O que mede</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>broker_queue_messages_ready</code></td>
-<td>Eventos esperando para ser entregues</td>
+<td>Eventos aguardando entrega aos consumidores</td>
 </tr>
 <tr>
 <td><code>broker_queue_paged_out</code></td>
-<td>A parte deles que ficou no log além de <code>--queue-resident-limit</code> (veja <a href="queues.html#memory">Memória</a>)</td>
+<td>Eventos prontos que permaneceram em disco no log por ultrapassarem <code>--queue-resident-limit</code> (veja <a href="queues.html#memory">Memória</a>)</td>
 </tr>
 <tr>
 <td><code>broker_queue_in_flight</code></td>
-<td>Eventos entregues e ainda sem ack</td>
+<td>Eventos entregues aos consumidores e ainda aguardando confirmação (<code>ack</code>)</td>
 </tr>
 <tr>
 <td><code>broker_queue_active_aggregates</code></td>
-<td>Agregados com trabalho pendente ou em voo</td>
+<td>Agregados que possuem trabalho pendente ou em processamento</td>
 </tr>
 <tr>
 <td><code>broker_queue_consumers</code></td>
-<td>Consumidores por fila</td>
+<td>Consumidores ativos conectados a cada fila</td>
 </tr>
 <tr>
 <td><code>broker_queue_max_aggregate_depth</code></td>
-<td>A subfila mais profunda (detector de chave quente)</td>
+<td>Profundidade da maior subfila de agregado (útil para detectar <em>hot keys</em>)</td>
 </tr>
 <tr>
 <td><code>broker_queue_quarantined_aggregates</code></td>
-<td>Agregados parados por uma dead letter</td>
+<td>Agregados pausados por causa de um evento enviado à DLQ</td>
 </tr>
 <tr>
 <td><code>broker_queue_draining_aggregates</code></td>
-<td>Agregados passando por redrive</td>
+<td>Agregados atualmente em processo de <em>redrive</em></td>
 </tr>
 <tr>
 <td><code>broker_queue_dlq_pointers</code></td>
-<td>Eventos na DLQ</td>
+<td>Eventos atualmente referenciados na DLQ</td>
 </tr>
 <tr>
 <td><code>broker_queue_dead_lettered_total</code></td>
-<td>Dead letters desde o início</td>
+<td>Total acumulado de eventos enviados à DLQ desde a inicialização do broker</td>
 </tr>
 <tr>
 <td><code>broker_exchange_lost_ranges</code></td>
-<td>Intervalos do log faltando (veja <a href="integrity.html">Integridade do log</a>)</td>
+<td>Intervalos perdidos no log detectados em uma exchange (veja <a href="integrity.html">Integridade do log</a>)</td>
 </tr>
 <tr>
 <td><code>broker_exchange_writes_blocked</code></td>
-<td>Exchanges recusando escritas até um operador decidir</td>
+<td>Exchanges recusando novas escritas até que um operador decida como proceder</td>
 </tr>
 <tr>
 <td><code>broker_disk_usage_pct</code>, <code>broker_disk_circuit_breaker_tripped</code></td>
-<td>Disco</td>
+<td>Percentual de uso de disco e estado do circuit breaker de disco</td>
 </tr>
 <tr>
 <td><code>broker_tiering_cache_bytes</code>, <code>broker_tiering_cache_segments</code>, <code>broker_tiering_cache_capacity_bytes</code></td>
-<td>Segmentos do S3 baixados e guardados para leituras, e <code>--tiering-cache-bytes</code> (veja <a href="storage.html#reading-tiered-history">Lendo o histórico no S3</a>)</td>
+<td>Segmentos do S3 baixados e mantidos em cache local para leitura, junto com o limite de <code>--tiering-cache-bytes</code> (veja <a href="storage.html#reading-tiered-history">Lendo o histórico no S3</a>)</td>
 </tr>
 <tr>
 <td><code>broker_tiering_downloads_total</code>, <code>broker_tiering_range_reads_total</code>, <code>broker_tiering_downloaded_bytes_total</code>, <code>broker_tiering_cache_hits_total</code></td>
-<td>Leituras do histórico no S3: segmentos inteiros baixados, range requests, bytes vindos do S3 e leituras atendidas pelo cache</td>
+<td>Leituras de histórico com tiering: segmentos inteiros baixados, <em>range requests</em>, bytes transferidos do S3 e leituras atendidas pelo cache local</td>
+</tr>
+<tr>
+<td><code>broker_storage_reads_in_flight{lane}</code>, <code>broker_storage_reads_waiting{lane}</code>, <code>broker_storage_read_permits{lane}</code></td>
+<td>Leituras de armazenamento em execução, leituras aguardando permissão e limite configurado para cada faixa; <code>lane</code> é <code>tail</code> ou <code>historical</code> (veja <a href="storage.html#writes-live-reads-and-history">Escritas, leituras ao vivo e histórico</a>)</td>
+</tr>
+<tr>
+<td><code>broker_storage_read_wait_seconds{lane}</code>, <code>broker_storage_reads_total{lane}</code></td>
+<td>Histograma do tempo que as leituras aguardaram por uma permissão e total de leituras concluídas desde a inicialização</td>
+</tr>
+<tr>
+<td><code>broker_batch_cache_bytes</code>, <code>broker_batch_cache_batches</code>, <code>broker_batch_cache_capacity_bytes</code>, <code>broker_batch_cache_hits_total</code>, <code>broker_batch_cache_misses_total</code></td>
+<td>Lotes do log mantidos em memória para acelerar entregas, capacidade do cache e contagem de acertos/erros (<em>hits</em> e <em>misses</em>) (veja <a href="storage.html#batches-in-memory">Lotes em memória</a>)</td>
+</tr>
+<tr>
+<td><code>broker_storage_writes_in_flight</code>, <code>broker_storage_write_threads</code>, <code>broker_storage_writes_total</code>, <code>broker_storage_write_queue_seconds</code></td>
+<td>Escritas em execução nas threads dedicadas de armazenamento, número de threads, total de escritas desde a inicialização e histograma do tempo de espera por uma thread</td>
 </tr>
 <tr>
 <td><code>broker_memory_anon_rss_bytes</code>, <code>broker_memory_high_watermark_bytes</code>, <code>broker_memory_circuit_breaker_tripped</code></td>
-<td>Memória (veja <a href="queues.html#memory">Memória</a>)</td>
+<td>Uso de memória RSS anônima, limite superior configurado (<em>high watermark</em>) e estado do circuit breaker de memória (veja <a href="queues.html#memory">Memória</a>)</td>
 </tr>
 <tr>
 <td><code>broker_leader_epoch</code></td>
@@ -137,25 +154,31 @@
 </tr>
 <tr>
 <td><code>broker_raft_group_leader</code>, <code>broker_raft_group_term</code>, <code>broker_raft_groups_led</code></td>
-<td>Grupos Raft</td>
+<td>Estado de liderança por grupo, termo do Raft e quantidade de grupos liderados por este nó</td>
 </tr>
 <tr>
 <td><code>broker_raft_wal_fsyncs_total</code>, <code>broker_raft_wal_appends_total</code>, <code>broker_raft_wal_records_total</code>, <code>broker_raft_wal_bytes_total</code>, <code>broker_raft_wal_segments_deleted_total</code></td>
-<td>Log do Raft compartilhado: fsyncs (um por rodada, para todos os grupos), appends do Raft de todos os grupos, registros e bytes gravados, segmentos apagados. Menos fsyncs que appends significa que os grupos dividem os fsyncs</td>
+<td>Atividade do WAL compartilhado do Raft entre todos os grupos: chamadas de <code>fsync</code> (uma por rodada de lote), appends do Raft, registros e bytes gravados, e segmentos removidos. Menos <code>fsync</code>s do que appends indica que os grupos estão compartilhando os <code>fsync</code>s com eficiência</td>
 </tr>
 <tr>
 <td><code>broker_raft_append_streams_total{mode}</code></td>
-<td>Streams de replicação para os seguidores: <code>pipelined</code>, ou <code>sequential</code> para peers numa versão anterior</td>
+<td>Streams de replicação ativos para os seguidores: <code>pipelined</code> para peers na versão atual ou <code>sequential</code> para peers em uma versão anterior</td>
 </tr>
 <tr>
 <td><code>broker_router_forwarded_total</code>, <code>broker_router_resubscribed_total</code></td>
-<td>Roteamento do Multi-Raft</td>
+<td>Contadores de encaminhamento de requisições e reinscrições no Multi-Raft</td>
 </tr>
 </tbody>
 </table>
-<p>Crie alertas para <code>broker_queue_quarantined_aggregates &gt; 0</code> e <code>broker_exchange_writes_blocked &gt; 0</code>: os dois significam que alguém está esperando. Crie alertas também para <code>broker_disk_circuit_breaker_tripped</code> e <code>broker_memory_circuit_breaker_tripped</code>: enquanto qualquer um deles for 1, as publicações são recusadas.</p>
+<h3 id="recommended-alerts">Alertas recomendados<a class="anchor" href="#recommended-alerts" title="Permanent link">#</a></h3>
+<p>Configure alertas para as situações abaixo, pois todas indicam trabalho bloqueado ou publicações sendo recusadas:</p>
+<ul>
+<li><code>broker_queue_quarantined_aggregates &gt; 0</code>: pelo menos um agregado está parado atrás de uma <em>dead letter</em> aguardando intervenção.</li>
+<li><code>broker_exchange_writes_blocked &gt; 0</code>: uma exchange está recusando escritas até que um operador inspecione e confirme o intervalo perdido no log.</li>
+<li><code>broker_disk_circuit_breaker_tripped == 1</code> ou <code>broker_memory_circuit_breaker_tripped == 1</code>: enquanto qualquer um dos circuit breakers estiver acionado, o broker recusa novas publicações para proteger o disco ou a memória.</li>
+</ul>
 <h2 id="keda">KEDA<a class="anchor" href="#keda" title="Permanent link">#</a></h2>
-<p>Escale os consumidores pelos <strong>agregados ativos</strong>, não pela contagem de mensagens. Um agregado é processado por um consumidor de cada vez, então 10.000 eventos de um agregado precisam de um consumidor, não de 50.</p>
+<p>Escale seus consumidores com base nos <strong>agregados ativos</strong>, e não na contagem total de mensagens. Como o GuaraMQ garante a ordenação por agregado entregando cada agregado para apenas um consumidor por vez, 10.000 eventos pertencentes a um único agregado só podem ser processados por um consumidor — subir 50 réplicas deixaria 49 ociosas. Escalar por <code>active_aggregates</code> alinha o número de réplicas ao paralelismo real disponível na fila.</p>
 <div class="hl"><pre><span></span><code><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">keda.sh/v1alpha1</span>
 <span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ScaledObject</span>
 <span class="nt">metadata</span><span class="p">:</span>
@@ -170,18 +193,23 @@
 <span class="w">      </span><span class="nt">metadata</span><span class="p">:</span>
 <span class="w">        </span><span class="nt">url</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;http://guaramq:8080/keda/queues/billing&quot;</span>
 <span class="w">        </span><span class="nt">valueLocation</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;active_aggregates&quot;</span>
-<span class="w">        </span><span class="nt">targetValue</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;5&quot;</span><span class="w">            </span><span class="c1"># match the consumers&#39; prefetch_count</span>
+<span class="w">        </span><span class="nt">targetValue</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;5&quot;</span><span class="w">            </span><span class="c1"># alinhe com o prefetch_count dos consumidores</span>
 <span class="w">        </span><span class="nt">activationTargetValue</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;1&quot;</span>
 </code></pre></div>
 
-<p>Para escalar a partir de zero na hora, use o gRPC External Scaler na porta 9090 (<code>type: external-push</code>, <code>scalerAddress: guaramq:9090</code>, <code>queue: billing</code>). O scaler <code>rabbitmq</code> do KEDA também funciona: o GuaraMQ responde o subconjunto da API de gerenciamento do RabbitMQ que ele usa (<code>/api/queues/{vhost}/{name}</code>), com <code>messages_ready</code> informando os agregados ativos.</p>
-<p>Os três funcionam em todos os modos. Num cluster Raft ou Multi-Raft, aponte o KEDA para qualquer nó: a resposta vem do líder do grupo da fila. Enquanto um grupo está sem líder, os scalers respondem com erro (<code>UNAVAILABLE</code> ou 503), nunca com 0, então o KEDA mantém o número atual de réplicas.</p>
-<h2 id="health">Saúde<a class="anchor" href="#health" title="Permanent link">#</a></h2>
-<p><code>GET /health</code> responde <code>ok</code> e não pede login. Use-o nas liveness probes.</p></article>
+<p>O GuaraMQ oferece três formas de integração com o KEDA:</p>
+<ul>
+<li><strong>HTTP Metrics API</strong> (exemplo acima): consulta <code>http://guaramq:8080/keda/queues/&lt;fila&gt;</code> e lê o campo <code>active_aggregates</code>. Defina <code>targetValue</code> igual ao <code>prefetch_count</code> dos seus consumidores e <code>activationTargetValue: "1"</code> para ativar o workload a partir de zero assim que houver trabalho.</li>
+<li><strong>gRPC External Push Scaler</strong>: para escalar a partir de zero instantaneamente sem depender de intervalos de polling, use o scaler gRPC na porta <code>9090</code> (<code>type: external-push</code>, <code>scalerAddress: guaramq:9090</code>, <code>queue: billing</code>).</li>
+<li><strong>Compatibilidade com o scaler <code>rabbitmq</code></strong>: o scaler nativo <code>rabbitmq</code> do KEDA também funciona diretamente. O GuaraMQ responde ao subconjunto da API de gerenciamento do RabbitMQ que ele utiliza (<code>/api/queues/{vhost}/{name}</code>), informando o número de agregados ativos no campo <code>messages_ready</code>.</li>
+</ul>
+<p>As três opções funcionam em todos os modos de operação. Em um cluster Raft ou Multi-Raft, você pode apontar o KEDA para qualquer nó do cluster: a resposta vem do líder do grupo Raft da fila. Enquanto um grupo estiver sem líder (por exemplo, durante uma eleição), os scalers retornam erro (<code>UNAVAILABLE</code> ou HTTP <code>503</code>), nunca <code>0</code>, garantindo que o KEDA mantenha a quantidade atual de réplicas em vez de reduzir os consumidores indevidamente.</p>
+<h2 id="health">Health check<a class="anchor" href="#health" title="Permanent link">#</a></h2>
+<p><code>GET /health</code> responde <code>ok</code> e não exige autenticação. Use este endpoint nas liveness probes do Kubernetes e em verificações de saúde de load balancers.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/monitoring.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="console.html"><span>Anterior</span>Console web</a><a class="next" href="backup.html"><span>Próxima</span>Backup e restauração</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#prometheus">Prometheus</a></li><li><a href="#keda">KEDA</a></li><li><a href="#health">Saúde</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#prometheus">Prometheus</a></li><li class="sub"><a href="#recommended-alerts">Alertas recomendados</a></li><li><a href="#keda">KEDA</a></li><li><a href="#health">Health check</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

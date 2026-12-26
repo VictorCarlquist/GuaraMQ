@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kubernetes | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/kubernetes.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/kubernetes.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/kubernetes.html">
@@ -57,48 +57,48 @@
   <main class="content">
     <div class="crumb">Operação</div>
     <article><h1 id="kubernetes">Kubernetes<a class="anchor" href="#kubernetes" title="Permanent link">#</a></h1>
-<p>O repositório tem manifestos de exemplo em <a href="https://github.com/VictorCarlquist/GuaraMQ/tree/main/deploy/kubernetes"><code>deploy/kubernetes</code></a>:</p>
+<p>O repositório traz manifestos prontos para adaptação em <a href="https://github.com/VictorCarlquist/GuaraMQ/tree/main/deploy/kubernetes"><code>deploy/kubernetes</code></a>, cobrindo implantação em nó único, PostgreSQL HA, consumidores e KEDA:</p>
 <table>
 <thead>
 <tr>
 <th>Arquivo</th>
-<th>O quê</th>
+<th>Finalidade</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>guaramq-single-node.yaml</code></td>
-<td>Um broker com um volume persistente</td>
+<td>Broker único apoiado em um volume persistente</td>
 </tr>
 <tr>
 <td><code>guaramq-postgres-ha.yaml</code></td>
-<td>N brokers sem estado sobre PostgreSQL HA (modo lease)</td>
+<td>N brokers <em>stateless</em> sobre PostgreSQL HA (modo lease)</td>
 </tr>
 <tr>
 <td><code>consumer-deployment.yaml</code></td>
-<td>Um deployment de consumidor</td>
+<td>Exemplo de Deployment para consumidores</td>
 </tr>
 <tr>
 <td><code>keda-scaledobject.yaml</code></td>
-<td>Autoscaling dos consumidores pelos agregados ativos</td>
+<td>Autoscaling de consumidores com base em agregados ativos</td>
 </tr>
 </tbody>
 </table>
-<p>As credenciais vêm de um <code>Secret</code> do Kubernetes (chamado <code>guaramq</code> nos exemplos), nunca do próprio manifesto.</p>
-<h2 id="things-to-get-right">O que acertar<a class="anchor" href="#things-to-get-right" title="Permanent link">#</a></h2>
+<p>Armazene as credenciais em um <code>Secret</code> do Kubernetes (chamado <code>guaramq</code> nos exemplos), nunca diretamente nos manifestos dos workloads.</p>
+<h2 id="things-to-get-right">Pontos importantes de configuração<a class="anchor" href="#things-to-get-right" title="Permanent link">#</a></h2>
 <ul>
-<li><strong>Descritores de arquivo</strong>: cada exchange mantém arquivos de segmento abertos. O broker eleva o seu <code>RLIMIT_NOFILE</code> soft até o limite hard do runtime de contêiner e registra isso ao iniciar (<code>file descriptor limit</code>); se ele avisar, aumente o limite hard no runtime (configuração do containerd/CRI-O), já que a imagem não tem shell para rodar <code>ulimit</code>.</li>
-<li><strong>Imagem</strong>: fixe uma versão (<code>ghcr.io/victorcarlquist/guaramq:0.2.0</code>), nunca <code>latest</code>. Ela roda com o uid 65532; defina <code>fsGroup: 65532</code> para que ela consiga gravar no volume (veja <a href="releases.html">Versões e atualizações</a>).</li>
-<li><strong>Desligamento gracioso</strong>: no <code>SIGTERM</code>, o broker para de forma limpa. Tudo o que foi confirmado já está em disco, então um kill também é seguro, só que a recuperação demora mais.</li>
-<li><strong>Código de saída 75</strong>: nos modos de cluster, um nó que perde a liderança de um jeito de que não consegue se recuperar, ou que precisa de uma ressincronização, sai com 75 de propósito. Deixe o Kubernetes reiniciá-lo (<code>restartPolicy: Always</code>).</li>
-<li><strong>Probes</strong>: <code>GET /health</code> na porta de administração, sem login.</li>
-<li><strong>Escale os consumidores pelos agregados ativos</strong>: veja <a href="monitoring.html">Monitoramento e autoscaling</a>.</li>
+<li><strong>Descritores de arquivo</strong>: cada exchange mantém arquivos de segmento abertos. Ao iniciar, o broker eleva automaticamente seu limite <em>soft</em> de <code>RLIMIT_NOFILE</code> até o limite <em>hard</em> do runtime de contêiner e registra o valor efetivo no log (<code>file descriptor limit</code>). Se o broker emitir um aviso, aumente o limite <em>hard</em> na configuração do runtime (<code>containerd</code> ou <code>CRI-O</code>), pois a imagem é <em>distroless</em> e não inclui shell para executar <code>ulimit</code>.</li>
+<li><strong>Imagem e permissões</strong>: fixe sempre uma tag de versão específica (como <code>ghcr.io/victorcarlquist/guaramq:0.2.0</code>), nunca <code>latest</code>. O contêiner executa com UID <code>65532</code>, portanto defina <code>fsGroup: 65532</code> no <code>securityContext</code> do pod para que o broker consiga gravar no volume montado (veja <a href="releases.html">Releases e atualizações</a>).</li>
+<li><strong>Encerramento gracioso</strong>: ao receber <code>SIGTERM</code>, o broker encerra suas atividades de forma limpa. Como todo evento confirmado já está persistido em disco, um encerramento abrupto também é seguro — a recuperação na próxima inicialização apenas leva um pouco mais de tempo.</li>
+<li><strong>Código de saída 75</strong>: nos modos em cluster, quando um nó perde a liderança de forma irrecuperável ou precisa passar por uma ressincronização, ele encerra intencionalmente com o código <code>75</code>. Mantenha <code>restartPolicy: Always</code> para que o Kubernetes reinicie o contêiner automaticamente.</li>
+<li><strong>Probes</strong>: configure as liveness probes apontando para <code>GET /health</code> na porta administrativa; o endpoint não exige autenticação.</li>
+<li><strong>Autoscaling de consumidores</strong>: escale as réplicas de consumidores pelos agregados ativos, e não pela contagem bruta de mensagens (veja <a href="monitoring.html">Monitoramento e autoscaling</a>).</li>
 </ul>
-<p>A imagem guarda os dados em <code>/data</code>. Use um StatefulSet com um <code>volumeClaimTemplate</code>, para que cada nó mantenha a sua identidade e o seu volume, e <code>fsGroup: 65532</code>, para que o volume tenha permissão de escrita: veja <a href="data.html">Diretório de dados e volumes</a>.</p></article>
+<p>A imagem armazena os dados em <code>/data</code>. Em implantações com estado, utilize um <code>StatefulSet</code> com <code>volumeClaimTemplate</code> para que cada nó preserve sua identidade e seu volume persistente dedicado, junto com <code>fsGroup: 65532</code> para garantir permissão de escrita no volume (veja <a href="data.html">Diretório de dados e volumes</a>).</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/kubernetes.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="integrity.html"><span>Anterior</span>Integridade do log</a><a class="next" href="releases.html"><span>Próxima</span>Versões e atualizações</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#things-to-get-right">O que acertar</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#things-to-get-right">Pontos importantes de configuração</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

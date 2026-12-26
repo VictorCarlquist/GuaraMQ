@@ -67,14 +67,14 @@
     [27, "q"], [28.4, "qc"], [46, "qc"], [47.8, "wide"], [LOOP, "wide"]];
 
   const CAPTIONS = [
-    [0, "Publishers send events. Each one names its aggregate in <code>x-aggregate-id</code>: here, four orders, A to D."],
-    [4.6, "<b>Zoom in on the exchange.</b> It is a log: each event is written once, at the next offset, and synced to disk before the publisher gets its confirm."],
-    [13.6, "<b>Zoom out.</b> Queues do not copy the event, only its offset: a pointer into the log. Two queues, one copy on disk."],
-    [21.6, "<b>Inside the billing queue</b>, pointers are grouped by aggregate: one sub-queue per order. Only the head of a sub-queue can be in flight."],
-    [27.4, "No consumers yet: scaled to zero. One starts. It gets the head of a sub-queue, the event is read from the log by its offset, and the next event of that order waits for the ack."],
-    [35.6, "Four aggregates are active, so the autoscaler (KEDA) runs four consumers. Different orders are processed in parallel, and each order stays in sequence."],
-    [40.6, "As orders finish, active aggregates drop and consumers follow: one more consumer than active aggregates would sit idle. When the queue is empty, back to zero."],
-    [46.4, "<b>Zoom out.</b> Billing is empty, audit still points at all 14 events, and the log keeps every one of them: a new queue can replay from offset 1."],
+    [0, "Publishers send events, tagging each with its aggregate in <code>x-aggregate-id</code> — here, four orders (A through D)."],
+    [4.6, "<b>Zoom in on the exchange.</b> It works like a log: each event is written once at the next offset and synced to disk before the publisher is confirmed."],
+    [13.6, "<b>Zoom out.</b> Queues don't copy the payload — they store only its offset, a lightweight pointer into the log. Two queues, one copy on disk."],
+    [21.6, "<b>Inside the billing queue,</b> pointers are grouped by aggregate: one sub-queue per order. Only the head of each sub-queue can be in flight at a time."],
+    [27.4, "No consumers yet — scaled to zero. One starts up, receives the head of a sub-queue, reads the event from the log by offset, and holds the next event of that order until the ack arrives."],
+    [35.6, "Four aggregates are active, so the autoscaler (KEDA) scales up to four consumers. Different orders run in parallel while each individual order stays strictly in sequence."],
+    [40.6, "As orders finish, active aggregates drop and consumers scale back down — extra consumers would only sit idle. Once the queue empties, it scales back to zero."],
+    [46.4, "<b>Zoom out.</b> Billing is empty, audit still points to all 14 events, and the exchange log keeps every one of them — any new queue can replay from offset 1."],
   ];
   // Translated pages load assets/i18n/<lang>.js first (texts keyed by English).
   const tr = (s) => (window.GMQ_T && window.GMQ_T[s]) || s;

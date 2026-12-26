@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Versões e atualizações | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/releases.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/releases.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/releases.html">
@@ -56,10 +56,10 @@
   <aside class="sidebar" id="sidebar"><details><summary>Primeiros passos</summary><ul><li><a href="index.html">Visão geral</a></li><li><a href="install.html">Instalação</a></li><li><a href="tutorial.html">Tutorial: sua primeira aplicação</a></li></ul></details><details><summary>Conceitos</summary><ul><li><a href="architecture.html">Arquitetura (interativa)</a></li><li><a href="exchanges.html">Exchanges são logs</a></li><li><a href="queues.html">Filas e agregados</a></li><li><a href="delivery.html">Entrega e confirmações (acks)</a></li><li><a href="dead-letters.html">Dead letters e redrive</a></li><li><a href="idempotency.html">Publicação idempotente</a></li></ul></details><details><summary>Recursos</summary><ul><li><a href="routing.html">Tipos de exchange e roteamento</a></li><li><a href="partitions.html">Partições</a></li><li><a href="retention.html">Retenção</a></li><li><a href="streams.html">Streams e grupos de consumidores</a></li><li><a href="transactions.html">Transações</a></li></ul></details><details><summary>Clientes e protocolos</summary><ul><li><a href="amqp091.html">AMQP 0-9-1 (Pika)</a></li><li><a href="amqp10.html">AMQP 1.0</a></li><li><a href="consumer-middleware.html">Middleware de consumidor em Python</a></li></ul></details><details open><summary>Operação</summary><ul><li><a href="configuration.html">Configuração</a></li><li><a href="storage.html">Backends de armazenamento</a></li><li><a href="data.html">Diretório de dados e volumes</a></li><li><a href="security.html">Usuários, permissões e TLS</a></li><li><a href="console.html">Console web</a></li><li><a href="monitoring.html">Monitoramento e autoscaling</a></li><li><a href="backup.html">Backup e restauração</a></li><li><a href="integrity.html">Integridade do log</a></li><li><a href="kubernetes.html">Kubernetes</a></li><li><a href="releases.html" class="on" aria-current="page">Versões e atualizações</a></li></ul></details><details><summary>Cluster</summary><ul><li><a href="clustering.html">Visão geral do cluster</a></li><li><a href="raft.html">Raft</a></li><li><a href="multi-raft.html">Multi-Raft</a></li><li><a href="membership.html">Membros e ressincronização</a></li></ul></details><details><summary>Referência</summary><ul><li><a href="arguments.html">Argumentos e headers</a></li><li><a href="admin-api.html">API HTTP de administração</a></li></ul></details></aside>
   <main class="content">
     <div class="crumb">Operação</div>
-    <article><h1 id="releases-and-upgrades">Versões e atualizações<a class="anchor" href="#releases-and-upgrades" title="Permanent link">#</a></h1>
-<p>Toda versão é uma tag git. Enviar <code>vX.Y.Z</code> roda os testes, compila a imagem para amd64 e arm64, faz o scan, assina e publica o GitHub Release. Ninguém compila uma versão no notebook.</p>
+    <article><h1 id="releases-and-upgrades">Releases e atualizações<a class="anchor" href="#releases-and-upgrades" title="Permanent link">#</a></h1>
+<p>Toda release do GuaraMQ é automatizada a partir de uma tag git. Enviar <code>vX.Y.Z</code> dispara o pipeline de CI para executar a suíte de testes, compilar imagens multiarquitetura (<code>amd64</code> e <code>arm64</code>), fazer a varredura de vulnerabilidades, assinar os artefatos e publicar o GitHub Release. Nenhuma release é gerada manualmente em um notebook.</p>
 <h2 id="images">Imagens<a class="anchor" href="#images" title="Permanent link">#</a></h2>
-<p>As imagens ficam no GitHub Container Registry:</p>
+<p>As imagens de contêiner são publicadas no GitHub Container Registry:</p>
 <div class="hl"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.2.0
 </code></pre></div>
 
@@ -74,119 +74,121 @@
 <tbody>
 <tr>
 <td><code>0.2.1</code></td>
-<td>exatamente aquela versão</td>
-<td>nunca</td>
+<td>Exatamente aquela release</td>
+<td>Nunca</td>
 </tr>
 <tr>
 <td><code>0.2</code></td>
-<td>a <code>0.2.x</code> mais nova</td>
-<td>sim, a cada patch</td>
+<td>A versão <code>0.2.x</code> mais recente</td>
+<td>Sim, a cada patch</td>
 </tr>
 <tr>
 <td><code>latest</code></td>
-<td>a versão estável mais nova</td>
-<td>sim</td>
+<td>A release estável mais recente</td>
+<td>Sim</td>
 </tr>
 <tr>
 <td><code>0.3.0-rc.1</code></td>
-<td>uma release candidate</td>
-<td>nunca; não move <code>0.2</code> nem <code>latest</code></td>
+<td>Uma release candidate</td>
+<td>Nunca; não move <code>0.2</code> nem <code>latest</code></td>
 </tr>
 <tr>
 <td><code>edge</code></td>
-<td>o último commit na <code>main</code></td>
-<td>a cada merge</td>
+<td>O último commit na <code>main</code></td>
+<td>Sim, a cada merge</td>
 </tr>
 <tr>
 <td><code>sha-3f76433</code></td>
-<td>um commit na <code>main</code></td>
-<td>nunca</td>
+<td>Um commit específico na <code>main</code></td>
+<td>Nunca</td>
 </tr>
 </tbody>
 </table>
-<p>Em produção, fixe a versão completa (<code>0.2.1</code>) ou, melhor ainda, o digest (<code>ghcr.io/victorcarlquist/guaramq@sha256:...</code>). <code>latest</code> e <code>edge</code> são para o seu notebook.</p>
-<blockquote>
-<p>não existe a tag <code>0</code> enquanto a versão for 0.x: na 0.x, uma minor pode quebrar coisas.</p>
-</blockquote>
-<p>A imagem é distroless: glibc e o binário <code>guaramq</code>, sem shell, sem gerenciador de pacotes, sem OpenSSL (o TLS é rustls). Ela roda como o usuário <code>nonroot</code> (uid 65532), guarda os dados em <code>/data</code> e tem cerca de 17 MB para baixar.</p>
-<h2 id="what-is-checked-before-a-release">O que é verificado antes de uma versão<a class="anchor" href="#what-is-checked-before-a-release" title="Permanent link">#</a></h2>
+<p>Em produção, fixe sempre a versão completa (<code>0.2.1</code>) ou, melhor ainda, o digest imutável (<code>ghcr.io/victorcarlquist/guaramq@sha256:...</code>). Deixe <code>latest</code> e <code>edge</code> apenas para desenvolvimento local.</p>
+<div class="admonition note">
+<p class="admonition-title">Nota</p>
+<p>Não existe uma tag flutuante <code>0</code> enquanto o GuaraMQ estiver na série <code>0.x</code>, pois versões <em>minor</em> durante a fase <code>0.x</code> podem introduzir mudanças incompatíveis.</p>
+</div>
+<p>A imagem é <em>distroless</em>: contém apenas <code>glibc</code> e o binário <code>guaramq</code> — sem shell, sem gerenciador de pacotes e sem OpenSSL (o TLS é tratado pelo <code>rustls</code>). Ela executa como o usuário <code>nonroot</code> (UID <code>65532</code>), armazena os dados em <code>/data</code> e tem cerca de 17 MB para download.</p>
+<h2 id="what-is-checked-before-a-release">O que é verificado antes de cada release<a class="anchor" href="#what-is-checked-before-a-release" title="Permanent link">#</a></h2>
+<p>Antes de publicar uma nova versão, o pipeline valida:</p>
 <ul>
-<li>Clippy, testes unitários e a suíte e2e inteira (com PostgreSQL e um servidor S3).</li>
-<li>Trivy no <code>Cargo.lock</code> e na imagem: um alerta HIGH ou CRITICAL que tenha correção bloqueia a versão.</li>
-<li>O binário é compilado com <code>cargo auditable</code>, então os scanners também enxergam os crates compilados nele, não só os pacotes do sistema.</li>
-<li>A tag precisa bater com a versão no <code>Cargo.toml</code> e apontar para um commit na <code>main</code>.</li>
+<li><strong>Qualidade de código e testes</strong>: Clippy, testes unitários e toda a suíte ponta a ponta (<em>e2e</em>), executada com PostgreSQL e um servidor S3.</li>
+<li><strong>Varredura de vulnerabilidades</strong>: Trivy no <code>Cargo.lock</code> e na imagem final; qualquer alerta <code>HIGH</code> ou <code>CRITICAL</code> que já possua correção bloqueia a release.</li>
+<li><strong>Binário auditável</strong>: o executável é compilado com <code>cargo auditable</code>, permitindo que scanners inspecionem também os crates Rust compilados no binário, e não apenas os pacotes do sistema operacional.</li>
+<li><strong>Consistência da tag</strong>: a tag git precisa corresponder à versão em <code>Cargo.toml</code> e apontar para um commit na branch <code>main</code>.</li>
 </ul>
-<h2 id="verifying-an-image">Verificando uma imagem<a class="anchor" href="#verifying-an-image" title="Permanent link">#</a></h2>
-<p>As imagens são assinadas com o <a href="https://docs.sigstore.dev/">cosign</a> no modo keyless: a assinatura diz "compilada pelo workflow de imagem deste repositório, a partir desta tag". Não existe chave para vazar.</p>
+<h2 id="verifying-an-image">Verificando a autenticidade de uma imagem<a class="anchor" href="#verifying-an-image" title="Permanent link">#</a></h2>
+<p>As imagens são assinadas com o <a href="https://docs.sigstore.dev/">cosign</a> no modo <em>keyless</em>. Em vez de depender de uma chave estática que poderia vazar, a assinatura comprova criptograficamente que a imagem foi compilada pelo workflow oficial deste repositório a partir da tag correspondente:</p>
 <div class="hl"><pre><span></span><code>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.2.0<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">&#39;^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
 
-<p>Cada imagem também traz um SBOM e um atestado de proveniência do build:</p>
+<p>Cada imagem também inclui um SBOM e um atestado de proveniência de build:</p>
 <div class="hl"><pre><span></span><code>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.2.0<span class="w"> </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .SBOM }}&#39;</span>
 </code></pre></div>
 
-<h2 id="versions">Versões<a class="anchor" href="#versions" title="Permanent link">#</a></h2>
-<p>O GuaraMQ segue o <a href="https://semver.org">SemVer</a>. Para um broker, "compatível" significa mais que a API: significa os <strong>dados em disco</strong> e o <strong>protocolo entre os nós do cluster</strong>.</p>
+<h2 id="versions">Versionamento e compatibilidade<a class="anchor" href="#versions" title="Permanent link">#</a></h2>
+<p>O GuaraMQ segue o <a href="https://semver.org">SemVer</a>. Para um message broker, compatibilidade vai além das APIs de cliente — ela também envolve o <strong>formato dos dados em disco</strong> e o <strong>protocolo entre os nós do cluster</strong>:</p>
 <table>
 <thead>
 <tr>
-<th>Versão</th>
+<th>Tipo de release</th>
 <th>Dados em disco</th>
 <th>Protocolo do cluster</th>
-<th>Atualização rolling</th>
+<th>Atualização <em>rolling</em></th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>patch (<code>0.2.0</code> → <code>0.2.1</code>)</td>
-<td>sem mudança</td>
-<td>sem mudança</td>
-<td>sim</td>
+<td>Patch (<code>0.2.0</code> → <code>0.2.1</code>)</td>
+<td>Sem alterações</td>
+<td>Sem alterações</td>
+<td>Sim</td>
 </tr>
 <tr>
-<td>minor, enquanto 0.x (<code>0.2</code> → <code>0.3</code>)</td>
-<td>pode mudar; lê a minor anterior</td>
-<td>pode mudar</td>
-<td>as notas da versão dizem</td>
+<td>Minor, enquanto <code>0.x</code> (<code>0.2</code> → <code>0.3</code>)</td>
+<td>Pode mudar; lê a minor anterior</td>
+<td>Pode mudar</td>
+<td>Verifique as notas da release</td>
 </tr>
 <tr>
-<td>major, a partir da 1.0</td>
-<td>pode precisar de migração</td>
-<td>pode mudar</td>
-<td>as notas da versão trazem os passos</td>
+<td>Major, a partir de <code>1.0</code></td>
+<td>Pode exigir migração</td>
+<td>Pode mudar</td>
+<td>Siga os passos nas notas da release</td>
 </tr>
 </tbody>
 </table>
-<p>Regras que nunca mudam:</p>
+<p>Regras de compatibilidade que nunca mudam:</p>
 <ul>
-<li>Uma versão nova sempre abre os dados da minor anterior. Você nunca precisa restaurar um backup para atualizar um passo.</li>
-<li>Pular minors (<code>0.2</code> → <code>0.4</code>) não é suportado: passe pela <code>0.3</code>.</li>
-<li>Downgrades não são suportados depois que a versão nova gravou no diretório de dados. Faça um <a href="backup.html">backup</a> antes de atualizar.</li>
+<li>Uma versão nova sempre abre os dados gravados pela versão <em>minor</em> imediatamente anterior. Você nunca precisa restaurar um backup para avançar um passo.</li>
+<li>Pular versões <em>minor</em> (<code>0.2</code> → <code>0.4</code>) não é suportado: atualize em sequência passando pela <code>0.3</code>.</li>
+<li>Downgrades não são suportados depois que a nova versão gravar no diretório de dados. Faça um <a href="backup.html">backup</a> antes de atualizar.</li>
 </ul>
 <h2 id="upgrading-a-cluster">Atualizando um cluster<a class="anchor" href="#upgrading-a-cluster" title="Permanent link">#</a></h2>
-<p>Para um patch, ou uma minor cujas notas dizem que a atualização rolling é suportada:</p>
+<p>Para uma release patch, ou para uma minor cujas notas confirmem suporte a atualização <em>rolling</em>:</p>
 <ol>
-<li>Atualize um seguidor por vez. Espere ele voltar ao grupo (<code>GET /admin/cluster</code>) antes do próximo.</li>
-<li>Atualize o líder por último. A liderança passa para um nó já atualizado.</li>
+<li>Atualize um seguidor por vez, aguardando cada nó retornar ao seu grupo (<code>GET /admin/cluster</code>) antes de passar para o próximo.</li>
+<li>Atualize o líder por último, permitindo que a liderança migre de forma limpa para um nó já atualizado.</li>
 </ol>
-<p>Se as notas dizem que a atualização não é rolling, pare o cluster inteiro, atualize todos os nós e inicie de novo.</p>
+<p>Se as notas da release indicarem que a atualização não suporta modo <em>rolling</em>, pare o cluster inteiro, atualize todos os nós e inicie o cluster novamente.</p>
 <h2 id="security-fixes">Correções de segurança<a class="anchor" href="#security-fixes" title="Permanent link">#</a></h2>
-<p>As imagens base e os crates são atualizados pelo Dependabot toda semana. Todo merge publica <code>edge</code>. Quando uma correção importa (um alerta que afeta o GuaraMQ), ela sai como uma nova versão patch: uma tag publicada nunca é recompilada, então <code>0.2.1</code> são os mesmos bytes para sempre.</p>
-<h2 id="cutting-a-release-maintainers">Lançando uma versão (mantenedores)<a class="anchor" href="#cutting-a-release-maintainers" title="Permanent link">#</a></h2>
-<div class="hl"><pre><span></span><code><span class="c1"># 1. bump the version in Cargo.toml, merge it to main</span>
-<span class="c1"># 2. tag the merge commit and push the tag</span>
+<p>As imagens base e os crates Rust são atualizados semanalmente pelo Dependabot, e cada merge na <code>main</code> publica uma nova imagem <code>edge</code>. Quando um alerta de segurança afeta o GuaraMQ, a correção sai em uma nova versão patch. Tags já publicadas nunca são recompiladas ou sobrescritas — <code>0.2.1</code> sempre corresponde exatamente aos mesmos bytes.</p>
+<h2 id="cutting-a-release-maintainers">Publicando uma release (mantenedores)<a class="anchor" href="#cutting-a-release-maintainers" title="Permanent link">#</a></h2>
+<div class="hl"><pre><span></span><code><span class="c1"># 1. Atualize a versão no Cargo.toml e faça o merge na main</span>
+<span class="c1"># 2. Crie a tag no commit de merge e envie a tag</span>
 git<span class="w"> </span>switch<span class="w"> </span>main<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>git<span class="w"> </span>pull
 git<span class="w"> </span>tag<span class="w"> </span>-s<span class="w"> </span>v0.2.0<span class="w"> </span>-m<span class="w"> </span><span class="s2">&quot;GuaraMQ 0.2.0&quot;</span>
 git<span class="w"> </span>push<span class="w"> </span>origin<span class="w"> </span>v0.2.0
 </code></pre></div>
 
-<p>Para uma release candidate, crie a tag <code>v0.2.0-rc.1</code> (o Cargo.toml já pode dizer <code>0.2.0</code>). O workflow recusa uma tag que não bate com o <code>Cargo.toml</code> ou que não está na <code>main</code>.</p></article>
+<p>Para uma release candidate, crie a tag <code>v0.2.0-rc.1</code> (o <code>Cargo.toml</code> já pode estar com <code>0.2.0</code>). O workflow recusa qualquer tag que não corresponda ao <code>Cargo.toml</code> ou que não esteja na <code>main</code>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/releases.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="kubernetes.html"><span>Anterior</span>Kubernetes</a><a class="next" href="clustering.html"><span>Próxima</span>Visão geral do cluster</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#images">Imagens</a></li><li><a href="#what-is-checked-before-a-release">O que é verificado antes de uma versão</a></li><li><a href="#verifying-an-image">Verificando uma imagem</a></li><li><a href="#versions">Versões</a></li><li><a href="#upgrading-a-cluster">Atualizando um cluster</a></li><li><a href="#security-fixes">Correções de segurança</a></li><li><a href="#cutting-a-release-maintainers">Lançando uma versão (mantenedores)</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#images">Imagens</a></li><li><a href="#what-is-checked-before-a-release">O que é verificado antes de cada release</a></li><li><a href="#verifying-an-image">Verificando a autenticidade de uma imagem</a></li><li><a href="#versions">Versionamento e compatibilidade</a></li><li><a href="#upgrading-a-cluster">Atualizando um cluster</a></li><li><a href="#security-fixes">Correções de segurança</a></li><li><a href="#cutting-a-release-maintainers">Publicando uma release (mantenedores)</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

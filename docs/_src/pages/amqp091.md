@@ -1,56 +1,61 @@
 # AMQP 0-9-1 (Pika)
 
-GuaraMQ speaks AMQP 0-9-1, so Pika and other RabbitMQ clients connect without changes. The broker detects the protocol on port 5672 (AMQP 1.0 uses the same port).
+GuaraMQ speaks standard AMQP 0-9-1, so Pika and other RabbitMQ clients work without modification. The broker automatically detects the protocol on port `5672`, allowing AMQP 0-9-1 and AMQP 1.0 clients to connect on the same port.
 
 ```python
 import pika
 
-params = pika.ConnectionParameters("localhost", 5672,
-                                   credentials=pika.PlainCredentials("guest", "guest"),
-                                   heartbeat=15)
+params = pika.ConnectionParameters(
+    "localhost",
+    5672,
+    credentials=pika.PlainCredentials("guest", "guest"),
+    heartbeat=15,
+)
 conn = pika.Connection(params)
 ```
 
-`pika.Connection` is the thread-safe connection of Pika 1.5 and newer. `pika.BlockingConnection` works too, but Pika 1.5 deprecates it and Pika 2.0 removes it; with the new connection, `confirm_delivery()` takes a callback and consumers run on their own thread (see the [tutorial](tutorial.html)).
+`pika.Connection` is the thread-safe connection introduced in Pika 1.5. `pika.BlockingConnection` also works, though it is deprecated in Pika 1.5 and removed in Pika 2.0. With `pika.Connection`, `confirm_delivery()` accepts a callback and consumers run on their own thread (see the [tutorial](tutorial.html) for a complete walkthrough).
 
 ## What is supported
 
-| Area | Supported |
+| Area | Supported features |
 |---|---|
-| Exchanges | `direct`, `fanout`, `topic`, `headers`; declare, delete, passive declare. Always durable: `durable=false` and `auto-delete` are ignored ([why](exchanges.html#declaring)) |
-| Queues | declare (durable, exclusive, auto-delete, server-named), bind, unbind, purge, delete |
-| Publishing | `basic.publish`, `mandatory` + `basic.return`, publisher confirms (`confirm.select`) |
-| Consuming | `basic.consume`, `basic.qos`, `basic.ack`, `basic.nack`, `basic.reject`, `basic.recover`, `basic.cancel` |
-| Transactions | `tx.select`, `tx.commit`, `tx.rollback` (see [Transactions](transactions.html)) |
-| Security | SASL PLAIN, TLS (AMQPS) and mutual TLS |
-| Heartbeats | negotiated; a connection with heartbeat 0 is refused |
+| Exchanges | `direct`, `fanout`, `topic`, `headers`; declare, delete, and passive declare. Exchanges are always durable: `durable=false` and `auto-delete` are ignored ([why](exchanges.html#declaring)). |
+| Queues | Declare (durable, exclusive, auto-delete, server-named), bind, unbind, purge, and delete. |
+| Publishing | `basic.publish`, `mandatory` + `basic.return`, and publisher confirms (`confirm.select`). |
+| Consuming | `basic.consume`, `basic.qos`, `basic.ack`, `basic.nack`, `basic.reject`, `basic.recover`, and `basic.cancel`. |
+| Transactions | `tx.select`, `tx.commit`, and `tx.rollback` (see [Transactions](transactions.html)). |
+| Security | SASL PLAIN, TLS (AMQPS), and mutual TLS. |
+| Heartbeats | Negotiated at connection time; connections requesting heartbeat `0` are refused. |
 
 Not supported: `basic.get` and exchange-to-exchange bindings.
 
 ## Control headers
 
-Everything GuaraMQ-specific travels in headers you already know how to send:
+GuaraMQ layers aggregate ordering, optimistic concurrency, and idempotency on top of standard AMQP headers, so you do not need a custom client library. When publishing, use these headers:
 
-| Header | When publishing |
+| Header | Purpose when publishing |
 |---|---|
-| `x-aggregate-id` | The aggregate of the event (required unless the exchange says otherwise) |
-| `x-expected-version` | Optimistic version check |
-| `x-message-id` | Idempotency key (the AMQP `message_id` property works too) |
+| `x-aggregate-id` | Identifies the aggregate the event belongs to (required unless the exchange disables it). |
+| `x-expected-version` | Optimistic concurrency check against the aggregate's current version. |
+| `x-message-id` | Idempotency key for deduplicating publishes (the standard AMQP `message_id` property also works). |
 
-And on delivery you get `x-event-version`, `x-global-offset` and `x-lock-epoch`. The full list is in [Arguments and headers](arguments.html).
+On delivery, GuaraMQ attaches `x-event-version`, `x-global-offset`, and `x-lock-epoch` to each message. See [Arguments and headers](arguments.html) for the full reference.
 
 ## Errors you may see
 
-| Situation | What the client gets |
+Protocol errors and domain rejections map directly to standard AMQP 0-9-1 confirmations and channel exceptions:
+
+| Condition | What the client receives |
 |---|---|
-| Stale `x-expected-version` | `basic.nack` (with confirms) |
-| Missing `x-aggregate-id` | `basic.nack` (with confirms), or the channel closes without them |
-| Publishing to an exchange that does not exist | Channel closes with 404 |
-| No permission | Channel closes with 403 |
-| A precondition (bad argument, tx + confirm on one channel...) | Channel closes with 406 |
-| Disk almost full (circuit breaker) | Publishes are refused until there is space again |
+| Stale `x-expected-version` | `basic.nack` (with publisher confirms enabled) |
+| Missing `x-aggregate-id` | `basic.nack` (with publisher confirms), or channel close without them |
+| Publishing to a nonexistent exchange | Channel closes with `404` |
+| Insufficient permissions | Channel closes with `403` |
+| Precondition failure (invalid argument, mixing `tx` and confirms on one channel, etc.) | Channel closes with `406` |
+| Disk almost full (circuit breaker) | Publishes are refused until disk space recovers |
 
 !!! tip
-    Turn on publisher confirms. A confirm from GuaraMQ means the event is on disk, or committed by the cluster quorum.
+    Enable publisher confirms. A confirmation from GuaraMQ guarantees that the event is written to disk or committed by the cluster quorum.
 
 Next: [AMQP 1.0](amqp10.html).

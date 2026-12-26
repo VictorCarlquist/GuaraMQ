@@ -57,13 +57,13 @@
   <main class="content">
     <div class="crumb">Clients and protocols</div>
     <article><h1 id="amqp-10">AMQP 1.0<a class="anchor" href="#amqp-10" title="Permanent link">#</a></h1>
-<p>AMQP 1.0 clients (Qpid Proton, Azure SDKs, .NET AMQP Lite and friends) connect on the same port 5672. Both protocols share the same exchanges, queues, aggregates and DLQ: publish with AMQP 1.0, consume with Pika, it all works.</p>
+<p>AMQP 1.0 clients — including Qpid Proton, Azure SDKs, and .NET AMQP Lite — connect on the same port <code>5672</code> as AMQP 0-9-1 clients. Both protocols share the exact same exchanges, queues, aggregates, and dead-letter queues (DLQs), so they interoperate seamlessly: you can publish events over AMQP 1.0 and consume them with Pika, or vice versa.</p>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">proton</span><span class="w"> </span><span class="kn">import</span> <span class="n">Message</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">proton.utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">BlockingConnection</span>
 
 <span class="n">conn</span> <span class="o">=</span> <span class="n">BlockingConnection</span><span class="p">(</span><span class="s2">&quot;amqp://guest:guest@localhost:5672&quot;</span><span class="p">,</span> <span class="n">heartbeat</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>
 <span class="n">sender</span> <span class="o">=</span> <span class="n">conn</span><span class="o">.</span><span class="n">create_sender</span><span class="p">(</span><span class="s2">&quot;/exchanges/orders/order.paid&quot;</span><span class="p">)</span>
-<span class="c1"># group_sequence is the expected version: 0 for the first event of the aggregate.</span>
+<span class="c1"># group_sequence sets the expected version: 0 for the aggregate&#39;s first event.</span>
 <span class="n">sender</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">Message</span><span class="p">(</span><span class="n">body</span><span class="o">=</span><span class="sa">b</span><span class="s1">&#39;{&quot;status&quot;: &quot;created&quot;}&#39;</span><span class="p">,</span> <span class="n">group_id</span><span class="o">=</span><span class="s2">&quot;order-42&quot;</span><span class="p">,</span> <span class="n">group_sequence</span><span class="o">=</span><span class="mi">0</span><span class="p">))</span>
 
 <span class="n">receiver</span> <span class="o">=</span> <span class="n">conn</span><span class="o">.</span><span class="n">create_receiver</span><span class="p">(</span><span class="s2">&quot;/queues/billing&quot;</span><span class="p">)</span>
@@ -73,37 +73,38 @@
 </code></pre></div>
 
 <h2 id="how-the-concepts-map">How the concepts map<a class="anchor" href="#how-the-concepts-map" title="Permanent link">#</a></h2>
+<p>AMQP 1.0 models messaging around links, target addresses, and message properties rather than AMQP 0-9-1's channel methods. The table below maps each GuaraMQ feature to its AMQP 1.0 equivalent:</p>
 <table>
 <thead>
 <tr>
-<th>GuaraMQ</th>
-<th>AMQP 1.0</th>
+<th>GuaraMQ concept</th>
+<th>AMQP 1.0 equivalent</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>Publish to an exchange</td>
-<td>Sender link to <code>/exchanges/{name}</code> or <code>/exchanges/{name}/{routing-key}</code> (also <code>/queues/{name}</code>)</td>
+<td>Sender link to <code>/exchanges/{name}</code> or <code>/exchanges/{name}/{routing-key}</code> (or <code>/queues/{name}</code>)</td>
 </tr>
 <tr>
 <td>Routing key</td>
-<td><code>subject</code></td>
+<td>Message <code>subject</code> property</td>
 </tr>
 <tr>
-<td>Aggregate / expected version / message id</td>
-<td><code>group_id</code> / <code>group_sequence</code> / <code>message_id</code>, or <code>application_properties</code> <code>x-aggregate-id</code> / <code>x-expected-version</code> / <code>x-message-id</code> (the native properties win when both are set)</td>
+<td>Aggregate / expected version / message ID</td>
+<td>Native <code>group_id</code> / <code>group_sequence</code> / <code>message_id</code>, or <code>application_properties</code> <code>x-aggregate-id</code> / <code>x-expected-version</code> / <code>x-message-id</code> (native properties take precedence when both are set)</td>
 </tr>
 <tr>
 <td>Business headers</td>
-<td><code>application_properties</code> (<code>x-</code> keys are control metadata)</td>
+<td><code>application_properties</code> (<code>x-</code> keys are reserved for control metadata)</td>
 </tr>
 <tr>
 <td>Consume</td>
-<td>Receiver link from <code>/queues/{name}</code> (created when the link is <code>dynamic</code>)</td>
+<td>Receiver link from <code>/queues/{name}</code> (created automatically when the link is <code>dynamic</code>)</td>
 </tr>
 <tr>
 <td>Prefetch</td>
-<td><code>link-credit</code> (credit 0 pauses deliveries)</td>
+<td><code>link-credit</code> (setting credit to <code>0</code> pauses deliveries)</td>
 </tr>
 <tr>
 <td>Ack / retry / dead letter</td>
@@ -111,7 +112,7 @@
 </tr>
 <tr>
 <td>Publish result</td>
-<td><code>Accepted</code>, or <code>Rejected</code> with a reason (e.g. <code>guaramq:version-conflict</code>)</td>
+<td><code>Accepted</code>, or <code>Rejected</code> with an error condition (for example, <code>guaramq:version-conflict</code>)</td>
 </tr>
 <tr>
 <td>Fencing token</td>
@@ -124,13 +125,14 @@
 </tbody>
 </table>
 <h2 id="rules">Rules<a class="anchor" href="#rules" title="Permanent link">#</a></h2>
+<p>Keep the following protocol requirements and validation rules in mind when connecting over AMQP 1.0:</p>
 <ul>
-<li>SASL <code>PLAIN</code> (or <code>ANONYMOUS</code> with the default guest credentials in development mode).</li>
-<li>The client must send an <code>idle-time-out</code> greater than zero (heartbeats).</li>
-<li>Pre-settled consumer links are refused: GuaraMQ always wants acks.</li>
-<li>A control property that cannot be read is refused (<code>Rejected</code>, <code>amqp:precondition-failed</code>), never ignored: <code>x-expected-version</code> must be an integer ≥ 0 (a numeric string such as <code>"5"</code> is accepted), <code>x-aggregate-id</code> and <code>group_id</code> a non-empty string. Same rules as on AMQP 0-9-1.</li>
+<li><strong>Authentication</strong>: SASL <code>PLAIN</code> (or <code>ANONYMOUS</code> with the default <code>guest</code> credentials in development mode).</li>
+<li><strong>Heartbeats</strong>: Clients must advertise an <code>idle-time-out</code> greater than zero.</li>
+<li><strong>Explicit settlement</strong>: Pre-settled consumer links are refused — GuaraMQ always requires explicit acknowledgments.</li>
+<li><strong>Strict control-property validation</strong>: Unparseable or invalid control properties are rejected (<code>Rejected</code>, <code>amqp:precondition-failed</code>) rather than silently ignored. <code>x-expected-version</code> must be an integer ≥ 0 (numeric strings such as <code>"5"</code> are accepted), and <code>x-aggregate-id</code> and <code>group_id</code> must be non-empty strings — matching AMQP 0-9-1 behavior.</li>
 </ul>
-<p>Transactions and stream offsets are AMQP 0-9-1 only, for now.</p>
+<p>Transactions and stream offsets are currently supported on AMQP 0-9-1 only.</p>
 <p>Next: <a href="consumer-middleware.html">Python consumer middleware</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/amqp10.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="amqp091.html"><span>Previous</span>AMQP 0-9-1 (Pika)</a><a class="next" href="consumer-middleware.html"><span>Next</span>Python consumer middleware</a></nav>

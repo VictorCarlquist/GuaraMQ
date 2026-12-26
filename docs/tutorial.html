@@ -57,11 +57,12 @@
   <main class="content">
     <div class="crumb">Getting started</div>
     <article><h1 id="tutorial-your-first-app">Tutorial: your first app<a class="anchor" href="#tutorial-your-first-app" title="Permanent link">#</a></h1>
-<p>Let's publish the events of an order and consume them in order. You need a running broker (<a href="install.html">Installation</a>) and Pika:</p>
+<p>In this quick walkthrough, you will publish a couple of events for an order and consume them strictly in sequence. Make sure you have a running GuaraMQ broker (see <a href="install.html">Installation</a>) and install Pika 1.5 or newer:</p>
 <div class="hl"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">&quot;pika&gt;=1.5&quot;</span>
 </code></pre></div>
 
 <h2 id="publishing">Publishing<a class="anchor" href="#publishing" title="Permanent link">#</a></h2>
+<p>Save and run the script below to declare an exchange and a queue, bind them together, and publish two events for order <code>order-42</code>:</p>
 <div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">queue</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">pika</span>
 
@@ -72,41 +73,44 @@
 <span class="n">ch</span><span class="o">.</span><span class="n">queue_declare</span><span class="p">(</span><span class="s2">&quot;billing&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">queue_bind</span><span class="p">(</span><span class="s2">&quot;billing&quot;</span><span class="p">,</span> <span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="s2">&quot;order.paid&quot;</span><span class="p">)</span>
 
-<span class="c1"># Publisher confirms arrive on a pika thread; hand them to this one.</span>
-<span class="c1"># GuaraMQ answers every publish with its own ack or nack.</span>
+<span class="c1"># Publisher confirms arrive on Pika&#39;s I/O thread; forward them to this thread.</span>
+<span class="c1"># GuaraMQ replies to every publish with an ack or nack.</span>
 <span class="n">confirms</span> <span class="o">=</span> <span class="n">queue</span><span class="o">.</span><span class="n">Queue</span><span class="p">()</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">confirm_delivery</span><span class="p">(</span><span class="k">lambda</span> <span class="n">frame</span><span class="p">:</span> <span class="n">confirms</span><span class="o">.</span><span class="n">put</span><span class="p">(</span><span class="n">frame</span><span class="o">.</span><span class="n">method</span><span class="p">))</span>
 
 <span class="n">events</span> <span class="o">=</span> <span class="p">[</span><span class="sa">b</span><span class="s1">&#39;{&quot;status&quot;: &quot;created&quot;}&#39;</span><span class="p">,</span> <span class="sa">b</span><span class="s1">&#39;{&quot;status&quot;: &quot;paid&quot;}&#39;</span><span class="p">]</span>
 
-<span class="c1"># Every event belongs to an aggregate (here, the order). Events of the</span>
-<span class="c1"># same aggregate are delivered in order, one at a time.</span>
+<span class="c1"># Every event belongs to an aggregate (in this case, an order). Events for the</span>
+<span class="c1"># same aggregate are always delivered in order, one at a time.</span>
 <span class="k">for</span> <span class="n">version</span><span class="p">,</span> <span class="n">event</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">events</span><span class="p">):</span>
     <span class="n">ch</span><span class="o">.</span><span class="n">basic_publish</span><span class="p">(</span>
         <span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="s2">&quot;order.paid&quot;</span><span class="p">,</span> <span class="n">event</span><span class="p">,</span>
         <span class="n">pika</span><span class="o">.</span><span class="n">BasicProperties</span><span class="p">(</span><span class="n">headers</span><span class="o">=</span><span class="p">{</span>
             <span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">:</span> <span class="s2">&quot;order-42&quot;</span><span class="p">,</span>
-            <span class="s2">&quot;x-expected-version&quot;</span><span class="p">:</span> <span class="n">version</span><span class="p">,</span>  <span class="c1"># optional: optimistic version control</span>
+            <span class="s2">&quot;x-expected-version&quot;</span><span class="p">:</span> <span class="n">version</span><span class="p">,</span>  <span class="c1"># optional: optimistic concurrency check</span>
         <span class="p">}),</span>
     <span class="p">)</span>
+
 <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">events</span><span class="p">:</span>
     <span class="n">method</span> <span class="o">=</span> <span class="n">confirms</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">method</span><span class="p">,</span> <span class="n">pika</span><span class="o">.</span><span class="n">spec</span><span class="o">.</span><span class="n">Basic</span><span class="o">.</span><span class="n">Ack</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">SystemExit</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;refused by the broker (version conflict?): </span><span class="si">{</span><span class="n">method</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+        <span class="k">raise</span> <span class="ne">SystemExit</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;Publish refused by broker (version conflict?): </span><span class="si">{</span><span class="n">method</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+
 <span class="n">conn</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
 </code></pre></div>
 
 <div class="admonition note">
 <p class="admonition-title">Login</p>
-<p><code>guest</code> / <code>guest</code> is the only user of development mode, the broker's default when it runs without <code>--users-file</code> (it is also what Pika sends when you pass no credentials). If your broker uses a users file, put your user and password here; otherwise the connection is refused with <code>ACCESS_REFUSED</code>. See <a href="security.html">Users, permissions and TLS</a>.</p>
+<p><code>guest</code> / <code>guest</code> is the single default user in development mode, which is active whenever the broker runs without <code>--users-file</code> (it is also the default credential pair Pika sends if you omit <code>credentials</code>). If your broker is configured with a users file, pass a valid username and password here — otherwise the broker rejects the connection with <code>ACCESS_REFUSED</code>. See <a href="security.html">Users, permissions and TLS</a>.</p>
 </div>
-<p>Two headers do the work here:</p>
+<p>Two headers drive GuaraMQ's Event Sourcing behavior in this example:</p>
 <ul>
-<li><code>x-aggregate-id</code> says which aggregate the event belongs to. It is required by default (see <a href="queues.html">Queues and aggregates</a> to turn that off).</li>
-<li><code>x-expected-version</code> is optional. It says "I expect this aggregate to be at version N". If someone else wrote first, the publish is refused (a <code>basic.nack</code> with confirms on). The first event of an aggregate uses <code>0</code>.</li>
+<li><strong><code>x-aggregate-id</code></strong> identifies which aggregate the event belongs to. It is required by default (see <a href="queues.html">Queues and aggregates</a> if you want to disable this requirement).</li>
+<li><strong><code>x-expected-version</code></strong> is optional and provides optimistic concurrency control. Setting it to <code>N</code> tells the broker: <em>"accept this event only if the aggregate is currently at version <code>N</code>."</em> If another producer wrote first, GuaraMQ refuses the publish (returning a <code>basic.nack</code> when publisher confirms are enabled). For a brand-new aggregate, pass <code>0</code>.</li>
 </ul>
-<p><code>confirm_delivery()</code> turns on publisher confirms: the broker answers only after the event is on disk (or committed by the cluster quorum). <code>basic_publish</code> returns at once, so the script waits for one ack per event before closing. A refused publish (a version conflict, for example) comes back as a <code>Basic.Nack</code>.</p>
+<p>Calling <code>confirm_delivery()</code> enables publisher confirms, meaning the broker only acknowledges a publish once the event is safely on disk (or committed by the cluster quorum). Because <code>basic_publish</code> returns immediately, the loop waits for one confirmation per event before closing the connection. A rejected publish — such as a version conflict — comes back as a <code>Basic.Nack</code>.</p>
 <h2 id="consuming">Consuming<a class="anchor" href="#consuming" title="Permanent link">#</a></h2>
+<p>Now run a consumer to read from the <code>billing</code> queue:</p>
 <div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">threading</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">pika</span>
 
@@ -119,35 +123,35 @@
     <span class="nb">print</span><span class="p">(</span><span class="n">props</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">],</span> <span class="n">props</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">&quot;x-event-version&quot;</span><span class="p">],</span> <span class="n">body</span><span class="p">)</span>
     <span class="n">ch</span><span class="o">.</span><span class="n">basic_ack</span><span class="p">(</span><span class="n">method</span><span class="o">.</span><span class="n">delivery_tag</span><span class="p">)</span>
 
-<span class="c1"># Deliveries run on a pika thread; the main thread just stays alive.</span>
+<span class="c1"># Deliveries run on Pika&#39;s background thread; keep the main thread alive.</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">basic_consume</span><span class="p">(</span><span class="s2">&quot;billing&quot;</span><span class="p">,</span> <span class="n">handle</span><span class="p">)</span>
 <span class="n">threading</span><span class="o">.</span><span class="n">Event</span><span class="p">()</span><span class="o">.</span><span class="n">wait</span><span class="p">()</span>
 </code></pre></div>
 
 <div class="admonition note">
 <p class="admonition-title">Pika 1.5 and <code>BlockingConnection</code></p>
-<p>The examples use <code>pika.Connection</code>, the thread-safe connection added in Pika 1.5. <code>pika.BlockingConnection</code> still works with GuaraMQ, but Pika 1.5 marks it as deprecated and it goes away in Pika 2.0. If you are on older code: <code>confirm_delivery()</code> now takes a callback, and there is no <code>start_consuming()</code> (consumers run on their own thread).</p>
+<p>These examples use <code>pika.Connection</code>, the thread-safe connection introduced in Pika 1.5. <code>pika.BlockingConnection</code> still works with GuaraMQ, but Pika 1.5 deprecates it and Pika 2.0 removes it. If you are migrating older code, note that <code>confirm_delivery()</code> now takes a callback and <code>start_consuming()</code> is gone (consumers run on Pika's own thread).</p>
 </div>
-<p>Output:</p>
+<p>You should see the following output:</p>
 <div class="hl"><pre><span></span><code>order-42 1 b&#39;{&quot;status&quot;: &quot;created&quot;}&#39;
 order-42 2 b&#39;{&quot;status&quot;: &quot;paid&quot;}&#39;
 </code></pre></div>
 
 <blockquote>
-<p>if event 1 is not acked, event 2 waits. The other orders keep flowing normally.</p>
+<p>Until event 1 is acknowledged, event 2 waits in line. Meanwhile, other orders continue flowing to available consumers without delay.</p>
 </blockquote>
-<p>Every delivery comes with a few extra headers: <code>x-event-version</code> (the version the broker assigned), <code>x-global-offset</code> (the position in the exchange log) and <code>x-lock-epoch</code> (a fencing token, see <a href="delivery.html">Delivery</a>).</p>
+<p>Notice that every delivered message includes extra headers added by the broker: <code>x-event-version</code> (the sequential version assigned to the aggregate), <code>x-global-offset</code> (the event's permanent position in the exchange log), and <code>x-lock-epoch</code> (a fencing token — see <a href="delivery.html">Delivery and acknowledgements</a>).</p>
 <h2 id="what-just-happened">What just happened<a class="anchor" href="#what-just-happened" title="Permanent link">#</a></h2>
 <ol>
-<li>The exchange <code>orders</code> wrote both events to its log and confirmed.</li>
-<li>The queue <code>billing</code> got two pointers (offsets), not two copies.</li>
-<li>The queue saw both events belong to <code>order-42</code>, so it delivered the second one only after the first was acked.</li>
+<li>The <code>orders</code> exchange appended both events to its log, flushed them to disk, and confirmed each publish.</li>
+<li>The <code>billing</code> queue received two lightweight pointers (offsets) instead of copying the payloads.</li>
+<li>Because both events belong to <code>order-42</code>, the queue held the second event back until the first one was acknowledged.</li>
 </ol>
 <h2 id="now-try-this">Now try this<a class="anchor" href="#now-try-this" title="Permanent link">#</a></h2>
 <ul>
-<li>Run two consumers. Events of <code>order-42</code> never go to both at the same time, but <code>order-43</code> can be processed in parallel.</li>
-<li>Bind a new queue with <code>arguments={"x-replay-from": 1}</code>: it gets the whole history of the exchange, not just new events.</li>
-<li>Open <a href="console.html">http://localhost:8080/ui</a> and browse the <code>orders</code> log.</li>
+<li><strong>Run two consumers side by side.</strong> Events for <code>order-42</code> are never handed to both consumers at once, while events for <code>order-43</code> can be processed concurrently.</li>
+<li><strong>Replay history into a new queue.</strong> Bind a fresh queue with <code>arguments={"x-replay-from": 1}</code> and watch it receive the exchange's entire history, not just future events.</li>
+<li><strong>Explore the web console.</strong> Open <a href="console.html">http://localhost:8080/ui</a> and browse the <code>orders</code> exchange log directly.</li>
 </ul>
 <p>Next: <a href="exchanges.html">how exchanges work</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/tutorial.md">Edit this page on GitHub</a></div>

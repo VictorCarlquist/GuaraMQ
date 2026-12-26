@@ -57,38 +57,39 @@
   <main class="content">
     <div class="crumb">Operations</div>
     <article><h1 id="backup-and-restore">Backup and restore<a class="anchor" href="#backup-and-restore" title="Permanent link">#</a></h1>
-<p>Backups are logical and incremental, and they go through the same storage interfaces as everything else. So they work with every backend, and you can restore into a different one (back up <code>fs_log</code>, restore into <code>embedded_kv</code>).</p>
+<p>GuaraMQ backups are <strong>logical</strong> and <strong>incremental</strong>. Because both backup and restore go through the same storage interfaces used by the rest of the broker rather than copying raw backend files, they work uniformly across every storage backend—and you can even migrate between backends by backing up from one (such as <code>fs_log</code>) and restoring into another (such as <code>embedded_kv</code>).</p>
 <h2 id="with-the-broker-running">With the broker running<a class="anchor" href="#with-the-broker-running" title="Permanent link">#</a></h2>
-<p>Start the broker with <code>--backup-dir /backups</code>, then:</p>
+<p>You can take consistent online backups without stopping traffic. Start the broker with <code>--backup-dir /backups</code>, then trigger and list backups through the admin API:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-u<span class="w"> </span>admin:...<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/backup<span class="w"> </span><span class="se">\</span>
 <span class="w">     </span>-H<span class="w"> </span><span class="s1">&#39;content-type: application/json&#39;</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;name&quot;: &quot;nightly&quot;}&#39;</span>
 curl<span class="w"> </span>-u<span class="w"> </span>admin:...<span class="w"> </span>localhost:8080/admin/backups
 </code></pre></div>
 
-<p>Run it again with the same name and only what changed is exported.</p>
+<p>Running the backup request again with the same <code>name</code> performs an incremental export, writing only what changed since the previous run.</p>
 <h2 id="offline">Offline<a class="anchor" href="#offline" title="Permanent link">#</a></h2>
-<p>With the broker stopped, using the same storage options as the broker:</p>
+<p>When the broker is stopped, use the <code>guaramq</code> CLI with the same storage flags you pass to the broker:</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>backup<span class="w">  </span>--to<span class="w"> </span>/backups/nightly<span class="w"> </span>--data-dir<span class="w"> </span>./data
-guaramq<span class="w"> </span>restore<span class="w"> </span>--from<span class="w"> </span>/backups/nightly<span class="w"> </span>--data-dir<span class="w"> </span>./data-new<span class="w">                          </span><span class="c1"># everything</span>
-guaramq<span class="w"> </span>restore<span class="w"> </span>--from<span class="w"> </span>/backups/nightly<span class="w"> </span>--data-dir<span class="w"> </span>./data-new<span class="w"> </span>--until-ms<span class="w"> </span><span class="m">1764430000000</span><span class="w">  </span><span class="c1"># point in time</span>
+guaramq<span class="w"> </span>restore<span class="w"> </span>--from<span class="w"> </span>/backups/nightly<span class="w"> </span>--data-dir<span class="w"> </span>./data-new<span class="w">                          </span><span class="c1"># full restore</span>
+guaramq<span class="w"> </span>restore<span class="w"> </span>--from<span class="w"> </span>/backups/nightly<span class="w"> </span>--data-dir<span class="w"> </span>./data-new<span class="w"> </span>--until-ms<span class="w"> </span><span class="m">1764430000000</span><span class="w">  </span><span class="c1"># point-in-time restore</span>
 </code></pre></div>
 
 <h2 id="a-new-cluster-from-a-backup">A new cluster from a backup<a class="anchor" href="#a-new-cluster-from-a-backup" title="Permanent link">#</a></h2>
+<p>To bootstrap a brand-new Raft or Multi-Raft cluster directly from a backup, pass <code>--restore-from</code> when starting the nodes:</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>--storage-backend<span class="w"> </span>raft<span class="w"> </span>...<span class="w"> </span>--restore-from<span class="w"> </span>/backups/nightly
 </code></pre></div>
 
-<p>The first leader restores through Raft, so every replica gets the data. In Multi-Raft there is one directory per group (<code>group-&lt;g&gt;</code>), and the new cluster must have the same number of groups.</p>
+<p>The first elected leader replays the restore through Raft so every replica converges on the same data. In Multi-Raft mode, the backup contains one subdirectory per group (<code>group-&lt;g&gt;</code>), and the new cluster must be configured with the same number of groups.</p>
 <h2 id="how-it-works">How it works<a class="anchor" href="#how-it-works" title="Permanent link">#</a></h2>
 <ul>
-<li><strong>Incremental</strong>: logs are append-only, so each run exports only the offsets after the previous backup. If an exchange was recreated, or retention deleted past the end of the backup, that exchange is exported again from scratch. A backup can keep more history than the live log.</li>
-<li><strong>Consistent and crash safe</strong>: queue states are read before the log heads, so no queue points past the exported events. New files carry a generation number, every chunk has a CRC, and <code>manifest.json</code> is replaced atomically at the end. An interrupted backup leaves the previous one intact.</li>
-<li><strong>Point in time</strong>: each log goes back to its last event with <code>timestamp &lt;= until</code>. Queue positions, retries, DLQ pointers and bindings are adjusted so nothing points to an offset that no longer exists.</li>
-<li><strong>Versions are kept</strong>: aggregate versions from before the backup's first offset are saved, so a restored log never reuses a version.</li>
-<li><strong>Safe target</strong>: restore only runs into an empty target. Interrupted? Run it again and it continues where it stopped.</li>
+<li><strong>Incremental</strong>: Because event logs are append-only, each run exports only the offsets written after the previous backup. If an exchange was recreated, or if retention pruned events past the end of the previous backup, that exchange is exported again from scratch. As a result, a backup archive can retain more history than the live log.</li>
+<li><strong>Consistent and crash-safe</strong>: Queue state is captured before reading the log heads, so no restored queue can ever point past the exported events. New backup files carry a generation number, every chunk includes a CRC checksum, and <code>manifest.json</code> is replaced atomically at the end. If a backup is interrupted mid-flight, the previous backup remains completely intact.</li>
+<li><strong>Point-in-time recovery</strong>: Restoring with <code>--until-ms</code> rolls each log back to its last event with <code>timestamp &lt;= until</code>. Queue positions, scheduled retries, DLQ pointers, and bindings are adjusted automatically so nothing references an offset beyond the cut-off point.</li>
+<li><strong>Versions are preserved</strong>: Aggregate versions from events before the backup's first offset are recorded in the backup, guaranteeing that a restored log never reuses an aggregate version.</li>
+<li><strong>Safe target and resumable</strong>: Restore only writes into an empty target directory to prevent accidental overwrites. If a restore is interrupted partway through, run the command again and it resumes from where it stopped.</li>
 </ul>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
-<p>Aggregate snapshots (<code>PUT .../snapshot</code>) are a cache rebuilt from events, so they are not in the backup.</p>
+<p>Aggregate snapshots (<code>PUT .../snapshot</code>) are a derived cache rebuilt from events, so they are not included in backups.</p>
 </div></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/backup.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="monitoring.html"><span>Previous</span>Monitoring and autoscaling</a><a class="next" href="integrity.html"><span>Next</span>Log integrity</a></nav>

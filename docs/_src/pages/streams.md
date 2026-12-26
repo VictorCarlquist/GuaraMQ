@@ -1,67 +1,69 @@
 # Streams and consumer groups
 
-Queues are great for work: each event processed once, retries, DLQ. Sometimes you want something else: read the whole history, or several independent readers, each at its own pace, like Kafka. For that, consume the exchange log directly.
+Queues are ideal for work distribution: each event is processed once, with built-in retries and DLQs. Sometimes, though, you need a different pattern—reading the entire event history from the beginning, or running several independent readers over the same events at their own pace, much like Kafka. For those workloads, you can consume an exchange's log directly as a stream.
 
 ```python
 ch.basic_qos(prefetch_count=100)
 ch.basic_consume("orders", on_message, arguments={
-    "x-consumer-group": "billing",   # position kept by the server
+    "x-consumer-group": "billing",   # position tracked by the server
     "x-stream-offset": "first",      # where a new group starts
 })
 ```
 
-Note the first argument: it is the **exchange name**, not a queue. `x-stream-offset` and/or `x-consumer-group` is what tells GuaraMQ to read the log.
+Notice the first argument to `basic_consume`: it is the **exchange name**, not a queue name. Passing `x-stream-offset` and/or `x-consumer-group` tells GuaraMQ to read directly from the exchange log instead of a queue.
 
 ## Where to start
 
-`x-stream-offset` accepts:
+`x-stream-offset` determines where reading begins:
 
 | Value | Starts at |
 |---|---|
 | `"first"` | The oldest event still in the log |
-| `"last"` | The newest event |
-| `"next"` (default) | Only what is published from now on |
-| an offset, e.g. `1200` | That offset |
-| an AMQP timestamp | The first event at or after that time |
+| `"last"` | The newest event currently in the log |
+| `"next"` (default) | Only events published from now on |
+| an integer offset, e.g. `1200` | That exact offset |
+| an AMQP timestamp | The first event at or after that timestamp |
 
-Each delivery carries `x-global-offset`, so you always know where you are.
+Every delivered message carries an `x-global-offset` header, so your consumer always knows its exact position in the log.
 
 ## Consumer groups
 
-With `x-consumer-group`, the server remembers the position of the group: the first offset not yet acked. Disconnect, restart the broker, come back next week: the group continues where it stopped, and `x-stream-offset` is only used the very first time.
+When you specify `x-consumer-group`, the broker tracks the group's position: the first offset that has not yet been acknowledged. Disconnect, restart the broker, or come back a week later—the group picks up right where it left off, and `x-stream-offset` is only used the very first time the group is initialized.
 
-- Positions are saved every 100 ms, on rebalance and when a member leaves. After a crash, at most the last 100 ms of acks are delivered again.
-- In Raft modes, positions are replicated like everything else.
-- Different groups are independent: `billing` and `audit` read the same exchange at their own pace.
+- **Checkpointing:** Positions are persisted every 100 ms, during rebalances, and whenever a member leaves cleanly. After an unexpected crash, at most the last 100 ms of acked events are delivered again.
+- **Replication:** In Raft modes, group positions are replicated alongside all other broker state.
+- **Isolation:** Different groups are completely independent, so `billing` and `audit` can read the same exchange concurrently at their own pace.
 
 ## Partitions and members
 
-Several consumers with the same group split the exchange's [partitions](partitions.html) among themselves. A member joins or leaves, the partitions are rebalanced, and a partition that moves restarts from the group's position (unacked events are delivered again: at-least-once).
+Multiple consumers sharing the same consumer group automatically divide the exchange's [partitions](partitions.html) among themselves. Whenever a member joins or leaves, GuaraMQ rebalances the partitions, and any partition that moves to a new owner resumes from the group's committed position. Unacked events are redelivered, giving at-least-once semantics.
 
-A plain exchange has one partition, so one member reads and the others wait as standby.
+An unpartitioned exchange has only one partition, so a single member actively reads while any additional members in the group wait on standby to take over if it disconnects.
 
 ## Acks and nacks
 
-| You do | Effect |
+| Action | Effect |
 |---|---|
-| `basic.ack` | Moves the group's position forward |
+| `basic.ack` | Advances the group's position forward |
 | `basic.nack(requeue=True)` | Delivers that event again |
-| `basic.nack(requeue=False)` / `basic.reject` | Skips it (counts as processed) |
-| `no_ack=True` | Commits on send |
+| `basic.nack(requeue=False)` / `basic.reject` | Skips the event (counts it as processed) |
+| `no_ack=True` | Commits immediately on send |
 
-`basic.cancel` stops new deliveries, but acks of events already in flight still count.
+Calling `basic.cancel` stops new deliveries, while acks for events already in flight still count toward the group's position.
 
 ## Managing groups
+
+You can inspect, reposition, and delete consumer groups through the HTTP admin API:
 
 ```bash
 curl localhost:8080/admin/consumer-groups                       # members, owners, position, lag
 curl -X PUT localhost:8080/admin/consumer-groups/billing/offsets \
      -H 'content-type: application/json' -d '{"exchange": "orders", "offset": "first"}'
-curl -X DELETE "localhost:8080/admin/consumer-groups/billing?exchange=orders"   # only without members
+curl -X DELETE "localhost:8080/admin/consumer-groups/billing?exchange=orders"   # only when no members are active
 ```
 
-The offset can be `"first"`, `"last"`, `"next"`, a number or `{"timestamp_ms": T}`, and you can pass `"partition": n` to move only one. Moving a group with active members works: they restart from the new position.
+The `offset` field accepts `"first"`, `"last"`, `"next"`, a numeric offset, or `{"timestamp_ms": T}`. You can also pass `"partition": n` to move a single partition instead of all of them. Repositioning a group with active members works seamlessly: they immediately restart from the new position.
 
-The [web console](console.html) has a *Consumer groups* page with lag per partition and buttons for all of this.
+The [web console](console.html) includes a *Consumer groups* page showing per-partition lag and buttons for all of these operations.
 
 Next: [transactions](transactions.html).

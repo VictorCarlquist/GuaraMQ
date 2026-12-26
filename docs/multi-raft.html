@@ -57,39 +57,40 @@
   <main class="content">
     <div class="crumb">Clustering</div>
     <article><h1 id="multi-raft">Multi-Raft<a class="anchor" href="#multi-raft" title="Permanent link">#</a></h1>
-<p>With one Raft group, one node (the leader) does all the writing. Multi-Raft splits the data into N groups, each one a complete shard (topology, logs, queue state) with its own leader, and spreads the leaders across the nodes.</p>
+<p>With a single Raft group, one leader handles every write in the cluster, which eventually caps throughput to what a single machine can handle. Multi-Raft removes that bottleneck by splitting data into <code>N</code> independent Raft groups. Each group is a complete shard — with its own topology, logs, queue state, and leader — and GuaraMQ spreads those leaders across the nodes in your cluster.</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>--storage-backend<span class="w"> </span>raft<span class="w"> </span>--raft-groups<span class="w"> </span><span class="m">6</span><span class="w"> </span>--raft-node-id<span class="w"> </span><span class="m">1</span><span class="w"> </span>--raft-peers<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$PEERS</span><span class="s2">&quot;</span><span class="w"> </span>...
 </code></pre></div>
 
 <h2 id="placement-hash-tags">Placement: hash tags<a class="anchor" href="#placement-hash-tags" title="Permanent link">#</a></h2>
-<p>The group of an exchange or queue comes from its name, with a hash tag like Redis Cluster:</p>
+<p>GuaraMQ decides which group owns an exchange or queue based on its name, using Redis Cluster–style hash tags (<code>{...}</code>). Any resources that share the same tag always live in the same group:</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">exchange_declare</span><span class="p">(</span><span class="s2">&quot;</span><span class="si">{orders}</span><span class="s2">.log&quot;</span><span class="p">,</span> <span class="s2">&quot;direct&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">queue_declare</span><span class="p">(</span><span class="s2">&quot;</span><span class="si">{orders}</span><span class="s2">.billing&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>     <span class="c1"># same tag, same group</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">queue_bind</span><span class="p">(</span><span class="s2">&quot;</span><span class="si">{orders}</span><span class="s2">.billing&quot;</span><span class="p">,</span> <span class="s2">&quot;</span><span class="si">{orders}</span><span class="s2">.log&quot;</span><span class="p">,</span> <span class="s2">&quot;paid&quot;</span><span class="p">)</span>
 </code></pre></div>
 
-<p>Everything with <code>{orders}</code> lives in the same group. Names without a tag go to the default group (<code>--raft-default-group</code>), so existing apps work unchanged.</p>
-<div class="hl"><pre><span></span><code>curl<span class="w"> </span><span class="s2">&quot;localhost:8080/admin/placement/%7Borders%7D.log&quot;</span><span class="w">   </span><span class="c1"># tag, group and its current leader</span>
+<p>Everything containing <code>{orders}</code> is placed in the same group. Names without a hash tag fall back to the default group (<code>--raft-default-group</code>), so existing applications keep working without changes.</p>
+<p>You can check which group owns a resource and which node currently leads it at any time:</p>
+<div class="hl"><pre><span></span><code>curl<span class="w"> </span><span class="s2">&quot;localhost:8080/admin/placement/%7Borders%7D.log&quot;</span><span class="w">   </span><span class="c1"># tag, group, and current leader</span>
 </code></pre></div>
 
 <div class="admonition warning">
 <p class="admonition-title">Warning</p>
-<p>Nothing crosses groups: a binding, a dead-letter exchange or a <a href="transactions.html">transaction</a> between two groups is refused with <code>PRECONDITION_FAILED</code>. Use the same hash tag for things that work together.</p>
+<p>Operations never cross group boundaries: a binding, dead-letter exchange, or <a href="transactions.html">transaction</a> spanning two different groups is rejected with <code>PRECONDITION_FAILED</code>. Always use the same hash tag for resources that need to work together.</p>
 </div>
 <h2 id="any-node-any-client">Any node, any client<a class="anchor" href="#any-node-any-client" title="Permanent link">#</a></h2>
-<p>Clients can connect to any node. Commands go to the leader of the owning group through an internal bus on the Raft port. When a leader moves, consumers resubscribe on the new one without noticing.</p>
-<p>Losing the leadership of one group fences only that group's broker: the node keeps serving the other groups.</p>
+<p>Clients can connect to any node without needing to know how groups are placed. Commands are routed to the owning group's leader over an internal bus multiplexed on the Raft port. When leadership moves to another node, consumers automatically resubscribe to the new leader without noticing an interruption.</p>
+<p>Leadership loss is also isolated per group: losing leadership of one group fences only that group's broker, while the node keeps serving all other groups normally.</p>
 <h2 id="balancing-and-memory">Balancing and memory<a class="anchor" href="#balancing-and-memory" title="Permanent link">#</a></h2>
 <ul>
-<li>Leaders are rebalanced every <code>--raft-balance-interval-ms</code> (3 s), only to nodes that are caught up.</li>
-<li>Memory is bounded by <code>--raft-cache-budget-mb</code> (split among groups) and <code>--raft-event-cache-mb</code>.</li>
-<li>All groups of a node share one Raft log (<code>raft-wal/</code> in the data directory). Each fsync covers what every group has pending, so more groups do not mean more fsyncs competing for the disk.</li>
-<li><code>POST /admin/groups/{g}/transfer-leader/{node}</code> moves a leader by hand.</li>
+<li><strong>Automatic leader rebalancing:</strong> Leaders are rebalanced every <code>--raft-balance-interval-ms</code> (3 s), moving only to nodes whose logs are caught up.</li>
+<li><strong>Bounded memory usage:</strong> Cache memory is bounded by <code>--raft-cache-budget-mb</code> (shared across groups) and <code>--raft-event-cache-mb</code>.</li>
+<li><strong>One shared Raft log per node:</strong> Every group on a node shares a single Raft WAL (<code>raft-wal/</code> inside the data directory). Each <code>fsync</code> flushes pending entries for all groups together, so adding more groups does not create competing <code>fsync</code>s on disk.</li>
+<li><strong>Manual leader transfer:</strong> Use <code>POST /admin/groups/{g}/transfer-leader/{node}</code> to move a group's leader manually.</li>
 </ul>
 <h2 id="partial-replicas">Partial replicas<a class="anchor" href="#partial-replicas" title="Permanent link">#</a></h2>
-<p>By default every node replicates every group. With <code>--raft-replicas R</code>, each group is created on R nodes only, and a node still serves groups it does not replicate (it finds the leader through the others). Groups can grow or shrink later, see <a href="membership.html">Membership and resync</a>.</p>
+<p>By default, every node replicates every group. Passing <code>--raft-replicas R</code> places each group on only <code>R</code> nodes, so larger clusters do not have to store every shard on every machine. Even a node that does not replicate a given group can still serve clients for it — it discovers the leader from its peers and forwards requests transparently. Groups can also grow or shrink later; see <a href="membership.html">Membership and resync</a>.</p>
 <h2 id="admin">Admin<a class="anchor" href="#admin" title="Permanent link">#</a></h2>
-<p><code>/admin/cluster</code> shows each group: leader, term, role of this node, log and applied indexes, replicas. Every node answers <code>/metrics</code> and the <a href="monitoring.html#keda">KEDA</a> scalers (<code>/keda/queues/{queue}</code>, <code>/api/queues/{vhost}/{queue}</code> and gRPC on <code>--grpc-addr</code>) for queues of every group.</p></article>
+<p><code>/admin/cluster</code> reports the state of every group: current leader, term, this node's role, log and applied indexes, and replicas. Every node serves <code>/metrics</code> and the <a href="monitoring.html#keda">KEDA</a> scalers (<code>/keda/queues/{queue}</code>, <code>/api/queues/{vhost}/{queue}</code>, and gRPC on <code>--grpc-addr</code>) for queues belonging to any group, regardless of where each group's leader lives.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/multi-raft.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="raft.html"><span>Previous</span>Raft</a><a class="next" href="membership.html"><span>Next</span>Membership and resync</a></nav>
   </main>

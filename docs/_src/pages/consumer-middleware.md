@@ -1,15 +1,15 @@
 # Python consumer middleware
 
-The repository ships a small consumer wrapper, `clients/python/guaramq_consumer.py`, for the common case: a consumer that updates a projection in a SQL database. It takes care of the boring and dangerous parts so your handler only does business logic.
+Writing a reliable consumer that updates a SQL projection means handling duplicate deliveries, stale or out-of-order messages, atomic commits, and clean shutdowns. To keep that boilerplate out of your application code, the repository ships a small reference wrapper at `clients/python/guaramq_consumer.py` so your handler only needs to focus on business logic.
 
 ## What it guarantees
 
-Inside your projection's own SQL transaction:
+Inside the same SQL transaction as your projection update, the middleware enforces:
 
-1. **Idempotency**: `(queue, aggregate_id, event_version)` is recorded in `processed_events`; a duplicate is acked and skipped.
-2. **Monotonic versions and fencing**: an event older than the last one processed, or with an older `x-lock-epoch`, is rejected as stale (a zombie delivery).
-3. **Ack only after commit**: the ack goes out only after your transaction commits.
-4. **Graceful shutdown**: on `SIGTERM` it cancels the consumer, drains what is in flight and closes cleanly (good for Kubernetes).
+1. **Idempotency**: Records `(queue, aggregate_id, event_version)` in `processed_events`; duplicate deliveries are acknowledged and skipped automatically.
+2. **Monotonic versions and fencing**: Rejects events older than the last processed version, or carrying an older `x-lock-epoch`, protecting your projection against stale zombie deliveries.
+3. **Ack only after commit**: Sends the AMQP `ack` only after your SQL transaction commits, so a crash mid-transaction never loses an event.
+4. **Graceful shutdown**: On `SIGTERM`, cancels the consumer, drains in-flight messages, and closes cleanly — ideal for Kubernetes rollouts.
 
 ## Using it
 
@@ -24,16 +24,18 @@ conn = pika.BlockingConnection(pika.ConnectionParameters("localhost"))
 
 def handler(cursor, aggregate_id, version, props, body):
     # Runs inside the same transaction as the idempotency bookkeeping.
-    cursor.execute("INSERT OR REPLACE INTO orders(id, status) VALUES (?, ?)",
-                   (aggregate_id, body.decode()))
+    cursor.execute(
+        "INSERT OR REPLACE INTO orders(id, status) VALUES (?, ?)",
+        (aggregate_id, body.decode()),
+    )
 
 GuaraConsumer(conn.channel(), "billing", db, handler, prefetch=10).run()
 ```
 
-The handler gets the cursor of the open transaction, the aggregate, the version, the AMQP properties and the body. For events without an aggregate (lock-free lane), `aggregate_id` and `version` are `None`. If the handler raises, the transaction is rolled back and the event is nacked with requeue.
+Your handler receives the open transaction's `cursor`, the `aggregate_id`, the `version`, the AMQP message `props`, and the raw `body`. For events without an aggregate (processed through the lock-free lane), `aggregate_id` and `version` are `None`. If the handler raises an exception, the wrapper rolls back the SQL transaction and nacks the event with requeue.
 
-The wrapper drives the connection itself (`process_data_events`), so it takes a channel of a `pika.BlockingConnection`. Pika 1.5 deprecates that class and it still works until Pika 2.0; the wrapper will move to `pika.Connection` before then.
+Because the wrapper drives the connection loop itself via `process_data_events`, it expects a channel from `pika.BlockingConnection`. Pika 1.5 deprecates `BlockingConnection`, though it continues to work until Pika 2.0; the wrapper will migrate to `pika.Connection` before then.
 
-It works with any DB-API 2.0 connection. For psycopg, pass `paramstyle="%s"`. For fanout consumers that must see every version without gaps, pass `contiguous=True`. The file is short and meant to be read and adapted.
+The wrapper works with any Python DB-API 2.0 connection. When using drivers such as `psycopg`, pass `paramstyle="%s"`. For fanout consumers that must see every version without gaps, pass `contiguous=True`. The source file is intentionally short and designed to be read and adapted to your own stack.
 
 Next: [configuration](configuration.html).

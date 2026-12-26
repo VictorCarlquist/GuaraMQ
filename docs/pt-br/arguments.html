@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Argumentos e headers | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/arguments.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/arguments.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/arguments.html">
@@ -57,175 +57,179 @@
   <main class="content">
     <div class="crumb">Referência</div>
     <article><h1 id="arguments-and-headers">Argumentos e headers<a class="anchor" href="#arguments-and-headers" title="Permanent link">#</a></h1>
-<p>Tudo o que o GuaraMQ acrescenta ao AMQP, num lugar só.</p>
-<h2 id="message-headers-publishing">Headers da mensagem (publicação)<a class="anchor" href="#message-headers-publishing" title="Permanent link">#</a></h2>
+<p>O GuaraMQ estende o AMQP padrão com headers e argumentos de declaração prefixados com <code>x-</code> para ordenação por agregado, armazenamento, retenção, DLQ e consumo em stream. Esta página reúne todos os headers e argumentos reconhecidos pelo broker.</p>
+<h2 id="message-headers-publishing">Headers de mensagem (publicação)<a class="anchor" href="#message-headers-publishing" title="Permanent link">#</a></h2>
+<p>Envie estes headers na publicação para definir o agregado, aplicar controle otimista de versão e garantir idempotência:</p>
 <table>
 <thead>
 <tr>
 <th>Header</th>
 <th>Tipo</th>
-<th>O quê</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>x-aggregate-id</code></td>
 <td>string</td>
-<td>O agregado do evento. Obrigatório, a menos que a exchange tenha <code>x-require-aggregate-id: false</code></td>
+<td>Agregado ao qual o evento pertence. Obrigatório, a menos que a exchange seja declarada com <code>x-require-aggregate-id: false</code>.</td>
 </tr>
 <tr>
 <td><code>x-expected-version</code></td>
 <td>inteiro ≥ 0</td>
-<td>Só aceita se o agregado estiver nesta versão (ele passa para versão + 1)</td>
+<td>Checagem otimista de versão: aceita o evento somente se o agregado estiver exatamente nesta versão (que passa para <code>version + 1</code>).</td>
 </tr>
 <tr>
 <td><code>x-message-id</code></td>
 <td>string</td>
-<td>Chave de idempotência; a propriedade AMQP <code>message_id</code> também funciona</td>
+<td>Chave de idempotência para deduplicar publicações. A propriedade AMQP <code>message_id</code> também funciona.</td>
 </tr>
 </tbody>
 </table>
-<h2 id="delivery-headers">Headers da entrega<a class="anchor" href="#delivery-headers" title="Permanent link">#</a></h2>
+<h2 id="delivery-headers">Headers de entrega<a class="anchor" href="#delivery-headers" title="Permanent link">#</a></h2>
+<p>O GuaraMQ adiciona estes headers às mensagens entregues aos consumidores:</p>
 <table>
 <thead>
 <tr>
 <th>Header</th>
-<th>O quê</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>x-aggregate-id</code></td>
-<td>O agregado (ausente nos eventos sem agregado)</td>
+<td>Identificador do agregado (ausente em eventos publicados sem agregado).</td>
 </tr>
 <tr>
 <td><code>x-event-version</code></td>
-<td>A versão do evento no agregado</td>
+<td>Versão do evento dentro do agregado.</td>
 </tr>
 <tr>
 <td><code>x-global-offset</code></td>
-<td>O offset do evento no log da exchange (por partição)</td>
+<td>Offset do evento no log da exchange (por partição).</td>
 </tr>
 <tr>
 <td><code>x-lock-epoch</code></td>
-<td>Token de fencing: <code>(leader_epoch &lt;&lt; 32) \| sequence</code></td>
+<td>Token de fencing no formato <code>(leader_epoch &lt;&lt; 32) \| sequence</code>.</td>
 </tr>
 </tbody>
 </table>
-<h2 id="dead-letter-copy-headers">Headers da cópia de dead letter<a class="anchor" href="#dead-letter-copy-headers" title="Permanent link">#</a></h2>
-<p>Na cópia publicada em <code>x-dead-letter-exchange</code>: <code>x-original-queue</code>, <code>x-original-exchange</code>, <code>x-dlq-reason</code>, <code>x-retry-count</code>, <code>x-failed-at</code>.</p>
+<h2 id="dead-letter-copy-headers">Headers da cópia de dead-letter<a class="anchor" href="#dead-letter-copy-headers" title="Permanent link">#</a></h2>
+<p>Quando um evento vai para dead-letter e é copiado para <code>x-dead-letter-exchange</code>, o GuaraMQ adiciona estes headers à cópia: <code>x-original-queue</code>, <code>x-original-exchange</code>, <code>x-dlq-reason</code>, <code>x-retry-count</code> e <code>x-failed-at</code>.</p>
 <h2 id="exchange-arguments">Argumentos de exchange<a class="anchor" href="#exchange-arguments" title="Permanent link">#</a></h2>
+<p>Informe estes argumentos ao declarar uma exchange para configurar particionamento, armazenamento, compressão, retenção e deduplicação:</p>
 <table>
 <thead>
 <tr>
 <th>Argumento</th>
 <th>Padrão</th>
-<th>O quê</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>x-partitions</code></td>
-<td>1</td>
-<td>Divide em N logs, de 1 a 256 (<a href="partitions.html">Partições</a>)</td>
+<td><code>1</code></td>
+<td>Divide a exchange em <code>N</code> logs independentes, de <code>1</code> a <code>256</code> (<a href="partitions.html">Partições</a>).</td>
 </tr>
 <tr>
 <td><code>x-require-aggregate-id</code></td>
 <td><code>true</code></td>
-<td><code>false</code> deixa os eventos sem agregado passarem por uma via sem trava</td>
+<td>Quando <code>false</code>, eventos sem agregado são aceitos e processados pela via <em>lock-free</em>.</td>
 </tr>
 <tr>
 <td><code>x-storage-backend</code></td>
 <td>modo do broker</td>
-<td><code>fs_log</code>, <code>embedded_kv</code> ou <code>postgres</code></td>
+<td>Backend de armazenamento da exchange: <code>fs_log</code>, <code>embedded_kv</code> ou <code>postgres</code>.</td>
 </tr>
 <tr>
 <td><code>x-segment-max-bytes</code></td>
-<td>64 MiB</td>
-<td>Tamanho do segmento</td>
+<td><code>64 MiB</code></td>
+<td>Tamanho máximo de cada segmento do log.</td>
 </tr>
 <tr>
 <td><code>x-compression-codec</code></td>
 <td><code>none</code></td>
-<td><code>none</code>, <code>lz4</code>, <code>zstd</code> para os lotes novos (<a href="storage.html#compression">Compressão</a>)</td>
+<td>Codec de compressão para novos lotes: <code>none</code>, <code>lz4</code> ou <code>zstd</code> (<a href="storage.html#compression">Compressão</a>).</td>
 </tr>
 <tr>
 <td><code>x-compression-min-batch-bytes</code></td>
-<td>4096</td>
-<td>Lotes menores não são comprimidos</td>
+<td><code>4096</code></td>
+<td>Lotes menores que este tamanho em bytes não são comprimidos.</td>
 </tr>
 <tr>
 <td><code>x-cold-compression-codec</code></td>
 <td><code>none</code></td>
-<td><code>none</code>, <code>lz4</code>, <code>zstd</code>: recompressão em segundo plano dos segmentos fechados, antes de irem para o S3</td>
+<td>Codec (<code>none</code>, <code>lz4</code> ou <code>zstd</code>) para recompressão em segundo plano de segmentos fechados antes do envio para o S3.</td>
 </tr>
 <tr>
 <td><code>x-cold-compression-level</code></td>
-<td>3</td>
-<td>Nível do Zstd, de 1 a 19</td>
+<td><code>3</code></td>
+<td>Nível de compressão Zstd para segmentos frios, de <code>1</code> a <code>19</code>.</td>
 </tr>
 <tr>
 <td><code>x-retention-ms</code></td>
 <td>—</td>
-<td>Apaga eventos mais antigos que isto (<a href="retention.html">Retenção</a>)</td>
+<td>Remove eventos mais antigos que este prazo em milissegundos (<a href="retention.html">Retenção</a>).</td>
 </tr>
 <tr>
 <td><code>x-retention-bytes</code></td>
 <td>—</td>
-<td>Mantém o log abaixo deste tamanho</td>
+<td>Mantém o tamanho total do log abaixo deste limite em bytes.</td>
 </tr>
 <tr>
 <td><code>x-retention-force</code></td>
 <td><code>false</code></td>
-<td>Apaga até o que as filas ainda precisam</td>
+<td>Permite remover eventos expirados mesmo que alguma fila ainda precise deles.</td>
 </tr>
 <tr>
 <td><code>x-idempotency-window-ms</code></td>
-<td>3600000</td>
-<td>Por quanto tempo os message ids são lembrados; <code>0</code> desliga</td>
+<td><code>3600000</code></td>
+<td>Janela (em milissegundos) em que os message IDs ficam registrados para deduplicação; <code>0</code> desativa o recurso.</td>
 </tr>
 </tbody>
 </table>
-<p>Os argumentos de codec, segmento e retenção podem mudar em tempo de execução com <code>PATCH /admin/exchanges/{name}/config</code>.</p>
+<p>Os argumentos de codec, tamanho de segmento e retenção podem ser alterados em tempo de execução via <code>PATCH /admin/exchanges/{name}/config</code>.</p>
 <h2 id="queue-arguments">Argumentos de fila<a class="anchor" href="#queue-arguments" title="Permanent link">#</a></h2>
+<p>Informe estes argumentos ao declarar uma fila para ajustar retentativas, timeout de trava, modo de despacho e comportamento da DLQ:</p>
 <table>
 <thead>
 <tr>
 <th>Argumento</th>
 <th>Padrão</th>
-<th>O quê</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>x-max-retries</code></td>
-<td>5</td>
-<td>Entregas antes de virar dead letter</td>
+<td><code>5</code></td>
+<td>Número de entregas antes de o evento ir para dead-letter.</td>
 </tr>
 <tr>
 <td><code>x-ack-timeout-ms</code></td>
-<td>30000</td>
-<td>Duração da trava antes da reentrega</td>
+<td><code>30000</code></td>
+<td>Duração da trava (em milissegundos) antes de reentregar um evento sem <code>ack</code>.</td>
 </tr>
 <tr>
 <td><code>x-dispatch-mode</code></td>
 <td><code>dynamic</code></td>
-<td><code>dynamic</code> ou <code>sticky</code></td>
+<td>Estratégia de distribuição entre consumidores: <code>dynamic</code> ou <code>sticky</code>.</td>
 </tr>
 <tr>
 <td><code>x-dead-letter-exchange</code></td>
 <td>—</td>
-<td>Exchange que recebe uma cópia das dead letters</td>
+<td>Exchange que recebe uma cópia dos eventos enviados para dead-letter.</td>
 </tr>
 <tr>
 <td><code>x-dead-letter-routing-key</code></td>
 <td>original</td>
-<td>Routing key da cópia</td>
+<td>Routing key usada na cópia enviada para dead-letter.</td>
 </tr>
 <tr>
 <td><code>x-dlq-policy</code></td>
 <td><code>cascade-aggregate</code></td>
-<td><code>cascade-aggregate</code> ou <code>message-only</code></td>
+<td>Política aplicada ao enviar um evento para dead-letter: <code>cascade-aggregate</code> ou <code>message-only</code>.</td>
 </tr>
 </tbody>
 </table>
@@ -234,17 +238,17 @@
 <thead>
 <tr>
 <th>Argumento</th>
-<th>O quê</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>x-replay-from</code></td>
-<td>Começa o binding neste offset (faz replay do histórico)</td>
+<td>Inicia o binding a partir deste offset do log para fazer replay do histórico.</td>
 </tr>
 <tr>
 <td><code>x-match</code></td>
-<td>Exchange headers: <code>all</code> ou <code>any</code></td>
+<td>Regra de correspondência em exchanges do tipo <code>headers</code>: <code>all</code> ou <code>any</code>.</td>
 </tr>
 </tbody>
 </table>
@@ -253,24 +257,24 @@
 <thead>
 <tr>
 <th>Argumento</th>
-<th>O quê</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>x-stream-offset</code></td>
-<td>Lê o log da exchange: <code>first</code>, <code>last</code>, <code>next</code>, um offset ou um timestamp (<a href="streams.html">Streams</a>)</td>
+<td>Lê diretamente do log da exchange a partir de <code>first</code>, <code>last</code>, <code>next</code>, um offset específico ou um timestamp (<a href="streams.html">Streams</a>).</td>
 </tr>
 <tr>
 <td><code>x-consumer-group</code></td>
-<td>Lê o log da exchange como um grupo, com a posição guardada pelo servidor</td>
+<td>Lê o log da exchange como membro de um grupo de consumidores cuja posição é gerenciada pelo servidor.</td>
 </tr>
 </tbody>
 </table></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/arguments.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="membership.html"><span>Anterior</span>Membros e ressincronização</a><a class="next" href="admin-api.html"><span>Próxima</span>API HTTP de administração</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#message-headers-publishing">Headers da mensagem (publicação)</a></li><li><a href="#delivery-headers">Headers da entrega</a></li><li><a href="#dead-letter-copy-headers">Headers da cópia de dead letter</a></li><li><a href="#exchange-arguments">Argumentos de exchange</a></li><li><a href="#queue-arguments">Argumentos de fila</a></li><li><a href="#binding-arguments">Argumentos de binding</a></li><li><a href="#consume-arguments">Argumentos de consumo</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#message-headers-publishing">Headers de mensagem (publicação)</a></li><li><a href="#delivery-headers">Headers de entrega</a></li><li><a href="#dead-letter-copy-headers">Headers da cópia de dead-letter</a></li><li><a href="#exchange-arguments">Argumentos de exchange</a></li><li><a href="#queue-arguments">Argumentos de fila</a></li><li><a href="#binding-arguments">Argumentos de binding</a></li><li><a href="#consume-arguments">Argumentos de consumo</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

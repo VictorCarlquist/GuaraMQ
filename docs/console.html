@@ -57,47 +57,47 @@
   <main class="content">
     <div class="crumb">Operations</div>
     <article><h1 id="web-console">Web console<a class="anchor" href="#web-console" title="Permanent link">#</a></h1>
-<p>Open <code>http://localhost:8080/ui</code>. The console is embedded in the binary, works in every mode (single node and clusters), and needs nothing else installed.</p>
+<p>Open <code>http://localhost:8080/ui</code> in your browser. The web console is embedded directly in the GuaraMQ binary, works identically in single-node and clustered deployments, and requires no separate installation.</p>
 <p><img alt="The overview page of the GuaraMQ console" class="shot" loading="lazy" src="assets/screens/overview.png" /></p>
 <h2 id="nothing-is-consumed">Nothing is consumed<a class="anchor" href="#nothing-is-consumed" title="Permanent link">#</a></h2>
-<p>Every view reads the log or takes a snapshot of a queue. Looking at a message never takes it from the queue and never marks it as redelivered. (In RabbitMQ, "Get messages" takes the message from the head of the queue and puts it back.)</p>
+<p>Every view in the console reads directly from the event log or takes a non-destructive snapshot of a queue. Inspecting a message never dequeues it and never marks it as redelivered — unlike RabbitMQ's "Get messages", which pops messages from the head of the queue and requeues them.</p>
 <blockquote>
-<p>and you can inspect any message of the queue, not just the oldest one ;)</p>
+<p>And you can inspect any pending message in a queue, not just the oldest one ;)</p>
 </blockquote>
 <h2 id="overview">Overview<a class="anchor" href="#overview" title="Permanent link">#</a></h2>
-<p>Totals at the top (messages ready and in flight, active aggregates, quarantines, DLQ, consumers), two charts of the last 10 minutes (one sample every 5 s, collected by the server), and the busiest queues. Everything refreshes every 5 seconds; untick the box at the top right to freeze it.</p>
+<p>The Overview page summarizes broker health at a glance: top-level counters (ready and in-flight messages, active aggregates, quarantines, DLQ depth, and connected consumers), two 10-minute rolling charts (sampled every 5 seconds on the server), and a table of the busiest queues. The page refreshes automatically every 5 seconds; uncheck the toggle in the top-right corner to pause updates while investigating.</p>
 <h2 id="exchanges-and-the-log-browser">Exchanges and the log browser<a class="anchor" href="#exchanges-and-the-log-browser" title="Permanent link">#</a></h2>
 <p><img alt="The exchanges list" class="shot" loading="lazy" src="assets/screens/exchanges.png" /></p>
-<p>The list shows events, publish rate and integrity of each exchange. Click one to open the <strong>log browser</strong>:</p>
+<p>The Exchanges view lists total events, publish rate, and integrity status for every exchange. Click any exchange to open its <strong>log browser</strong>:</p>
 <p><img alt="The log browser of the orders exchange" class="shot" loading="lazy" src="assets/screens/log-browser.png" /></p>
 <ul>
-<li>Browse newest first, from an offset, or from a date and time (binary search over the log).</li>
-<li>Filter by aggregate to rebuild its history in version order.</li>
-<li>Search text in payloads, headers and ids, inside a window you choose.</li>
-<li>Pick the partition, for partitioned exchanges.</li>
+<li>Browse from the newest events backward, jump to a specific offset, or seek to a date and time (via binary search over the log).</li>
+<li>Filter by aggregate ID to reconstruct an entity's complete history in version order.</li>
+<li>Search for text across payloads, headers, and message IDs within a selected window.</li>
+<li>Switch between partitions on partitioned exchanges.</li>
 </ul>
-<p>Click an event to see everything about it, with a link you can share:</p>
+<p>Click any event to inspect its full payload, headers, and metadata in a side drawer with a shareable link:</p>
 <p><img alt="The event details drawer" class="shot" loading="lazy" src="assets/screens/event.png" /></p>
 <h2 id="queues-and-the-inspector">Queues and the inspector<a class="anchor" href="#queues-and-the-inspector" title="Permanent link">#</a></h2>
 <p><img alt="The queues list" class="shot" loading="lazy" src="assets/screens/queues.png" /></p>
-<p>Click a queue to open the <strong>inspector</strong>. The first tab shows the sub-queues per aggregate, deepest first: the hot keys.</p>
+<p>Click a queue to open the <strong>queue inspector</strong>. The first tab lists sub-queues grouped by aggregate, sorted deepest first so hot keys stand out immediately:</p>
 <p><img alt="Sub-queues per aggregate of the billing queue" class="shot" loading="lazy" src="assets/screens/queue-subqueues.png" /></p>
-<p><strong>Messages</strong> lists the pending events in the exact order they will be delivered, per aggregate, with their state (ready, in flight, parked behind a quarantine, redelivery):</p>
+<p>The <strong>Messages</strong> tab lists pending events in the exact order they will be delivered per aggregate, showing each event's state (ready, in flight, parked behind a quarantine, or awaiting redelivery):</p>
 <p><img alt="Pending messages in delivery order" class="shot" loading="lazy" src="assets/screens/queue-messages.png" /></p>
-<p><strong>In flight</strong> shows each delivery with its <code>x-lock-epoch</code>, the consumer holding it, how long ago it was sent and when its lock expires:</p>
+<p>The <strong>In flight</strong> tab displays every active delivery along with its <code>x-lock-epoch</code>, the consumer currently holding it, how long ago it was dispatched, and when its delivery lock expires:</p>
 <p><img alt="In-flight deliveries" class="shot" loading="lazy" src="assets/screens/queue-inflight.png" /></p>
-<p><strong>DLQ</strong> shows the dead letters with their reason and a redrive button per aggregate. Here you can see a quarantine at work: after one event of an order failed, the following events of that order wait in the DLQ as <code>preceding_event_dead_lettered</code>, in order, while every other order keeps flowing (see <a href="dead-letters.html">Dead letters and redrive</a>).</p>
+<p>The <strong>DLQ</strong> tab shows dead-lettered events, their failure reason, and a per-aggregate redrive button. In the screenshot below, you can see aggregate quarantine in action: once one event for an order fails, subsequent events for that same order wait in the DLQ with reason <code>preceding_event_dead_lettered</code>, preserving order while all other orders keep flowing uninterrupted (see <a href="dead-letters.html">Dead letters and redrive</a>).</p>
 <p><img alt="The DLQ of the fraud-check queue" class="shot" loading="lazy" src="assets/screens/queue-dlq.png" /></p>
-<p>The other tabs show the consumers (prefetch, in flight, state), retries, and the backlog per exchange with the age of the oldest pending event.</p>
+<p>Additional tabs show connected consumers (prefetch, in-flight count, and state), scheduled retries, and per-exchange backlog together with the age of the oldest pending event.</p>
 <h2 id="consumer-groups">Consumer groups<a class="anchor" href="#consumer-groups" title="Permanent link">#</a></h2>
-<p>Lag per partition, who owns each partition, and buttons to move a group's position or delete it (see <a href="streams.html">Streams</a>).</p>
+<p>The Consumer groups page displays lag per partition, current partition ownership, and controls to reposition a group's offset or delete the group (see <a href="streams.html">Streams</a>).</p>
 <p><img alt="The consumer groups page" class="shot" loading="lazy" src="assets/screens/consumer-groups.png" /></p>
 <h2 id="cluster">Cluster<a class="anchor" href="#cluster" title="Permanent link">#</a></h2>
-<p>On a single node, with a PostgreSQL lease or in <a href="raft.html">Raft</a>, the page shows the mode, the node serving the request, the leader and its epoch. Followers forward admin requests to the leader. In Raft the epoch is the term, and the members table shows voters, learners and their addresses.</p>
-<p>In <a href="multi-raft.html">Multi-Raft</a>, the page shows each group's leader, term, log and applied indexes, and replicas.</p>
+<p>In single-node mode, PostgreSQL lease mode, and single-group <a href="raft.html">Raft</a>, the Cluster page shows the active mode, the node serving your request, the current leader, and its epoch (followers automatically forward admin requests to the leader). Under Raft, the epoch corresponds to the Raft term, and the members table lists voters, learners, and their advertised addresses.</p>
+<p>In <a href="multi-raft.html">Multi-Raft</a>, the page breaks this down per Raft group, showing each group's leader, term, log and applied indexes, and replica set.</p>
 <h2 id="login">Login<a class="anchor" href="#login" title="Permanent link">#</a></h2>
-<p>With <code>--users-file</code>, the console asks for a login. <code>monitoring</code> users can look; <code>administrator</code> users can also redrive, purge and move consumer groups (see <a href="security.html">Security</a>).</p>
-<p>The data comes from the same <a href="admin-api.html">Admin HTTP API</a> you can use from scripts.</p></article>
+<p>When <code>--users-file</code> is enabled, the console prompts for credentials. Users tagged <code>monitoring</code> get read-only access; users tagged <code>administrator</code> can also redrive dead letters, purge queues, and reposition consumer groups (see <a href="security.html">Security</a>).</p>
+<p>Everything shown in the console is powered by the same <a href="admin-api.html">Admin HTTP API</a> available to your scripts and automation.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/console.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="security.html"><span>Previous</span>Users, permissions and TLS</a><a class="next" href="monitoring.html"><span>Next</span>Monitoring and autoscaling</a></nav>
   </main>

@@ -1,13 +1,15 @@
-<!-- source: bfd98c09eb72 -->
+<!-- source: 79e2f7574ce0 -->
 # Tutorial: sua primeira aplicação {#tutorial-your-first-app}
 
-Vamos publicar os eventos de um pedido e consumi-los em ordem. Você precisa de um broker rodando ([Instalação](install.html)) e do Pika:
+Neste guia prático, você vai publicar dois eventos de um pedido e consumi-los estritamente em ordem. Certifique-se de que o broker esteja rodando (veja [Instalação](install.html)) e instale o Pika 1.5 ou superior:
 
 ```bash
 pip install "pika>=1.5"
 ```
 
 ## Publicando {#publishing}
+
+Execute o script abaixo para declarar uma exchange e uma fila, criar o binding entre elas e publicar dois eventos para o pedido `order-42`:
 
 ```python
 import queue
@@ -20,41 +22,45 @@ ch.exchange_declare("orders", "direct", durable=True)
 ch.queue_declare("billing", durable=True)
 ch.queue_bind("billing", "orders", "order.paid")
 
-# Publisher confirms arrive on a pika thread; hand them to this one.
-# GuaraMQ answers every publish with its own ack or nack.
+# Os publisher confirms chegam na thread de I/O do Pika; repassamos para esta thread.
+# O GuaraMQ responde a cada publicação com um ack ou nack.
 confirms = queue.Queue()
 ch.confirm_delivery(lambda frame: confirms.put(frame.method))
 
 events = [b'{"status": "created"}', b'{"status": "paid"}']
 
-# Every event belongs to an aggregate (here, the order). Events of the
-# same aggregate are delivered in order, one at a time.
+# Todo evento pertence a um agregado (aqui, um pedido). Eventos do mesmo
+# agregado são sempre entregues em ordem, um de cada vez.
 for version, event in enumerate(events):
     ch.basic_publish(
         "orders", "order.paid", event,
         pika.BasicProperties(headers={
             "x-aggregate-id": "order-42",
-            "x-expected-version": version,  # optional: optimistic version control
+            "x-expected-version": version,  # opcional: controle de concorrência otimista
         }),
     )
+
 for _ in events:
     method = confirms.get(timeout=10)
     if not isinstance(method, pika.spec.Basic.Ack):
-        raise SystemExit(f"refused by the broker (version conflict?): {method}")
+        raise SystemExit(f"Publicação recusada pelo broker (conflito de versão?): {method}")
+
 conn.close()
 ```
 
 !!! note "Login"
-    `guest` / `guest` é o único usuário do modo de desenvolvimento, o padrão do broker quando ele roda sem `--users-file` (é também o que o Pika envia quando você não passa credenciais). Se o seu broker usa um arquivo de usuários, coloque aqui o seu usuário e senha; senão a conexão é recusada com `ACCESS_REFUSED`. Veja [Usuários, permissões e TLS](security.html).
+    `guest` / `guest` é o único usuário padrão do modo de desenvolvimento, usado sempre que o broker roda sem `--users-file` (e também é o par de credenciais que o Pika envia quando você omite `credentials`). Se o seu broker usa um arquivo de usuários, informe um usuário e senha válidos aqui; caso contrário, a conexão será recusada com `ACCESS_REFUSED`. Veja [Usuários, permissões e TLS](security.html).
 
-Dois headers fazem o trabalho aqui:
+Dois headers são essenciais para o modelo de Event Sourcing do GuaraMQ neste exemplo:
 
-- `x-aggregate-id` diz a qual agregado o evento pertence. Ele é obrigatório por padrão (veja [Filas e agregados](queues.html) para desligar isso).
-- `x-expected-version` é opcional. Ele diz "espero que este agregado esteja na versão N". Se outra pessoa escreveu antes, a publicação é recusada (um `basic.nack`, com confirms ligados). O primeiro evento de um agregado usa `0`.
+- **`x-aggregate-id`** identifica a qual agregado o evento pertence. Ele é obrigatório por padrão (veja [Filas e agregados](queues.html) caso queira desativar essa exigência).
+- **`x-expected-version`** é opcional e ativa o controle de concorrência otimista. Ao informar `N`, você diz ao broker: *"só aceite este evento se o agregado estiver exatamente na versão `N`"*. Se outro produtor tiver gravado antes, o GuaraMQ recusa a publicação (enviando um `basic.nack` quando os publisher confirms estão ativos). Para o primeiro evento de um agregado novo, use `0`.
 
-`confirm_delivery()` liga os publisher confirms: o broker só responde depois que o evento está em disco (ou confirmado pelo quórum do cluster). `basic_publish` retorna na hora, então o script espera um ack por evento antes de fechar. Uma publicação recusada (um conflito de versão, por exemplo) volta como `Basic.Nack`.
+Chamar `confirm_delivery()` ativa os *publisher confirms*: o broker só responde depois que o evento está salvo com segurança em disco (ou confirmado pelo quórum do cluster). Como `basic_publish` retorna imediatamente, o script aguarda uma confirmação por evento antes de encerrar a conexão. Se a publicação for recusada — por um conflito de versão, por exemplo — a resposta chega como `Basic.Nack`.
 
 ## Consumindo {#consuming}
+
+Agora execute um consumidor para ler da fila `billing`:
 
 ```python
 import threading
@@ -69,35 +75,35 @@ def handle(ch, method, props, body):
     print(props.headers["x-aggregate-id"], props.headers["x-event-version"], body)
     ch.basic_ack(method.delivery_tag)
 
-# Deliveries run on a pika thread; the main thread just stays alive.
+# As entregas rodam na thread em segundo plano do Pika; mantemos a thread principal viva.
 ch.basic_consume("billing", handle)
 threading.Event().wait()
 ```
 
 !!! note "Pika 1.5 e `BlockingConnection`"
-    Os exemplos usam `pika.Connection`, a conexão thread-safe adicionada no Pika 1.5. `pika.BlockingConnection` ainda funciona com o GuaraMQ, mas o Pika 1.5 a marca como obsoleta e ela some no Pika 2.0. Se você está em código mais antigo: `confirm_delivery()` agora recebe um callback, e não existe `start_consuming()` (os consumidores rodam na própria thread).
+    Os exemplos usam `pika.Connection`, a conexão *thread-safe* introduzida no Pika 1.5. `pika.BlockingConnection` ainda funciona com o GuaraMQ, mas foi marcada como obsoleta no Pika 1.5 e será removida no Pika 2.0. Se você está migrando código antigo, repare que `confirm_delivery()` agora recebe um callback e `start_consuming()` deixou de existir (os consumidores rodam na própria thread do Pika).
 
-Saída:
+Você verá a seguinte saída:
 
 ```
 order-42 1 b'{"status": "created"}'
 order-42 2 b'{"status": "paid"}'
 ```
 
-> se o evento 1 não recebe ack, o evento 2 espera. Os outros pedidos continuam fluindo normalmente.
+> Enquanto o evento 1 não receber `ack`, o evento 2 permanece aguardando. Os demais pedidos, porém, continuam fluindo normalmente para os consumidores livres.
 
-Toda entrega vem com alguns headers extras: `x-event-version` (a versão que o broker atribuiu), `x-global-offset` (a posição no log da exchange) e `x-lock-epoch` (um token de fencing, veja [Entrega](delivery.html)).
+Repare que cada entrega traz headers extras adicionados pelo broker: `x-event-version` (a versão sequencial atribuída ao agregado), `x-global-offset` (a posição permanente do evento no log da exchange) e `x-lock-epoch` (um token de fencing — veja [Entrega e confirmações (acks)](delivery.html)).
 
 ## O que acabou de acontecer {#what-just-happened}
 
-1. A exchange `orders` gravou os dois eventos no seu log e confirmou.
-2. A fila `billing` recebeu dois ponteiros (offsets), não duas cópias.
-3. A fila viu que os dois eventos pertencem a `order-42`, então entregou o segundo só depois que o primeiro recebeu ack.
+1. A exchange `orders` gravou os dois eventos no seu log, garantiu a persistência em disco e confirmou cada publicação.
+2. A fila `billing` recebeu apenas dois ponteiros leves (offsets), sem duplicar os payloads.
+3. Como os dois eventos pertencem a `order-42`, a fila segurou o segundo até o primeiro receber o `ack`.
 
-## Agora experimente {#now-try-this}
+## Próximos experimentos {#now-try-this}
 
-- Rode dois consumidores. Eventos de `order-42` nunca vão para os dois ao mesmo tempo, mas `order-43` pode ser processado em paralelo.
-- Ligue uma fila nova com `arguments={"x-replay-from": 1}`: ela recebe todo o histórico da exchange, não só os eventos novos.
-- Abra [http://localhost:8080/ui](console.html) e navegue pelo log de `orders`.
+- **Rode dois consumidores em paralelo.** Eventos de `order-42` nunca serão entregues aos dois ao mesmo tempo, mas eventos de `order-43` podem ser processados em paralelo.
+- **Faça replay do histórico em uma fila nova.** Crie o binding de uma nova fila passando `arguments={"x-replay-from": 1}` e veja ela receber todo o histórico da exchange, não apenas eventos futuros.
+- **Explore o console web.** Acesse [http://localhost:8080/ui](console.html) e navegue diretamente pelo log da exchange `orders`.
 
 Próximo: [como as exchanges funcionam](exchanges.html).

@@ -11,25 +11,25 @@
   const NODES = {
     publisher: { x: 70, y: 22, w: 240, h: 92, kind: "person", label: "Publisher", tech: "Person",
       desc: ["AMQP client"], link: "#compression",
-      body: "Any AMQP client. It decides how big a batch gets: one that waits for every confirm writes one event per batch, too small for the hot codec. Several concurrent publishers, or one that keeps publishing and handles confirms asynchronously, fill the batches." },
+      body: "Any AMQP client. Publishing patterns determine batch size: a client that blocks on every confirm produces single-event batches (often too small for the hot codec), whereas concurrent publishers — or one handling confirms asynchronously — fill larger batches." },
     reader: { x: 450, y: 22, w: 240, h: 92, kind: "person", label: "Reader", tech: "Person",
       desc: ["Queue delivery, replay,", "aggregate read, console"], link: "#s3-tiering",
-      body: "Everything that reads events by offset: queue delivery, <code>x-replay-from</code>, aggregate reads and the console. An offset in a tiered segment is fetched from S3: just its batches for a few events, the whole segment for more." },
+      body: "Anything that reads events by offset: queue delivery, <code>x-replay-from</code>, aggregate reads, and the web console. Offsets inside a tiered segment are fetched from S3 — only the needed batches for small reads, or the full segment for larger scans." },
     exchange: { x: 70, y: 190, w: 240, h: 112, kind: "component", label: "Exchange", tech: "Component: group commit",
       desc: ["Up to 512 publishes per fsync", "hot codec"], link: "exchanges.html",
-      body: "The single writer of the log. It groups up to 512 publishes per <code>fsync</code> (group commit). With <code>x-compression-codec</code>, a batch of 4096 bytes or more (<code>x-compression-min-batch-bytes</code>) is compressed before it is written." },
+      body: "The single writer for the exchange log. It groups up to 512 publishes per <code>fsync</code> (group commit). When <code>x-compression-codec</code> is set, batches of at least 4096 bytes (<code>x-compression-min-batch-bytes</code>) are compressed before writing." },
     seg: { x: 450, y: 190, w: 240, h: 112, kind: "component", label: "Segment manager", tech: "Component: fs_log",
       desc: ["Active segment, closed at", "x-segment-max-bytes"], link: "#compression",
-      body: "Appends batches to the active segment and closes it when the next batch would pass <code>x-segment-max-bytes</code> (64 MiB, counted after the hot codec). Reads go through the offset index. In a tiered segment they use S3 range requests, or a download kept in the cold cache (<code>--tiering-cache-bytes</code>)." },
+      body: "Appends batches to the active segment and seals it once the next batch would exceed <code>x-segment-max-bytes</code> (64 MiB, measured after the hot codec). Reads use the offset index; for tiered segments, they use S3 range requests or a cached download inside the cold cache (<code>--tiering-cache-bytes</code>)." },
     bg: { x: 830, y: 190, w: 240, h: 112, kind: "component", label: "Background round", tech: "Component: every 30 s",
       desc: ["Cold codec, then upload", "at most 4 segments a round"], link: "#s3-tiering",
-      body: "Runs every <code>--cold-compaction-interval-ms</code> (30 s): cold recompression, then uploads. At most 4 segments per round per broker. <code>0</code> turns it all off, uploads to S3 included." },
+      body: "Runs every <code>--cold-compaction-interval-ms</code> (30 s) to perform cold recompression and upload eligible segments to S3, up to 4 segments per round per broker. Setting it to <code>0</code> disables the entire round, including S3 uploads." },
     disk: { x: 450, y: 425, w: 240, h: 120, kind: "db", label: "Local disk", tech: "Container: data-dir",
       desc: ["", ""], link: "#s3-tiering",
-      body: "<code>data-dir/exchanges/&lt;x&gt;/segments</code>: <code>.log</code> (batches), <code>.idx</code> (offset index), <code>.sum</code> (summary) and the markers <code>.cold</code> (recompressed) and <code>.s3</code> (uploaded). The newest <code>--tiering-keep-local-segments</code> (4) closed segments always stay. Segments downloaded for reads are temporary files, already deleted, held by the cold cache: at most <code>--tiering-cache-bytes</code> (512 MiB)" },
+      body: "<code>data-dir/exchanges/&lt;x&gt;/segments</code> stores <code>.log</code> (batches), <code>.idx</code> (offset index), <code>.sum</code> (summary), and the markers <code>.cold</code> (recompressed) and <code>.s3</code> (uploaded). The newest <code>--tiering-keep-local-segments</code> (4) closed segments always remain local. Segments downloaded for reads live as unlinked temporary files held by the cold cache, capped at <code>--tiering-cache-bytes</code> (512 MiB)." },
     s3: { x: 830, y: 425, w: 240, h: 120, kind: "external", label: "S3 bucket", tech: "External system",
       desc: ["", ""], link: "#s3-tiering",
-      body: "Gets the <code>.log</code>, <code>.idx</code> and <code>.sum</code> of closed segments exactly as they are on disk: uncompressed unless the exchange has a codec. With a cold codec, only after the recompression. Retention deletes them with the segment." },
+      body: "Stores the <code>.log</code>, <code>.idx</code>, and <code>.sum</code> files of closed segments exactly as they exist on disk (uncompressed unless the exchange uses a codec). With a cold codec enabled, segments are uploaded only after recompression. Retention deletes S3 objects along with the segment." },
   };
 
   const BOUNDARIES = [
@@ -50,14 +50,14 @@
 
   // [caption, walks (node paths), lit nodes, needs: "cold" | "s3"]
   const STEPS = [
-    ["Publishers send events. The exchange writes up to 512 of them with one <code>fsync</code>: that is a batch. With a hot codec, a batch of 4096 bytes or more is compressed.", [["publisher", "exchange", "seg"]], ["publisher", "exchange", "seg"]],
-    ["The batch is appended to the active segment and synced. Only then do the publishers get their confirms.", [["seg", "disk"]], ["seg", "disk"]],
-    ["When the next batch would pass <code>x-segment-max-bytes</code> (64 MiB, counted after the hot codec), the segment is closed and a new one starts.", [], ["disk"]],
-    ["The background round recompresses every batch of the closed segment with the cold codec and writes a <code>.cold</code> marker. Same events, smaller file.", [["bg", "disk"]], ["bg", "disk"], "cold"],
-    ["It uploads the <code>.log</code>, <code>.idx</code> and <code>.sum</code>, then checks the size and CRC32 of each object on S3.", [["bg", "s3"]], ["bg", "s3"], "s3"],
-    ["It writes the <code>.s3</code> marker and only then deletes the local <code>.log</code> and <code>.idx</code>. The <code>.sum</code> stays, so the broker boots without S3.", [["bg", "disk"]], ["bg", "disk"], "s3"],
-    ["Later, a reader asks for an offset in that segment. For 16 events or fewer, the segment manager fetches just their batches with an S3 range request. For more, it downloads the whole segment into a temporary file, deleted at once and read through its open handle.", [["reader", "seg"], ["s3", "disk"]], ["reader", "seg", "s3", "disk"], "s3"],
-    ["The cold cache keeps that download for the next readers: up to <code>--tiering-cache-bytes</code> (512 MiB) for all exchanges, least recently used out first. Nothing is written back as a segment file, so local disk stays bounded.", [], ["seg", "disk"], "s3"],
+    ["Publishers send events. The exchange groups up to 512 of them into a single batch per <code>fsync</code>. With a hot codec enabled, batches of 4096 bytes or more are compressed.", [["publisher", "exchange", "seg"]], ["publisher", "exchange", "seg"]],
+    ["The batch is appended to the active segment and synced to disk. Only then do publishers receive confirmation.", [["seg", "disk"]], ["seg", "disk"]],
+    ["Once the next batch would exceed <code>x-segment-max-bytes</code> (64 MiB, measured after the hot codec), the segment is closed and a new active segment begins.", [], ["disk"]],
+    ["The background round recompresses every batch in the closed segment using the cold codec and writes a <code>.cold</code> marker — same events, smaller file.", [["bg", "disk"]], ["bg", "disk"], "cold"],
+    ["It uploads <code>.log</code>, <code>.idx</code>, and <code>.sum</code> to S3, then verifies each object's size and CRC32 checksum.", [["bg", "s3"]], ["bg", "s3"], "s3"],
+    ["It writes the <code>.s3</code> marker and only then deletes the local <code>.log</code> and <code>.idx</code> files. The <code>.sum</code> file stays behind so the broker can start without contacting S3.", [["bg", "disk"]], ["bg", "disk"], "s3"],
+    ["Later, a reader requests an offset from that segment. For 16 events or fewer, the segment manager fetches just their batches with an S3 range request. For larger reads, it downloads the full segment into an unlinked temporary file and reads through its open handle.", [["reader", "seg"], ["s3", "disk"]], ["reader", "seg", "s3", "disk"], "s3"],
+    ["The cold cache keeps that download available for subsequent readers — up to <code>--tiering-cache-bytes</code> (512 MiB) across all exchanges, evicting least-recently-used entries first. Nothing is written back as a permanent segment file, keeping local disk usage bounded.", [], ["seg", "disk"], "s3"],
   ];
 
   // Translated pages load assets/i18n/<lang>.js first (texts keyed by English).

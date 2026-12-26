@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tutorial: sua primeira aplicação | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/tutorial.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/tutorial.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/tutorial.html">
@@ -57,11 +57,12 @@
   <main class="content">
     <div class="crumb">Primeiros passos</div>
     <article><h1 id="tutorial-your-first-app">Tutorial: sua primeira aplicação<a class="anchor" href="#tutorial-your-first-app" title="Permanent link">#</a></h1>
-<p>Vamos publicar os eventos de um pedido e consumi-los em ordem. Você precisa de um broker rodando (<a href="install.html">Instalação</a>) e do Pika:</p>
+<p>Neste guia prático, você vai publicar dois eventos de um pedido e consumi-los estritamente em ordem. Certifique-se de que o broker esteja rodando (veja <a href="install.html">Instalação</a>) e instale o Pika 1.5 ou superior:</p>
 <div class="hl"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">&quot;pika&gt;=1.5&quot;</span>
 </code></pre></div>
 
 <h2 id="publishing">Publicando<a class="anchor" href="#publishing" title="Permanent link">#</a></h2>
+<p>Execute o script abaixo para declarar uma exchange e uma fila, criar o binding entre elas e publicar dois eventos para o pedido <code>order-42</code>:</p>
 <div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">queue</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">pika</span>
 
@@ -72,41 +73,44 @@
 <span class="n">ch</span><span class="o">.</span><span class="n">queue_declare</span><span class="p">(</span><span class="s2">&quot;billing&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">queue_bind</span><span class="p">(</span><span class="s2">&quot;billing&quot;</span><span class="p">,</span> <span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="s2">&quot;order.paid&quot;</span><span class="p">)</span>
 
-<span class="c1"># Publisher confirms arrive on a pika thread; hand them to this one.</span>
-<span class="c1"># GuaraMQ answers every publish with its own ack or nack.</span>
+<span class="c1"># Os publisher confirms chegam na thread de I/O do Pika; repassamos para esta thread.</span>
+<span class="c1"># O GuaraMQ responde a cada publicação com um ack ou nack.</span>
 <span class="n">confirms</span> <span class="o">=</span> <span class="n">queue</span><span class="o">.</span><span class="n">Queue</span><span class="p">()</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">confirm_delivery</span><span class="p">(</span><span class="k">lambda</span> <span class="n">frame</span><span class="p">:</span> <span class="n">confirms</span><span class="o">.</span><span class="n">put</span><span class="p">(</span><span class="n">frame</span><span class="o">.</span><span class="n">method</span><span class="p">))</span>
 
 <span class="n">events</span> <span class="o">=</span> <span class="p">[</span><span class="sa">b</span><span class="s1">&#39;{&quot;status&quot;: &quot;created&quot;}&#39;</span><span class="p">,</span> <span class="sa">b</span><span class="s1">&#39;{&quot;status&quot;: &quot;paid&quot;}&#39;</span><span class="p">]</span>
 
-<span class="c1"># Every event belongs to an aggregate (here, the order). Events of the</span>
-<span class="c1"># same aggregate are delivered in order, one at a time.</span>
+<span class="c1"># Todo evento pertence a um agregado (aqui, um pedido). Eventos do mesmo</span>
+<span class="c1"># agregado são sempre entregues em ordem, um de cada vez.</span>
 <span class="k">for</span> <span class="n">version</span><span class="p">,</span> <span class="n">event</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">events</span><span class="p">):</span>
     <span class="n">ch</span><span class="o">.</span><span class="n">basic_publish</span><span class="p">(</span>
         <span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="s2">&quot;order.paid&quot;</span><span class="p">,</span> <span class="n">event</span><span class="p">,</span>
         <span class="n">pika</span><span class="o">.</span><span class="n">BasicProperties</span><span class="p">(</span><span class="n">headers</span><span class="o">=</span><span class="p">{</span>
             <span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">:</span> <span class="s2">&quot;order-42&quot;</span><span class="p">,</span>
-            <span class="s2">&quot;x-expected-version&quot;</span><span class="p">:</span> <span class="n">version</span><span class="p">,</span>  <span class="c1"># optional: optimistic version control</span>
+            <span class="s2">&quot;x-expected-version&quot;</span><span class="p">:</span> <span class="n">version</span><span class="p">,</span>  <span class="c1"># opcional: controle de concorrência otimista</span>
         <span class="p">}),</span>
     <span class="p">)</span>
+
 <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">events</span><span class="p">:</span>
     <span class="n">method</span> <span class="o">=</span> <span class="n">confirms</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">method</span><span class="p">,</span> <span class="n">pika</span><span class="o">.</span><span class="n">spec</span><span class="o">.</span><span class="n">Basic</span><span class="o">.</span><span class="n">Ack</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">SystemExit</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;refused by the broker (version conflict?): </span><span class="si">{</span><span class="n">method</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+        <span class="k">raise</span> <span class="ne">SystemExit</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;Publicação recusada pelo broker (conflito de versão?): </span><span class="si">{</span><span class="n">method</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+
 <span class="n">conn</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
 </code></pre></div>
 
 <div class="admonition note">
 <p class="admonition-title">Login</p>
-<p><code>guest</code> / <code>guest</code> é o único usuário do modo de desenvolvimento, o padrão do broker quando ele roda sem <code>--users-file</code> (é também o que o Pika envia quando você não passa credenciais). Se o seu broker usa um arquivo de usuários, coloque aqui o seu usuário e senha; senão a conexão é recusada com <code>ACCESS_REFUSED</code>. Veja <a href="security.html">Usuários, permissões e TLS</a>.</p>
+<p><code>guest</code> / <code>guest</code> é o único usuário padrão do modo de desenvolvimento, usado sempre que o broker roda sem <code>--users-file</code> (e também é o par de credenciais que o Pika envia quando você omite <code>credentials</code>). Se o seu broker usa um arquivo de usuários, informe um usuário e senha válidos aqui; caso contrário, a conexão será recusada com <code>ACCESS_REFUSED</code>. Veja <a href="security.html">Usuários, permissões e TLS</a>.</p>
 </div>
-<p>Dois headers fazem o trabalho aqui:</p>
+<p>Dois headers são essenciais para o modelo de Event Sourcing do GuaraMQ neste exemplo:</p>
 <ul>
-<li><code>x-aggregate-id</code> diz a qual agregado o evento pertence. Ele é obrigatório por padrão (veja <a href="queues.html">Filas e agregados</a> para desligar isso).</li>
-<li><code>x-expected-version</code> é opcional. Ele diz "espero que este agregado esteja na versão N". Se outra pessoa escreveu antes, a publicação é recusada (um <code>basic.nack</code>, com confirms ligados). O primeiro evento de um agregado usa <code>0</code>.</li>
+<li><strong><code>x-aggregate-id</code></strong> identifica a qual agregado o evento pertence. Ele é obrigatório por padrão (veja <a href="queues.html">Filas e agregados</a> caso queira desativar essa exigência).</li>
+<li><strong><code>x-expected-version</code></strong> é opcional e ativa o controle de concorrência otimista. Ao informar <code>N</code>, você diz ao broker: <em>"só aceite este evento se o agregado estiver exatamente na versão <code>N</code>"</em>. Se outro produtor tiver gravado antes, o GuaraMQ recusa a publicação (enviando um <code>basic.nack</code> quando os publisher confirms estão ativos). Para o primeiro evento de um agregado novo, use <code>0</code>.</li>
 </ul>
-<p><code>confirm_delivery()</code> liga os publisher confirms: o broker só responde depois que o evento está em disco (ou confirmado pelo quórum do cluster). <code>basic_publish</code> retorna na hora, então o script espera um ack por evento antes de fechar. Uma publicação recusada (um conflito de versão, por exemplo) volta como <code>Basic.Nack</code>.</p>
+<p>Chamar <code>confirm_delivery()</code> ativa os <em>publisher confirms</em>: o broker só responde depois que o evento está salvo com segurança em disco (ou confirmado pelo quórum do cluster). Como <code>basic_publish</code> retorna imediatamente, o script aguarda uma confirmação por evento antes de encerrar a conexão. Se a publicação for recusada — por um conflito de versão, por exemplo — a resposta chega como <code>Basic.Nack</code>.</p>
 <h2 id="consuming">Consumindo<a class="anchor" href="#consuming" title="Permanent link">#</a></h2>
+<p>Agora execute um consumidor para ler da fila <code>billing</code>:</p>
 <div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">threading</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">pika</span>
 
@@ -119,41 +123,41 @@
     <span class="nb">print</span><span class="p">(</span><span class="n">props</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">],</span> <span class="n">props</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">&quot;x-event-version&quot;</span><span class="p">],</span> <span class="n">body</span><span class="p">)</span>
     <span class="n">ch</span><span class="o">.</span><span class="n">basic_ack</span><span class="p">(</span><span class="n">method</span><span class="o">.</span><span class="n">delivery_tag</span><span class="p">)</span>
 
-<span class="c1"># Deliveries run on a pika thread; the main thread just stays alive.</span>
+<span class="c1"># As entregas rodam na thread em segundo plano do Pika; mantemos a thread principal viva.</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">basic_consume</span><span class="p">(</span><span class="s2">&quot;billing&quot;</span><span class="p">,</span> <span class="n">handle</span><span class="p">)</span>
 <span class="n">threading</span><span class="o">.</span><span class="n">Event</span><span class="p">()</span><span class="o">.</span><span class="n">wait</span><span class="p">()</span>
 </code></pre></div>
 
 <div class="admonition note">
 <p class="admonition-title">Pika 1.5 e <code>BlockingConnection</code></p>
-<p>Os exemplos usam <code>pika.Connection</code>, a conexão thread-safe adicionada no Pika 1.5. <code>pika.BlockingConnection</code> ainda funciona com o GuaraMQ, mas o Pika 1.5 a marca como obsoleta e ela some no Pika 2.0. Se você está em código mais antigo: <code>confirm_delivery()</code> agora recebe um callback, e não existe <code>start_consuming()</code> (os consumidores rodam na própria thread).</p>
+<p>Os exemplos usam <code>pika.Connection</code>, a conexão <em>thread-safe</em> introduzida no Pika 1.5. <code>pika.BlockingConnection</code> ainda funciona com o GuaraMQ, mas foi marcada como obsoleta no Pika 1.5 e será removida no Pika 2.0. Se você está migrando código antigo, repare que <code>confirm_delivery()</code> agora recebe um callback e <code>start_consuming()</code> deixou de existir (os consumidores rodam na própria thread do Pika).</p>
 </div>
-<p>Saída:</p>
+<p>Você verá a seguinte saída:</p>
 <div class="hl"><pre><span></span><code>order-42 1 b&#39;{&quot;status&quot;: &quot;created&quot;}&#39;
 order-42 2 b&#39;{&quot;status&quot;: &quot;paid&quot;}&#39;
 </code></pre></div>
 
 <blockquote>
-<p>se o evento 1 não recebe ack, o evento 2 espera. Os outros pedidos continuam fluindo normalmente.</p>
+<p>Enquanto o evento 1 não receber <code>ack</code>, o evento 2 permanece aguardando. Os demais pedidos, porém, continuam fluindo normalmente para os consumidores livres.</p>
 </blockquote>
-<p>Toda entrega vem com alguns headers extras: <code>x-event-version</code> (a versão que o broker atribuiu), <code>x-global-offset</code> (a posição no log da exchange) e <code>x-lock-epoch</code> (um token de fencing, veja <a href="delivery.html">Entrega</a>).</p>
+<p>Repare que cada entrega traz headers extras adicionados pelo broker: <code>x-event-version</code> (a versão sequencial atribuída ao agregado), <code>x-global-offset</code> (a posição permanente do evento no log da exchange) e <code>x-lock-epoch</code> (um token de fencing — veja <a href="delivery.html">Entrega e confirmações (acks)</a>).</p>
 <h2 id="what-just-happened">O que acabou de acontecer<a class="anchor" href="#what-just-happened" title="Permanent link">#</a></h2>
 <ol>
-<li>A exchange <code>orders</code> gravou os dois eventos no seu log e confirmou.</li>
-<li>A fila <code>billing</code> recebeu dois ponteiros (offsets), não duas cópias.</li>
-<li>A fila viu que os dois eventos pertencem a <code>order-42</code>, então entregou o segundo só depois que o primeiro recebeu ack.</li>
+<li>A exchange <code>orders</code> gravou os dois eventos no seu log, garantiu a persistência em disco e confirmou cada publicação.</li>
+<li>A fila <code>billing</code> recebeu apenas dois ponteiros leves (offsets), sem duplicar os payloads.</li>
+<li>Como os dois eventos pertencem a <code>order-42</code>, a fila segurou o segundo até o primeiro receber o <code>ack</code>.</li>
 </ol>
-<h2 id="now-try-this">Agora experimente<a class="anchor" href="#now-try-this" title="Permanent link">#</a></h2>
+<h2 id="now-try-this">Próximos experimentos<a class="anchor" href="#now-try-this" title="Permanent link">#</a></h2>
 <ul>
-<li>Rode dois consumidores. Eventos de <code>order-42</code> nunca vão para os dois ao mesmo tempo, mas <code>order-43</code> pode ser processado em paralelo.</li>
-<li>Ligue uma fila nova com <code>arguments={"x-replay-from": 1}</code>: ela recebe todo o histórico da exchange, não só os eventos novos.</li>
-<li>Abra <a href="console.html">http://localhost:8080/ui</a> e navegue pelo log de <code>orders</code>.</li>
+<li><strong>Rode dois consumidores em paralelo.</strong> Eventos de <code>order-42</code> nunca serão entregues aos dois ao mesmo tempo, mas eventos de <code>order-43</code> podem ser processados em paralelo.</li>
+<li><strong>Faça replay do histórico em uma fila nova.</strong> Crie o binding de uma nova fila passando <code>arguments={"x-replay-from": 1}</code> e veja ela receber todo o histórico da exchange, não apenas eventos futuros.</li>
+<li><strong>Explore o console web.</strong> Acesse <a href="console.html">http://localhost:8080/ui</a> e navegue diretamente pelo log da exchange <code>orders</code>.</li>
 </ul>
 <p>Próximo: <a href="exchanges.html">como as exchanges funcionam</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/tutorial.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="install.html"><span>Anterior</span>Instalação</a><a class="next" href="architecture.html"><span>Próxima</span>Arquitetura (interativa)</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#publishing">Publicando</a></li><li><a href="#consuming">Consumindo</a></li><li><a href="#what-just-happened">O que acabou de acontecer</a></li><li><a href="#now-try-this">Agora experimente</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#publishing">Publicando</a></li><li><a href="#consuming">Consumindo</a></li><li><a href="#what-just-happened">O que acabou de acontecer</a></li><li><a href="#now-try-this">Próximos experimentos</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

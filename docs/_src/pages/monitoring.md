@@ -1,42 +1,50 @@
 # Monitoring and autoscaling
 
+GuaraMQ exposes Prometheus metrics for operational visibility, native KEDA scalers aligned with aggregate-level concurrency, and an unauthenticated health endpoint for orchestrator probes.
+
 ## Prometheus
 
-Scrape `http://<broker>:8080/metrics`. The ones worth a dashboard:
+Configure Prometheus to scrape `http://<broker>:8080/metrics`. The table below covers the core metrics to put on your dashboards, spanning queue backlog, storage I/O, caching, resource circuit breakers, and Raft consensus:
 
-| Metric | What |
+| Metric | What it measures |
 |---|---|
-| `broker_queue_messages_ready` | Events waiting to be delivered |
-| `broker_queue_paged_out` | Part of them left in the log past `--queue-resident-limit` (see [Memory](queues.html#memory)) |
-| `broker_queue_in_flight` | Events delivered and not acked yet |
-| `broker_queue_active_aggregates` | Aggregates with pending or in-flight work |
-| `broker_queue_consumers` | Consumers per queue |
-| `broker_queue_max_aggregate_depth` | Deepest sub-queue (hot key detector) |
-| `broker_queue_quarantined_aggregates` | Aggregates stopped by a dead letter |
-| `broker_queue_draining_aggregates` | Aggregates being redriven |
-| `broker_queue_dlq_pointers` | Events in the DLQ |
-| `broker_queue_dead_lettered_total` | Dead letters since start |
-| `broker_exchange_lost_ranges` | Missing log ranges (see [Log integrity](integrity.html)) |
-| `broker_exchange_writes_blocked` | Exchanges refusing writes until an operator decides |
-| `broker_disk_usage_pct`, `broker_disk_circuit_breaker_tripped` | Disk |
-| `broker_tiering_cache_bytes`, `broker_tiering_cache_segments`, `broker_tiering_cache_capacity_bytes` | Tiered segments downloaded and kept for reads, and `--tiering-cache-bytes` (see [Reading tiered history](storage.html#reading-tiered-history)) |
-| `broker_tiering_downloads_total`, `broker_tiering_range_reads_total`, `broker_tiering_downloaded_bytes_total`, `broker_tiering_cache_hits_total` | Reads of tiered history: whole segments downloaded, range requests, bytes from S3, and reads served by the cache |
-| `broker_storage_reads_in_flight{lane}`, `broker_storage_reads_waiting{lane}`, `broker_storage_read_permits{lane}` | Storage reads running and waiting for a permit, and the lane's budget; `lane` is `tail` or `historical` (see [Writes, live reads and history](storage.html#writes-live-reads-and-history)) |
-| `broker_storage_read_wait_seconds{lane}`, `broker_storage_reads_total{lane}` | Histogram of the time reads waited for a permit, and reads since start |
-| `broker_batch_cache_bytes`, `broker_batch_cache_batches`, `broker_batch_cache_capacity_bytes`, `broker_batch_cache_hits_total`, `broker_batch_cache_misses_total` | Log batches kept in memory for deliveries, and how often a read found its batch there (see [Batches in memory](storage.html#batches-in-memory)) |
-| `broker_storage_writes_in_flight`, `broker_storage_write_threads`, `broker_storage_writes_total`, `broker_storage_write_queue_seconds` | Writes running on the dedicated threads, their number, writes since start, and a histogram of the time a write waited for a thread |
-| `broker_memory_anon_rss_bytes`, `broker_memory_high_watermark_bytes`, `broker_memory_circuit_breaker_tripped` | Memory (see [Memory](queues.html#memory)) |
+| `broker_queue_messages_ready` | Events waiting to be delivered to consumers |
+| `broker_queue_paged_out` | Ready events kept on disk in the log because they exceed `--queue-resident-limit` (see [Memory](queues.html#memory)) |
+| `broker_queue_in_flight` | Events delivered to consumers and awaiting acknowledgment |
+| `broker_queue_active_aggregates` | Aggregates that currently have pending or in-flight work |
+| `broker_queue_consumers` | Active consumers attached to each queue |
+| `broker_queue_max_aggregate_depth` | Depth of the deepest per-aggregate sub-queue (useful for spotting hot keys) |
+| `broker_queue_quarantined_aggregates` | Aggregates paused behind a dead-lettered event |
+| `broker_queue_draining_aggregates` | Aggregates currently being redriven from the DLQ |
+| `broker_queue_dlq_pointers` | Events currently tracked in the dead-letter queue |
+| `broker_queue_dead_lettered_total` | Cumulative count of dead-lettered events since broker startup |
+| `broker_exchange_lost_ranges` | Missing log ranges detected on an exchange (see [Log integrity](integrity.html)) |
+| `broker_exchange_writes_blocked` | Exchanges refusing new writes until an operator acknowledges data loss |
+| `broker_disk_usage_pct`, `broker_disk_circuit_breaker_tripped` | Current disk utilization percentage and whether the disk safety circuit breaker is tripped |
+| `broker_tiering_cache_bytes`, `broker_tiering_cache_segments`, `broker_tiering_cache_capacity_bytes` | Tiered segments downloaded from S3 and cached locally for reads, alongside the `--tiering-cache-bytes` budget (see [Reading tiered history](storage.html#reading-tiered-history)) |
+| `broker_tiering_downloads_total`, `broker_tiering_range_reads_total`, `broker_tiering_downloaded_bytes_total`, `broker_tiering_cache_hits_total` | Tiered history read activity: full segment downloads, byte-range requests, bytes fetched from S3, and reads served directly from the local cache |
+| `broker_storage_reads_in_flight{lane}`, `broker_storage_reads_waiting{lane}`, `broker_storage_read_permits{lane}` | Storage reads currently executing, reads queued for a permit, and total permits configured for each lane (`lane` is `tail` or `historical`; see [Writes, live reads and history](storage.html#writes-live-reads-and-history)) |
+| `broker_storage_read_wait_seconds{lane}`, `broker_storage_reads_total{lane}` | Histogram of time storage reads spent waiting for a permit, and total reads completed since startup |
+| `broker_batch_cache_bytes`, `broker_batch_cache_batches`, `broker_batch_cache_capacity_bytes`, `broker_batch_cache_hits_total`, `broker_batch_cache_misses_total` | Log batches held in memory to speed up deliveries, cache capacity, and hit/miss counts (see [Batches in memory](storage.html#batches-in-memory)) |
+| `broker_storage_writes_in_flight`, `broker_storage_write_threads`, `broker_storage_writes_total`, `broker_storage_write_queue_seconds` | Writes running on dedicated storage writer threads, thread count, cumulative writes since startup, and a histogram of time spent waiting for an available writer thread |
+| `broker_memory_anon_rss_bytes`, `broker_memory_high_watermark_bytes`, `broker_memory_circuit_breaker_tripped` | Anonymous RSS memory usage, configured high watermark, and memory circuit breaker state (see [Memory](queues.html#memory)) |
 | `broker_leader_epoch` | Current leadership epoch |
-| `broker_raft_group_leader`, `broker_raft_group_term`, `broker_raft_groups_led` | Raft groups |
-| `broker_raft_wal_fsyncs_total`, `broker_raft_wal_appends_total`, `broker_raft_wal_records_total`, `broker_raft_wal_bytes_total`, `broker_raft_wal_segments_deleted_total` | Shared Raft log: fsyncs (one per round, for every group), Raft appends of all groups, records and bytes written, segments deleted. Fewer fsyncs than appends means the groups share their fsyncs |
-| `broker_raft_append_streams_total{mode}` | Replication streams to followers: `pipelined`, or `sequential` for peers on an older version |
-| `broker_router_forwarded_total`, `broker_router_resubscribed_total` | Multi-Raft routing |
+| `broker_raft_group_leader`, `broker_raft_group_term`, `broker_raft_groups_led` | Per-group leadership status, Raft term, and number of Raft groups led by this node |
+| `broker_raft_wal_fsyncs_total`, `broker_raft_wal_appends_total`, `broker_raft_wal_records_total`, `broker_raft_wal_bytes_total`, `broker_raft_wal_segments_deleted_total` | Shared Raft WAL activity across all groups: `fsync` calls (one per batch round), Raft appends, records and bytes written, and deleted segments. Fewer fsyncs than appends indicates that groups are effectively batching their fsyncs together |
+| `broker_raft_append_streams_total{mode}` | Active replication streams to followers: `pipelined` for current peers, or `sequential` when replicating to peers on an older version |
+| `broker_router_forwarded_total`, `broker_router_resubscribed_total` | Multi-Raft request forwarding and consumer resubscription counters |
 
-Alert on `broker_queue_quarantined_aggregates > 0` and on `broker_exchange_writes_blocked > 0`: both mean someone is waiting. Alert on `broker_disk_circuit_breaker_tripped` and `broker_memory_circuit_breaker_tripped` too: while either is 1, publishes are refused.
+### Recommended alerts
+
+Set up alerts on the following conditions, as each signals either blocked work or refused writes:
+
+- `broker_queue_quarantined_aggregates > 0`: at least one aggregate is halted behind a dead letter and waiting for intervention.
+- `broker_exchange_writes_blocked > 0`: an exchange is rejecting writes until an operator inspects and accepts the missing log range.
+- `broker_disk_circuit_breaker_tripped == 1` or `broker_memory_circuit_breaker_tripped == 1`: while either breaker is tripped, the broker rejects incoming publishes to protect storage or memory.
 
 ## KEDA
 
-Scale consumers on **active aggregates**, not on message counts. An aggregate is processed by one consumer at a time, so 10,000 events of one aggregate need one consumer, not 50.
+Scale consumer deployments on **active aggregates**, not on raw message counts. Because GuaraMQ preserves per-aggregate ordering by delivering each aggregate to only one consumer at a time, 10,000 queued events for a single aggregate can only be processed by one consumer—spinning up 50 replicas would leave 49 idle. Scaling on `active_aggregates` matches replica count to actual available parallelism.
 
 ```yaml
 apiVersion: keda.sh/v1alpha1
@@ -57,10 +65,14 @@ spec:
         activationTargetValue: "1"
 ```
 
-For instant scale-from-zero, use the gRPC External Scaler on port 9090 (`type: external-push`, `scalerAddress: guaramq:9090`, `queue: billing`). KEDA's `rabbitmq` scaler also works: GuaraMQ answers the subset of the RabbitMQ management API it uses (`/api/queues/{vhost}/{name}`), with `messages_ready` reporting active aggregates.
+GuaraMQ supports three KEDA integration options:
 
-All three work in every mode. In a Raft or Multi-Raft cluster, point KEDA at any node: the answer comes from the leader of the queue's group. While a group has no leader, the scalers answer an error (`UNAVAILABLE` or 503), never 0, so KEDA keeps the current replica count.
+- **HTTP Metrics API** (shown above): polls `http://guaramq:8080/keda/queues/<queue>` and reads `active_aggregates`. Set `targetValue` to match your consumers' `prefetch_count` and `activationTargetValue: "1"` to wake up from zero as soon as an aggregate has work.
+- **gRPC External Push Scaler**: for instant scale-from-zero without waiting on a polling interval, connect to the gRPC scaler on port `9090` (`type: external-push`, `scalerAddress: guaramq:9090`, `queue: billing`).
+- **RabbitMQ scaler compatibility**: KEDA's built-in `rabbitmq` scaler also works out of the box. GuaraMQ implements the subset of the RabbitMQ management API it queries (`/api/queues/{vhost}/{name}`), reporting active aggregates in the `messages_ready` field.
+
+All three scalers work in every deployment mode. In a Raft or Multi-Raft cluster, you can point KEDA at any broker node: the request is answered by the leader of the queue's Raft group. While a group has no leader (for example, during an election), the scalers return an error (`UNAVAILABLE` or HTTP `503`) rather than `0`, ensuring KEDA preserves the current replica count instead of scaling consumers down prematurely.
 
 ## Health
 
-`GET /health` answers `ok` and needs no login. Use it for liveness probes.
+`GET /health` returns `ok` and requires no authentication. Point Kubernetes liveness probes and load balancer health checks at this endpoint.

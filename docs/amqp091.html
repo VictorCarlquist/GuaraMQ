@@ -57,119 +57,123 @@
   <main class="content">
     <div class="crumb">Clients and protocols</div>
     <article><h1 id="amqp-0-9-1-pika">AMQP 0-9-1 (Pika)<a class="anchor" href="#amqp-0-9-1-pika" title="Permanent link">#</a></h1>
-<p>GuaraMQ speaks AMQP 0-9-1, so Pika and other RabbitMQ clients connect without changes. The broker detects the protocol on port 5672 (AMQP 1.0 uses the same port).</p>
+<p>GuaraMQ speaks standard AMQP 0-9-1, so Pika and other RabbitMQ clients work without modification. The broker automatically detects the protocol on port <code>5672</code>, allowing AMQP 0-9-1 and AMQP 1.0 clients to connect on the same port.</p>
 <div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">pika</span>
 
-<span class="n">params</span> <span class="o">=</span> <span class="n">pika</span><span class="o">.</span><span class="n">ConnectionParameters</span><span class="p">(</span><span class="s2">&quot;localhost&quot;</span><span class="p">,</span> <span class="mi">5672</span><span class="p">,</span>
-                                   <span class="n">credentials</span><span class="o">=</span><span class="n">pika</span><span class="o">.</span><span class="n">PlainCredentials</span><span class="p">(</span><span class="s2">&quot;guest&quot;</span><span class="p">,</span> <span class="s2">&quot;guest&quot;</span><span class="p">),</span>
-                                   <span class="n">heartbeat</span><span class="o">=</span><span class="mi">15</span><span class="p">)</span>
+<span class="n">params</span> <span class="o">=</span> <span class="n">pika</span><span class="o">.</span><span class="n">ConnectionParameters</span><span class="p">(</span>
+    <span class="s2">&quot;localhost&quot;</span><span class="p">,</span>
+    <span class="mi">5672</span><span class="p">,</span>
+    <span class="n">credentials</span><span class="o">=</span><span class="n">pika</span><span class="o">.</span><span class="n">PlainCredentials</span><span class="p">(</span><span class="s2">&quot;guest&quot;</span><span class="p">,</span> <span class="s2">&quot;guest&quot;</span><span class="p">),</span>
+    <span class="n">heartbeat</span><span class="o">=</span><span class="mi">15</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="n">conn</span> <span class="o">=</span> <span class="n">pika</span><span class="o">.</span><span class="n">Connection</span><span class="p">(</span><span class="n">params</span><span class="p">)</span>
 </code></pre></div>
 
-<p><code>pika.Connection</code> is the thread-safe connection of Pika 1.5 and newer. <code>pika.BlockingConnection</code> works too, but Pika 1.5 deprecates it and Pika 2.0 removes it; with the new connection, <code>confirm_delivery()</code> takes a callback and consumers run on their own thread (see the <a href="tutorial.html">tutorial</a>).</p>
+<p><code>pika.Connection</code> is the thread-safe connection introduced in Pika 1.5. <code>pika.BlockingConnection</code> also works, though it is deprecated in Pika 1.5 and removed in Pika 2.0. With <code>pika.Connection</code>, <code>confirm_delivery()</code> accepts a callback and consumers run on their own thread (see the <a href="tutorial.html">tutorial</a> for a complete walkthrough).</p>
 <h2 id="what-is-supported">What is supported<a class="anchor" href="#what-is-supported" title="Permanent link">#</a></h2>
 <table>
 <thead>
 <tr>
 <th>Area</th>
-<th>Supported</th>
+<th>Supported features</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>Exchanges</td>
-<td><code>direct</code>, <code>fanout</code>, <code>topic</code>, <code>headers</code>; declare, delete, passive declare. Always durable: <code>durable=false</code> and <code>auto-delete</code> are ignored (<a href="exchanges.html#declaring">why</a>)</td>
+<td><code>direct</code>, <code>fanout</code>, <code>topic</code>, <code>headers</code>; declare, delete, and passive declare. Exchanges are always durable: <code>durable=false</code> and <code>auto-delete</code> are ignored (<a href="exchanges.html#declaring">why</a>).</td>
 </tr>
 <tr>
 <td>Queues</td>
-<td>declare (durable, exclusive, auto-delete, server-named), bind, unbind, purge, delete</td>
+<td>Declare (durable, exclusive, auto-delete, server-named), bind, unbind, purge, and delete.</td>
 </tr>
 <tr>
 <td>Publishing</td>
-<td><code>basic.publish</code>, <code>mandatory</code> + <code>basic.return</code>, publisher confirms (<code>confirm.select</code>)</td>
+<td><code>basic.publish</code>, <code>mandatory</code> + <code>basic.return</code>, and publisher confirms (<code>confirm.select</code>).</td>
 </tr>
 <tr>
 <td>Consuming</td>
-<td><code>basic.consume</code>, <code>basic.qos</code>, <code>basic.ack</code>, <code>basic.nack</code>, <code>basic.reject</code>, <code>basic.recover</code>, <code>basic.cancel</code></td>
+<td><code>basic.consume</code>, <code>basic.qos</code>, <code>basic.ack</code>, <code>basic.nack</code>, <code>basic.reject</code>, <code>basic.recover</code>, and <code>basic.cancel</code>.</td>
 </tr>
 <tr>
 <td>Transactions</td>
-<td><code>tx.select</code>, <code>tx.commit</code>, <code>tx.rollback</code> (see <a href="transactions.html">Transactions</a>)</td>
+<td><code>tx.select</code>, <code>tx.commit</code>, and <code>tx.rollback</code> (see <a href="transactions.html">Transactions</a>).</td>
 </tr>
 <tr>
 <td>Security</td>
-<td>SASL PLAIN, TLS (AMQPS) and mutual TLS</td>
+<td>SASL PLAIN, TLS (AMQPS), and mutual TLS.</td>
 </tr>
 <tr>
 <td>Heartbeats</td>
-<td>negotiated; a connection with heartbeat 0 is refused</td>
+<td>Negotiated at connection time; connections requesting heartbeat <code>0</code> are refused.</td>
 </tr>
 </tbody>
 </table>
 <p>Not supported: <code>basic.get</code> and exchange-to-exchange bindings.</p>
 <h2 id="control-headers">Control headers<a class="anchor" href="#control-headers" title="Permanent link">#</a></h2>
-<p>Everything GuaraMQ-specific travels in headers you already know how to send:</p>
+<p>GuaraMQ layers aggregate ordering, optimistic concurrency, and idempotency on top of standard AMQP headers, so you do not need a custom client library. When publishing, use these headers:</p>
 <table>
 <thead>
 <tr>
 <th>Header</th>
-<th>When publishing</th>
+<th>Purpose when publishing</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>x-aggregate-id</code></td>
-<td>The aggregate of the event (required unless the exchange says otherwise)</td>
+<td>Identifies the aggregate the event belongs to (required unless the exchange disables it).</td>
 </tr>
 <tr>
 <td><code>x-expected-version</code></td>
-<td>Optimistic version check</td>
+<td>Optimistic concurrency check against the aggregate's current version.</td>
 </tr>
 <tr>
 <td><code>x-message-id</code></td>
-<td>Idempotency key (the AMQP <code>message_id</code> property works too)</td>
+<td>Idempotency key for deduplicating publishes (the standard AMQP <code>message_id</code> property also works).</td>
 </tr>
 </tbody>
 </table>
-<p>And on delivery you get <code>x-event-version</code>, <code>x-global-offset</code> and <code>x-lock-epoch</code>. The full list is in <a href="arguments.html">Arguments and headers</a>.</p>
+<p>On delivery, GuaraMQ attaches <code>x-event-version</code>, <code>x-global-offset</code>, and <code>x-lock-epoch</code> to each message. See <a href="arguments.html">Arguments and headers</a> for the full reference.</p>
 <h2 id="errors-you-may-see">Errors you may see<a class="anchor" href="#errors-you-may-see" title="Permanent link">#</a></h2>
+<p>Protocol errors and domain rejections map directly to standard AMQP 0-9-1 confirmations and channel exceptions:</p>
 <table>
 <thead>
 <tr>
-<th>Situation</th>
-<th>What the client gets</th>
+<th>Condition</th>
+<th>What the client receives</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>Stale <code>x-expected-version</code></td>
-<td><code>basic.nack</code> (with confirms)</td>
+<td><code>basic.nack</code> (with publisher confirms enabled)</td>
 </tr>
 <tr>
 <td>Missing <code>x-aggregate-id</code></td>
-<td><code>basic.nack</code> (with confirms), or the channel closes without them</td>
+<td><code>basic.nack</code> (with publisher confirms), or channel close without them</td>
 </tr>
 <tr>
-<td>Publishing to an exchange that does not exist</td>
-<td>Channel closes with 404</td>
+<td>Publishing to a nonexistent exchange</td>
+<td>Channel closes with <code>404</code></td>
 </tr>
 <tr>
-<td>No permission</td>
-<td>Channel closes with 403</td>
+<td>Insufficient permissions</td>
+<td>Channel closes with <code>403</code></td>
 </tr>
 <tr>
-<td>A precondition (bad argument, tx + confirm on one channel...)</td>
-<td>Channel closes with 406</td>
+<td>Precondition failure (invalid argument, mixing <code>tx</code> and confirms on one channel, etc.)</td>
+<td>Channel closes with <code>406</code></td>
 </tr>
 <tr>
 <td>Disk almost full (circuit breaker)</td>
-<td>Publishes are refused until there is space again</td>
+<td>Publishes are refused until disk space recovers</td>
 </tr>
 </tbody>
 </table>
 <div class="admonition tip">
 <p class="admonition-title">Tip</p>
-<p>Turn on publisher confirms. A confirm from GuaraMQ means the event is on disk, or committed by the cluster quorum.</p>
+<p>Enable publisher confirms. A confirmation from GuaraMQ guarantees that the event is written to disk or committed by the cluster quorum.</p>
 </div>
 <p>Next: <a href="amqp10.html">AMQP 1.0</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/amqp091.md">Edit this page on GitHub</a></div>
