@@ -1,4 +1,4 @@
-<!-- source: 24fe85ddf529 -->
+<!-- source: 2dda19752047 -->
 # Releases e atualizações {#releases-and-upgrades}
 
 Toda release do GuaraMQ é automatizada a partir de uma tag git. Enviar `vX.Y.Z` dispara o pipeline de CI para executar a suíte de testes, compilar imagens multiarquitetura (`amd64` e `arm64`), fazer a varredura de vulnerabilidades, assinar os artefatos e publicar o GitHub Release. Nenhuma release é gerada manualmente em um notebook.
@@ -58,7 +58,7 @@ O GuaraMQ segue o [SemVer](https://semver.org). Para um message broker, compatib
 
 | Tipo de release | Dados em disco | Protocolo do cluster | Atualização *rolling* |
 |---|---|---|---|
-| Patch (`0.2.0` → `0.3.1`) | Sem alterações | Sem alterações | Sim |
+| Patch (`0.3.0` → `0.3.1`) | Sem alterações | Sem alterações | Sim |
 | Minor, enquanto `0.x` (`0.2` → `0.3`) | Pode mudar; lê a minor anterior | Pode mudar | Verifique as notas da release |
 | Major, a partir de `1.0` | Pode exigir migração | Pode mudar | Siga os passos nas notas da release |
 
