@@ -1,4 +1,4 @@
-<!-- source: 440dcecc55bf -->
+<!-- source: 31a51af72fb8 -->
 # API HTTP de administração {#admin-http-api}
 
 Tudo o que o [console web](console.html) faz passa por esta API HTTP na porta de administração (`8080`). Todas as requisições e respostas usam JSON.
@@ -32,13 +32,19 @@ curl -u admin:secret localhost:8080/admin/overview
 
 | Endpoint | Descrição |
 |---|---|
-| `GET /admin/exchanges/{x}/events` | Navega pelo log da exchange. Parâmetros de query: `from`, `before`, `at_ms`, `aggregate`, `q` (busca textual), `partition`, `limit`. |
+| `GET /admin/exchanges/{x}/events` | Navega pelo log da exchange. Parâmetros de query: `from`, `before`, `at_ms`, `aggregate`, `q` (busca textual), `partition`, `limit`, `stale`. |
 | `GET /admin/exchanges/{x}/events/{offset}` | Retorna um único evento com headers e payload. |
 | `GET /admin/exchanges/{x}/aggregates/{id}` | Reconstrói um agregado: snapshot mais recente seguido dos eventos posteriores (`from_version`, `limit`). |
 | `PUT /admin/exchanges/{x}/aggregates/{id}/snapshot` | Grava um snapshot: `{"version": n, "content_type": "...", "payload": ...}`. |
 | `PATCH /admin/exchanges/{x}/config` | Altera codec de compressão, tamanho de segmento ou retenção em tempo de execução. |
 | `GET /admin/exchanges/{x}/storage` | Consulta o estado de integridade do log e eventuais intervalos perdidos. |
 | `POST /admin/exchanges/{x}/storage/accept-loss` | Reconhece intervalos perdidos ([Integridade do log](integrity.html)). |
+
+### Leituras em um cluster {#reads-in-a-cluster}
+
+A leitura de eventos ou de um agregado mostra todo evento confirmado antes da requisição, em qualquer nó que responda. Para isso, o líder confirma com a maioria dos nós que ainda lidera, então cada leitura custa uma ida e volta entre nós e responde `503` enquanto não houver maioria. Com `--raft-replicas`, pergunte a um nó que tenha o grupo da exchange: os outros respondem `503` para `events`.
+
+`stale=true`, nas duas rotas `events`, pula essa confirmação e responde com o que o nó tem, que pode estar atrasado. O console usa essa opção, por isso continua funcionando sem maioria.
 
 ### Snapshots de agregado {#aggregate-snapshots}
 
@@ -86,6 +92,8 @@ curl localhost:8080/admin/exchanges/accounts/aggregates/acc-7
 - Sem `from_version`, a resposta traz o snapshot mais recente (ou `null` se não houver) seguido dos eventos gravados depois dele.
 - Com `from_version`, o snapshot é ignorado (`null`) e os eventos começam naquela versão — usar `from_version=1` reconstrói o agregado desde o início.
 - `limit`: máximo de eventos por chamada (`1000` por padrão, até `100000`). Para ler o restante, faça uma nova requisição com `from_version` igual à última versão retornada + 1.
+- Em um cluster Raft ou Multi-Raft, qualquer nó responde: a leitura e o snapshot vão para o líder (no Multi-Raft, o líder do grupo da exchange).
+- Uma exchange que não existe retorna `404`. Um agregado sem eventos retorna `200` com uma lista vazia.
 - Os payloads são retornados como JSON quando o content type é JSON, como string quando forem texto UTF-8 válido e como `{"hex": "..."}` nos demais casos.
 
 ## Filas {#queues}

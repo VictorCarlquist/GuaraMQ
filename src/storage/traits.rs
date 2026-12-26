@@ -45,6 +45,10 @@ pub enum StorageError {
     /// aggregate (the PostgreSQL `UNIQUE (exchange, aggregate_id, message_id)`).
     #[error("{0}")]
     MessageIdReused(String),
+    /// Remote storage (S3) cannot be reached or refuses to answer right now:
+    /// the data is not lost, and the same read is worth retrying later.
+    #[error("storage unavailable: {0}")]
+    Unavailable(String),
 }
 
 impl From<std::io::Error> for StorageError {
@@ -136,6 +140,10 @@ pub struct LostRange {
     pub blocks_writes: bool,
     /// The operator acknowledged the loss: reads skip the range.
     pub accepted: bool,
+    /// The segment was tiered and S3 no longer has the object (found when it
+    /// was read). `false`: it was gone from this node at boot.
+    #[serde(default)]
+    pub object_missing: bool,
 }
 
 /// Physical integrity of an exchange's log.
@@ -187,6 +195,23 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// The log start of `exchange` and its retired versions as of that very
+/// start, even while retention is moving it.
+pub async fn start_and_floors(
+    store: &dyn EventLogStore,
+    exchange: &str,
+) -> Result<(u64, Vec<(String, u64)>), StorageError> {
+    let mut start = store.log_start(exchange).await?;
+    loop {
+        let floors = if start > 1 { store.retired_versions(exchange).await? } else { Vec::new() };
+        let now = store.log_start(exchange).await?;
+        if now == start {
+            return Ok((start, floors));
+        }
+        start = now;
+    }
 }
 
 #[async_trait]
@@ -265,7 +290,8 @@ pub trait EventLogStore: Send + Sync {
     /// connector may keep more, e.g. whole segments) and returns the new
     /// first offset of the log. Aggregate versions of deleted events stay
     /// known, so the version guard never reuses a version. Reads below the
-    /// log start skip to it (deleted on purpose, not lost).
+    /// log start skip to it (deleted on purpose, not lost). `before` may be
+    /// one past the head: the log is then empty and offsets keep counting.
     async fn truncate_before(&self, _exchange: &str, _before: u64) -> Result<u64, StorageError> {
         Err(StorageError::Unsupported("retention is not supported by this connector".into()))
     }
@@ -281,7 +307,8 @@ pub trait EventLogStore: Send + Sync {
     /// version each aggregate reached in events no longer stored (retention
     /// or `reset_log`). Backups and Raft snapshots carry them so a log
     /// restored from `log_start > 1` still rejects reused versions and
-    /// accepts the next ones.
+    /// accepts the next ones. Never answers with versions of a truncation
+    /// whose new `log_start` is not visible yet (see [`start_and_floors`]).
     async fn retired_versions(&self, _exchange: &str) -> Result<Vec<(String, u64)>, StorageError> {
         Ok(vec![])
     }
@@ -296,15 +323,40 @@ pub trait EventLogStore: Send + Sync {
         Err(StorageError::Unsupported("seed_versions is not supported by this connector".into()))
     }
 
+    /// Returns once a read of this store sees every write that was confirmed
+    /// before the call, or fails if that cannot be known. A replicated store
+    /// asks a quorum, and answers with the log index that covers those writes.
+    async fn confirm_reads(&self) -> Result<u64, StorageError> {
+        Ok(0)
+    }
+
     /// First offset still stored (1 until retention deletes something).
     async fn log_start(&self, _exchange: &str) -> Result<u64, StorageError> {
         Ok(1)
     }
 
     /// `(first offset, last offset, bytes)` of each stored unit (segment),
-    /// oldest first — used by size-based retention. Empty if unknown.
+    /// oldest first. Empty if the connector has no such units.
     async fn segment_sizes(&self, _exchange: &str) -> Result<Vec<(u64, u64, u64)>, StorageError> {
         Ok(vec![])
+    }
+
+    /// Size-based retention: the first offset to keep so that the log fits
+    /// in `max` bytes, or the log start if it already does. The newest unit
+    /// (segment or event) stays, whatever its size. The search stops at
+    /// `until`, past which the caller will not delete anyway.
+    async fn first_within_size(&self, exchange: &str, max: u64, until: u64) -> Result<u64, StorageError> {
+        let sizes = self.segment_sizes(exchange).await?;
+        let mut total: u64 = sizes.iter().map(|(_, _, b)| b).sum();
+        let mut keep = self.log_start(exchange).await?;
+        for (_, last, b) in sizes.iter().take(sizes.len().saturating_sub(1)) {
+            if total <= max || keep >= until {
+                break;
+            }
+            total -= b;
+            keep = keep.max(last + 1);
+        }
+        Ok(keep)
     }
 
     /// Physical integrity of the exchange's log (`None` = not tracked by

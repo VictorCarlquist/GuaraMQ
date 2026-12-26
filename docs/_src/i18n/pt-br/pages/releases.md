@@ -1,4 +1,4 @@
-<!-- source: 8e1971ab37d7 -->
+<!-- source: 24fe85ddf529 -->
 # Releases e atualizações {#releases-and-upgrades}
 
 Toda release do GuaraMQ é automatizada a partir de uma tag git. Enviar `vX.Y.Z` dispara o pipeline de CI para executar a suíte de testes, compilar imagens multiarquitetura (`amd64` e `arm64`), fazer a varredura de vulnerabilidades, assinar os artefatos e publicar o GitHub Release. Nenhuma release é gerada manualmente em um notebook.
@@ -8,19 +8,19 @@ Toda release do GuaraMQ é automatizada a partir de uma tag git. Enviar `vX.Y.Z`
 As imagens de contêiner são publicadas no GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/victorcarlquist/guaramq:0.2.0
+docker pull ghcr.io/victorcarlquist/guaramq:0.3.1
 ```
 
 | Tag | Aponta para | Muda? |
 |---|---|---|
-| `0.2.1` | Exatamente aquela release | Nunca |
-| `0.2` | A versão `0.2.x` mais recente | Sim, a cada patch |
+| `0.3.1` | Exatamente aquela release | Nunca |
+| `0.3` | A versão `0.3.x` mais recente | Sim, a cada patch |
 | `latest` | A release estável mais recente | Sim |
-| `0.3.0-rc.1` | Uma release candidate | Nunca; não move `0.2` nem `latest` |
+| `0.3.0-rc.1` | Uma release candidate | Nunca; não move `0.3` nem `latest` |
 | `edge` | O último commit na `main` | Sim, a cada merge |
 | `sha-3f76433` | Um commit específico na `main` | Nunca |
 
-Em produção, fixe sempre a versão completa (`0.2.1`) ou, melhor ainda, o digest imutável (`ghcr.io/victorcarlquist/guaramq@sha256:...`). Deixe `latest` e `edge` apenas para desenvolvimento local.
+Em produção, fixe sempre a versão completa (`0.3.1`) ou, melhor ainda, o digest imutável (`ghcr.io/victorcarlquist/guaramq@sha256:...`). Deixe `latest` e `edge` apenas para desenvolvimento local.
 
 !!! note "Nota"
     Não existe uma tag flutuante `0` enquanto o GuaraMQ estiver na série `0.x`, pois versões *minor* durante a fase `0.x` podem introduzir mudanças incompatíveis.
@@ -41,7 +41,7 @@ Antes de publicar uma nova versão, o pipeline valida:
 As imagens são assinadas com o [cosign](https://docs.sigstore.dev/) no modo *keyless*. Em vez de depender de uma chave estática que poderia vazar, a assinatura comprova criptograficamente que a imagem foi compilada pelo workflow oficial deste repositório a partir da tag correspondente:
 
 ```bash
-cosign verify ghcr.io/victorcarlquist/guaramq:0.2.0 \
+cosign verify ghcr.io/victorcarlquist/guaramq:0.3.1 \
   --certificate-identity-regexp '^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -49,7 +49,7 @@ cosign verify ghcr.io/victorcarlquist/guaramq:0.2.0 \
 Cada imagem também inclui um SBOM e um atestado de proveniência de build:
 
 ```bash
-docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.2.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.3.1 --format '{{ json .SBOM }}'
 ```
 
 ## Versionamento e compatibilidade {#versions}
@@ -58,7 +58,7 @@ O GuaraMQ segue o [SemVer](https://semver.org). Para um message broker, compatib
 
 | Tipo de release | Dados em disco | Protocolo do cluster | Atualização *rolling* |
 |---|---|---|---|
-| Patch (`0.2.0` → `0.2.1`) | Sem alterações | Sem alterações | Sim |
+| Patch (`0.2.0` → `0.3.1`) | Sem alterações | Sem alterações | Sim |
 | Minor, enquanto `0.x` (`0.2` → `0.3`) | Pode mudar; lê a minor anterior | Pode mudar | Verifique as notas da release |
 | Major, a partir de `1.0` | Pode exigir migração | Pode mudar | Siga os passos nas notas da release |
 
@@ -79,12 +79,13 @@ Se as notas da release indicarem que a atualização não suporta modo *rolling*
 
 ## Correções de segurança {#security-fixes}
 
-As imagens base e os crates Rust são atualizados semanalmente pelo Dependabot, e cada merge na `main` publica uma nova imagem `edge`. Quando um alerta de segurança afeta o GuaraMQ, a correção sai em uma nova versão patch. Tags já publicadas nunca são recompiladas ou sobrescritas — `0.2.1` sempre corresponde exatamente aos mesmos bytes.
+As imagens base e os crates Rust são atualizados semanalmente pelo Dependabot, e cada merge na `main` publica uma nova imagem `edge`. Quando um alerta de segurança afeta o GuaraMQ, a correção sai em uma nova versão patch. Tags já publicadas nunca são recompiladas ou sobrescritas — `0.3.1` sempre corresponde exatamente aos mesmos bytes.
 
 ## Publicando uma release (mantenedores) {#cutting-a-release-maintainers}
 
 ```bash
-# 1. Atualize a versão no Cargo.toml e faça o merge na main
+# 1. Atualize a versão no Cargo.toml e, numa minor ou major, escreva as notas em
+#    .github/release-notes/X.Y.Z.md (a atualização é nó a nó?); faça o merge na main
 # 2. Crie a tag no commit de merge e envie a tag
 git switch main && git pull
 git tag -s v0.2.0 -m "GuaraMQ 0.2.0"

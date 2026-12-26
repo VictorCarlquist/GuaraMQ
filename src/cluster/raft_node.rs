@@ -471,8 +471,11 @@ impl RaftNetworkV2<TypeConfig> for NetClient {
         S: futures::Stream<Item = AppendEntriesRequest<TypeConfig>> + Send + Unpin + 'static,
     {
         Box::pin(async move {
+            // The ttl is the heartbeat interval: too short for a batch of a
+            // follower that is behind (see `raft_pipeline`).
             let ttl = option.hard_ttl();
-            match tokio::time::timeout(ttl, self.open_pipe()).await {
+            let stall = ttl.max(raft_pipeline::STALL);
+            match tokio::time::timeout(ttl.max(raft_pipeline::OPEN_TIMEOUT), self.open_pipe()).await {
                 Ok(Ok(Some(pipe))) => {
                     let route = Route {
                         me: self.me,
@@ -481,11 +484,11 @@ impl RaftNetworkV2<TypeConfig> for NetClient {
                         blocked: self.blocked.clone(),
                         window: self.window,
                     };
-                    Ok(raft_pipeline::stream(&mut self.pipe, pipe, input, route, ttl))
+                    Ok(raft_pipeline::stream(&mut self.pipe, pipe, input, route, stall))
                 }
                 Ok(Ok(None)) => {
                     raft_pipeline::count_sequential();
-                    stream_append_sequential(self, input, option).await
+                    stream_append_sequential(self, input, RPCOption::new(stall)).await
                 }
                 Ok(Err(e)) => Err(unreachable(&e)),
                 Err(_) => Err(unreachable(&NetErr("raft append stream: connect timeout".into()))),
@@ -722,14 +725,9 @@ pub async fn serve_groups(
                         }
                         let store = stores.read().unwrap().get(group).map(|s| s.events.clone());
                         let result: Result<(u64, Vec<(String, u64)>), String> = match store {
-                            // Floors first: retention records them before it
-                            // moves the start, so a racing read errs on the
-                            // low side of the start (see catch_up).
-                            Some(st) => match st.retired_versions(exchange).await {
-                                Ok(floors) => st.log_start(exchange).await.map(|start| (start, floors)),
-                                Err(e) => Err(e),
-                            }
-                            .map_err(|e| e.to_string()),
+                            Some(st) => crate::storage::traits::start_and_floors(&*st, exchange)
+                                .await
+                                .map_err(|e| e.to_string()),
                             None => Err(format!("unknown raft group {group}")),
                         };
                         let Ok(out) = postcard::to_stdvec(&result) else { return };

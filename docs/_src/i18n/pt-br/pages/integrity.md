@@ -1,4 +1,4 @@
-<!-- source: d77c9badb84e -->
+<!-- source: 8c59c0e8986d -->
 # Integridade do log {#log-integrity}
 
 Discos falham, arquivos podem ser apagados por engano e até buckets no S3 podem perder um objeto. Em vez de ignorar silenciosamente o problema — ou se recusar a iniciar o broker inteiro —, o GuaraMQ identifica exatamente o que está faltando, protege a integridade das versões quando necessário e continua atendendo tudo o que ainda está íntegro.
@@ -19,6 +19,7 @@ Ao iniciar e detectar um arquivo ausente ou corrompido, o comportamento do broke
 | Cópia local de um segmento do S3 perdida | Recriada automaticamente a partir do objeto no S3 |
 | Segmento perdido, resumo presente | `degraded`: as versões dos agregados são preservadas pelo resumo e as escritas continuam; leituras dentro da lacuna retornam `DATA_LOSS` |
 | Segmento e resumo perdidos | `degraded` se o índice de agregados cobrir a lacuna; caso contrário, `writes_blocked` até que um operador decida |
+| Objeto ausente no bucket | Detectado quando o segmento é lido: `degraded`, com `object_missing` no relatório; os eventos dele são pulados e o restante é entregue |
 
 O estado `writes_blocked` existe para garantir a monotonicidade das versões por agregado: sem o registro das versões dos eventos ausentes, o broker não pode assegurar que uma nova publicação não vá reutilizar uma versão anterior. Em vez de arriscar, ele interrompe as escritas nessa exchange até que um operador intervenha.
 
@@ -38,6 +39,6 @@ Essa decisão é gravada em `lost_ranges.json` e persiste entre reinicializaçõ
 
 ## Em um cluster {#in-a-cluster}
 
-Em um cluster Raft ou Multi-Raft, uma réplica com uma lacuna no log não precisa dessa intervenção manual: ela solicita sua remoção do grupo, limpa a cópia local danificada e retorna ao cluster baixando um snapshot íntegro dos demais nós (veja [Membros e ressincronização](membership.html)).
+Em um cluster Raft ou Multi-Raft, uma réplica com uma lacuna no log não precisa dessa intervenção manual: ela solicita sua remoção do grupo, limpa a cópia local danificada e retorna ao cluster baixando um snapshot íntegro dos demais nós (veja [Membros e ressincronização](membership.html)). Um objeto ausente no S3 não dispara isso: com um bucket errado na configuração, todas as réplicas se apagariam.
 
 Você pode monitorar a integridade do armazenamento no Prometheus pelas métricas `broker_exchange_lost_ranges`, `broker_exchange_writes_blocked` e `broker_exchange_summaries_pending`.

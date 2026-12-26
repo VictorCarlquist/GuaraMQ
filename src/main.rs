@@ -1026,9 +1026,13 @@ fn tiering_config(
     )?;
     // S3 being down must not stop the broker: tiering just keeps every
     // segment locally until uploads can be verified again.
-    if let Err(e) = guaramq::storage::s3::S3Client::new(s3.clone()).ensure_bucket() {
-        tracing::warn!(bucket = %cfg.s3_bucket, error = %e, "S3 unavailable; tiering will retry");
-    }
+    // Checked in the background, so that a silent S3 does not delay the ports.
+    let (check, bucket) = (s3.clone(), cfg.s3_bucket.clone());
+    std::thread::spawn(move || {
+        if let Err(e) = guaramq::storage::s3::S3Client::new(check).ensure_bucket() {
+            tracing::warn!(%bucket, error = %e, "S3 bucket not checked; uploads will try anyway");
+        }
+    });
     Ok(Some(guaramq::storage::connectors::fs_log::TieringConfig {
         s3,
         keep_local: cfg.tiering_keep_local_segments,

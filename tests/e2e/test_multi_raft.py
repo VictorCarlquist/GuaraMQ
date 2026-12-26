@@ -12,6 +12,7 @@ import signal
 import threading
 import time
 import uuid
+from urllib.parse import quote
 
 import pika
 import pytest
@@ -24,8 +25,8 @@ GROUPS = 3
 
 
 class MultiCluster(RaftCluster):
-    def __init__(self, n=3, groups=GROUPS, extra=()):
-        super().__init__(n, extra=("--raft-groups", str(groups), *extra))
+    def __init__(self, n=3, groups=GROUPS, extra=(), binary=None):
+        super().__init__(n, extra=("--raft-groups", str(groups), *extra), binary=binary)
         self.groups = groups
 
     def info(self, node):
@@ -595,3 +596,76 @@ def test_appends_are_pipelined_across_a_slow_network():
         conn.close()
     finally:
         c.close()
+
+
+def test_aggregates_are_read_from_any_node(multi3):
+    """#137: with the answer of the leader of the exchange's group."""
+    multi3.leaders()
+    conn = connect_retry(multi3.nodes[0])
+    ch = conn.channel()
+    ch.confirm_delivery()
+    for group in range(GROUPS):
+        x = f"{{{multi3.tag_for(multi3.nodes[0], group)}}}.agg"
+        url = f"/admin/exchanges/{quote(x)}/aggregates/{quote('order/1 é', safe='')}"
+        ch.exchange_declare(x, "direct", durable=True, arguments={"x-partitions": 3} if group == 0 else {})
+        for v in range(5):
+            publish(ch, x, "k", b'{"n": %d}' % v, agg="order/1 é", expected=v)
+            # Right after the confirm, wherever it is asked.
+            for n in multi3.nodes:
+                status, body = n.http(url)
+                assert status == 200 and [e["version"] for e in body["events"]] == list(range(1, v + 2)), body
+        for i, n in enumerate(multi3.nodes, 1):
+            status, body = n.http(url + "/snapshot", "PUT", {"version": i, "payload": {"sum": i}})
+            assert (status, body.get("version")) == (200, i), body
+            for reader in multi3.nodes:
+                status, body = reader.http(url)
+                assert body["snapshot"] == {"version": i, "content_type": "application/json", "payload": {"sum": i}}
+                assert [e["version"] for e in body["events"]] == list(range(i + 1, 6))
+                assert len(reader.http(url + "?from_version=2&limit=2")[1]["events"]) == 2
+            assert n.http(url + "/snapshot", "PUT", {"version": 9, "payload": "x"})[0] == 400
+            assert n.http(f"/admin/exchanges/{quote(x)}/aggregates/none")[1]["events"] == []
+            status, body = n.http(f"/admin/exchanges/{quote(x)}.missing/aggregates/a")
+            assert status == 404 and "error" in body
+    conn.close()
+
+
+def test_the_log_is_read_up_to_date_from_any_node(multi3):
+    """#138: also right after a node was cut off, and never from a node that
+    cannot know, unless the caller accepts that."""
+    leader = multi3.leaders()[0]
+    follower = next(n for n in multi3.nodes if n is not leader)
+    x = f"{{{multi3.tag_for(leader, 0)}}}.fresh"
+    url = f"/admin/exchanges/{quote(x)}/events"
+    conn = connect_retry(leader)
+    ch = conn.channel()
+    ch.confirm_delivery()
+    ch.exchange_declare(x, "direct", durable=True)
+    others = [n for n in multi3.nodes if n is not follower]
+
+    def cut_off(cut):
+        chaos_group(follower, [n.raft_id for n in others] if cut else [], [0] if cut else None)
+        for n in others:
+            chaos_group(n, [follower.raft_id] if cut else [], [0] if cut else None)
+
+    sent = 0
+    for _ in range(3):
+        for _ in range(20):
+            publish(ch, x, "k", b"e", agg="a", expected=sent)
+            sent += 1
+            for n in multi3.nodes:
+                status, body = n.http(url + "?aggregate=a&limit=500")
+                assert status == 200 and len(body["events"]) == sent, (n.raft_id, sent, body)
+                assert n.http(f"{url}/{sent}")[0] == 200
+        cut = sent
+        cut_off(True)
+        for _ in range(100):
+            publish(ch, x, "k", b"e", agg="a", expected=sent)
+            sent += 1
+        status, body = follower.http(url + "?stale=true")
+        assert status == 200 and cut <= body["head"] < sent, body
+        cut_off(False)
+        end = time.time() + 20
+        while (r := follower.http(url))[0] != 200 and time.time() < end:
+            assert r[0] == 503, r
+        assert r[1]["head"] == sent
+    conn.close()

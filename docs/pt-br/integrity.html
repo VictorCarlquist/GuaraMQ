@@ -87,6 +87,10 @@
 <td>Segmento e resumo perdidos</td>
 <td><code>degraded</code> se o índice de agregados cobrir a lacuna; caso contrário, <code>writes_blocked</code> até que um operador decida</td>
 </tr>
+<tr>
+<td>Objeto ausente no bucket</td>
+<td>Detectado quando o segmento é lido: <code>degraded</code>, com <code>object_missing</code> no relatório; os eventos dele são pulados e o restante é entregue</td>
+</tr>
 </tbody>
 </table>
 <p>O estado <code>writes_blocked</code> existe para garantir a monotonicidade das versões por agregado: sem o registro das versões dos eventos ausentes, o broker não pode assegurar que uma nova publicação não vá reutilizar uma versão anterior. Em vez de arriscar, ele interrompe as escritas nessa exchange até que um operador intervenha.</p>
@@ -102,7 +106,7 @@ curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </spa
 </ul>
 <p>Essa decisão é gravada em <code>lost_ranges.json</code> e persiste entre reinicializações. Filas cujo cursor esteja posicionado dentro de uma lacuna registram um erro no log e pulam os eventos ausentes, evitando travar a inicialização ou o restante das entregas.</p>
 <h2 id="in-a-cluster">Em um cluster<a class="anchor" href="#in-a-cluster" title="Permanent link">#</a></h2>
-<p>Em um cluster Raft ou Multi-Raft, uma réplica com uma lacuna no log não precisa dessa intervenção manual: ela solicita sua remoção do grupo, limpa a cópia local danificada e retorna ao cluster baixando um snapshot íntegro dos demais nós (veja <a href="membership.html">Membros e ressincronização</a>).</p>
+<p>Em um cluster Raft ou Multi-Raft, uma réplica com uma lacuna no log não precisa dessa intervenção manual: ela solicita sua remoção do grupo, limpa a cópia local danificada e retorna ao cluster baixando um snapshot íntegro dos demais nós (veja <a href="membership.html">Membros e ressincronização</a>). Um objeto ausente no S3 não dispara isso: com um bucket errado na configuração, todas as réplicas se apagariam.</p>
 <p>Você pode monitorar a integridade do armazenamento no Prometheus pelas métricas <code>broker_exchange_lost_ranges</code>, <code>broker_exchange_writes_blocked</code> e <code>broker_exchange_summaries_pending</code>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/integrity.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="backup.html"><span>Anterior</span>Backup e restauração</a><a class="next" href="kubernetes.html"><span>Próxima</span>Kubernetes</a></nav>

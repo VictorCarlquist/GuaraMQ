@@ -106,7 +106,7 @@
 <p>The queue receives every matching event starting from offset 1, in order, and then seamlessly transitions to live events.</p>
 <p>Replays read from the log in the background on the dedicated historical read lane: at most <code>--io-historical-reads</code> historical reads execute concurrently across the broker regardless of how many queues are replaying, so publishing and live deliveries keep their pace (see <a href="storage.html#writes-live-reads-and-history">Writes, live reads and history</a>). You can also cap replay bandwidth with <code>--replay-io-limit-mbps</code>.</p>
 <p>When multiple replays run at once, they share the historical lane on a first-come, first-served basis: each individual replay runs slower, while the write path stays unaffected. Watch <code>broker_storage_reads_waiting{lane="historical"}</code> to monitor queued historical reads.</p>
-<p>Note that replaying into a queue that has already consumed part of that history will redeliver those events: a queue tracks only what is still pending, not a full history of previously acknowledged events.</p>
+<p>Note that replaying into a queue that has already consumed part of that history will redeliver those events: a queue tracks only what is still pending, not a full history of previously acknowledged events. The replay keeps its own progress, so after a restart or a change of leader it resumes where it was.</p>
 <h2 id="memory">Memory<a class="anchor" href="#memory" title="Permanent link">#</a></h2>
 <p>Because payloads remain in the exchange log, a queue only keeps a pointer in RAM for each pending event — a few hundred bytes per message — and even those pointers are bounded by <code>--queue-resident-limit</code> (default <code>100000</code> pointers per queue):</p>
 <ul>

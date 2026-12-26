@@ -707,6 +707,13 @@ impl BrokerApi for Arc<Router> {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             let mut found = store.read_many(&first.exchange, &offsets).await;
+            // Deleted by retention: waiting would not bring it.
+            if matches!(found.first(), Some(Ok(None)))
+                && store.log_start(&first.exchange).await.is_ok_and(|start| offsets[0] < start)
+            {
+                found.truncate(1);
+                return found;
+            }
             match found.iter().position(|r| matches!(r, Ok(None))) {
                 None => return found,
                 // Hand back what is there; the next call waits for the rest.
@@ -775,5 +782,9 @@ impl EventLogStore for RoutedStore {
 
     async fn latest_global_offset(&self, exchange: &str) -> Result<u64, StorageError> {
         self.of(exchange).latest_global_offset(exchange).await
+    }
+
+    async fn log_start(&self, exchange: &str) -> Result<u64, StorageError> {
+        self.of(exchange).log_start(exchange).await
     }
 }

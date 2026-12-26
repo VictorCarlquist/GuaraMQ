@@ -407,6 +407,15 @@ pub enum AdminOp {
         start: crate::core::broker::StartAt,
     },
     DeleteConsumerGroup { group: String, exchange: String },
+    /// Runtime arguments of an exchange; answers with the resulting ones.
+    ConfigureExchange { exchange: String, changes: crate::core::value::HeaderMap },
+    /// Metrics of every queue of the group.
+    Queues,
+    /// Latest snapshot of an aggregate and the events after it.
+    ReadAggregate { exchange: String, aggregate: String, from_version: Option<u64>, limit: usize },
+    SaveSnapshot { exchange: String, aggregate: String, snapshot: crate::storage::traits::AggregateSnapshot },
+    /// Log index that covers every write confirmed so far.
+    ReadIndex,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -438,6 +447,29 @@ impl AdminOp {
             AdminOp::DeleteConsumerGroup { group, exchange } => {
                 b.delete_group(&group, &exchange).await?;
                 AdminResult::Count(1)
+            }
+            AdminOp::ConfigureExchange { exchange, changes } => {
+                let def = b.configure_exchange(&exchange, changes).await?;
+                AdminResult::Json(crate::admin::http::configured_json(&def).to_string())
+            }
+            AdminOp::ReadIndex => AdminResult::Count(b.confirm_reads().await?),
+            AdminOp::Queues => AdminResult::Json(serde_json::to_string(&b.all_queue_metrics()).unwrap_or_default()),
+            AdminOp::ReadAggregate { exchange, aggregate, from_version, limit } => {
+                let v = crate::admin::http::aggregate_json(b, &exchange, &aggregate, from_version, limit).await?;
+                let text = v.to_string();
+                // One frame carries it, on a connection that others share.
+                if text.len() > MAX_BUS_FRAME / 2 {
+                    return Err(CoreError::PreconditionFailed(format!(
+                        "aggregate {aggregate}: the answer has {} MiB; ask for fewer events with `limit`",
+                        text.len() >> 20
+                    )));
+                }
+                AdminResult::Json(text)
+            }
+            AdminOp::SaveSnapshot { exchange, aggregate, snapshot } => {
+                let version = snapshot.version;
+                b.save_snapshot(&exchange, &aggregate, snapshot).await?;
+                AdminResult::Json(crate::admin::http::snapshot_json(&exchange, &aggregate, version).to_string())
             }
         })
     }
@@ -529,13 +561,15 @@ async fn write_msg<T: Serialize>(w: &mut tokio::net::tcp::OwnedWriteHalf, m: &T)
     w.write_all(&bytes).await
 }
 
+const MAX_BUS_FRAME: usize = 256 * 1024 * 1024;
+
 async fn read_msg<T: for<'de> Deserialize<'de>>(
     r: &mut tokio::net::tcp::OwnedReadHalf,
 ) -> std::io::Result<T> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len).await?;
     let n = u32::from_be_bytes(len) as usize;
-    if n > 256 * 1024 * 1024 {
+    if n > MAX_BUS_FRAME {
         return Err(std::io::Error::other("bus frame too large"));
     }
     let mut buf = vec![0u8; n];
@@ -663,6 +697,7 @@ pub async fn serve(from: NodeId, stream: TcpStream, slots: Vec<Arc<GroupSlot>>) 
                     }
                     // Deliveries flow back with their event (read from this
                     // leader's applied log).
+                    let reader: crate::core::api::BrokerRef = Arc::new(b.clone());
                     let mut pending = Vec::new();
                     while rx.recv_many(&mut pending, DELIVERY_BATCH).await > 0 {
                         while !pending.is_empty() {
@@ -675,15 +710,14 @@ pub async fn serve(from: NodeId, stream: TcpStream, slots: Vec<Arc<GroupSlot>>) 
                                 let _ = out.send(msg).await;
                                 return;
                             }
-                            let events = crate::core::BrokerApi::read_events(&b, &batch).await;
-                            let mut batch = batch.into_iter();
-                            for (event, delivery) in events.into_iter().zip(batch.by_ref()) {
+                            let (read, rest) = crate::core::api::read_deliveries(&reader, batch).await;
+                            for (delivery, event) in read {
                                 let event = event.ok().flatten();
                                 if out.send(BusMsg::Deliver { sub, delivery, event }).await.is_err() {
                                     return;
                                 }
                             }
-                            pending.splice(0..0, batch.map(OutboundEvent::Deliver));
+                            pending.splice(0..0, rest.into_iter().map(OutboundEvent::Deliver));
                         }
                     }
                 });

@@ -7,6 +7,7 @@
 pub mod composite;
 pub mod embedded_kv;
 pub mod fs_log;
+mod log_size;
 pub mod postgres;
 
 /// Validates the `x-storage-backend` value declared on the exchange.

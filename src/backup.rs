@@ -35,6 +35,7 @@
 //! Aggregate snapshots (`save_snapshot`) are a cache rebuilt from events
 //! and are not part of the backup.
 
+use crate::queue::replay::{ReplayKey, UnboundKey};
 use crate::core::broker::{exchange_options, partition_count};
 use crate::storage::traits::{
     EventLogStore, NewEvent, QueueRecoveredState, QueueStateStore, StorageError, StoredEvent,
@@ -384,6 +385,12 @@ async fn backup_exchange(
                     continue 'attempt; // retention raced the start of a full export
                 }
                 Some(e) => return Err(format!("{name}: esperado offset {next}, lido {}", e.global_offset)),
+                // The same race, with nothing left in the log.
+                None if full && cur.chunks.is_empty() && buf.is_empty()
+                    && ev.log_start(name).await.map_err(err(name))? > next =>
+                {
+                    continue 'attempt;
+                }
                 None => return Err(format!("{name}: offset {next} ausente (head {head})")),
             }
             for e in page.into_iter().take_while(|e| e.global_offset <= head) {
@@ -467,11 +474,36 @@ fn to_new(e: StoredEvent) -> NewEvent {
     }
 }
 
+/// Ends the replays at the restored heads: the events that will be appended
+/// past them were not replayed.
+fn clamp_replays(st: &mut QueueRecoveredState, heads: &HashMap<String, u64>) {
+    let clamp = |name: String| -> Option<String> {
+        if let Some(mut k) = UnboundKey::parse(&name) {
+            k.to = k.to.min(heads.get(&k.exchange).copied()?);
+            return (k.from <= k.to).then(|| k.to_string());
+        }
+        let Some(mut k) = ReplayKey::parse(&name) else { return Some(name) };
+        let head = heads.get(&k.exchange).copied()?;
+        if k.is_restart() {
+            return Some(name);
+        }
+        k.to = k.to.min(head);
+        (k.from <= k.to).then(|| k.to_string())
+    };
+    st.ack_cursors =
+        std::mem::take(&mut st.ack_cursors).into_iter().filter_map(|((x, a), o)| Some(((clamp(x)?, a), o))).collect();
+    st.checkpoints = std::mem::take(&mut st.checkpoints).into_iter().filter_map(|(x, o)| Some((clamp(x)?, o))).collect();
+}
+
 /// Clamps a queue state to the restored heads (point-in-time restore):
 /// nothing may reference an offset that no longer exists, or new events
 /// appended at those offsets would be skipped.
 fn clamp_state(mut st: QueueRecoveredState, heads: &HashMap<String, u64>) -> QueueRecoveredState {
-    let head = |ex: &str| heads.get(ex).copied();
+    clamp_replays(&mut st, heads);
+    let head = |ex: &str| match crate::queue::replay::reserved(ex) {
+        Some((_, x)) => heads.get(&x).copied(),
+        None => heads.get(ex).copied(),
+    };
     st.ack_cursors = st
         .ack_cursors
         .into_iter()
@@ -837,6 +869,30 @@ mod tests {
             out.extend(page);
         }
         out
+    }
+
+    #[test]
+    fn a_restored_replay_ends_at_the_restored_head() {
+        let key = |from, to| ReplayKey { id: 1, from, to, binding: 7, exchange: "ex".into() }.to_string();
+        let mut st = QueueRecoveredState::default();
+        st.checkpoints.insert(key(3, 50), 45);
+        st.checkpoints.insert(key(30, 50), 30);
+        st.ack_cursors.insert((key(3, 50), "a".into()), 48);
+        let st = clamp_state(st, &HashMap::from([("ex".to_string(), 20)]));
+        assert_eq!(st.checkpoints.keys().collect::<Vec<_>>(), vec![&key(3, 20)]);
+        // So does a removed binding.
+        let unbound = |to| {
+            let k = UnboundKey {
+                id: 2, from: 5, to, binding_key: "k".into(), arguments: Default::default(), exchange: "ex".into(),
+            };
+            k.to_string()
+        };
+        let mut other = QueueRecoveredState::default();
+        other.checkpoints.insert(unbound(50), 1);
+        let other = clamp_state(other, &HashMap::from([("ex".to_string(), 20)]));
+        assert_eq!(other.checkpoints, HashMap::from([(unbound(20), 1)]));
+        assert!(st.checkpoints[&key(3, 20)] <= 21);
+        assert!(st.ack_cursors.iter().all(|((x, _), o)| *x == key(3, 20) && *o <= 20));
     }
 
     #[tokio::test]

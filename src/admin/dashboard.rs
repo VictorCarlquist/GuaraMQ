@@ -66,6 +66,9 @@ pub trait DashboardBackend: Send + Sync + 'static {
     async fn physical(&self, exchange: &str) -> Result<Vec<String>, CoreError>;
     /// Physical log holding an aggregate's events.
     async fn physical_for_aggregate(&self, exchange: &str, aggregate: &str) -> Result<String, CoreError>;
+    /// Returns once `store` has every event of the exchange that was
+    /// confirmed before the call.
+    async fn confirm_reads(&self, exchange: &str) -> Result<(), CoreError>;
     /// Read access to the log of a physical exchange.
     fn store(&self, physical: &str) -> Arc<dyn EventLogStore>;
     async fn inspect(&self, queue: &str, limit: usize) -> Result<QueueInspection, CoreError>;
@@ -287,6 +290,9 @@ struct EventsQuery {
     q: Option<String>,
     /// Events examined per search request.
     scan: Option<usize>,
+    /// Answer with what this node has, without asking the leader.
+    #[serde(default)]
+    stale: bool,
 }
 
 /// First offset whose event was written at or after `ts` (binary search
@@ -322,6 +328,11 @@ fn matches(e: &StoredEvent, q: &str) -> bool {
 
 async fn events(State(b): State<Backend>, Path(x): Path<String>, Query(p): Query<EventsQuery>) -> Response {
     let limit = p.limit.unwrap_or(50).clamp(1, MAX_LIMIT);
+    if !p.stale
+        && let Err(e) = b.confirm_reads(&x).await
+    {
+        return err(e);
+    }
     let partitions = match b.physical(&x).await {
         Ok(v) => v,
         Err(e) => return err(e),
@@ -371,7 +382,9 @@ async fn events(State(b): State<Backend>, Path(x): Path<String>, Query(p): Query
     let mut scanned = 0usize;
     let mut lost: Option<(u64, u64)> = None;
     let (direction, next_cursor) = if let Some(start) = forward_from {
-        let mut cursor = start;
+        // From the log start on: with nothing left in the log, there is no
+        // next page to ask for.
+        let mut cursor = start.max(log_start);
         while out.len() < limit && cursor <= head && (q.is_none() || scanned < scan) {
             let want = if q.is_some() { 1024 } else { limit - out.len() };
             match store.read_from(&physical, cursor, want).await {
@@ -396,9 +409,9 @@ async fn events(State(b): State<Backend>, Path(x): Path<String>, Query(p): Query
     } else {
         // Newest first: walk back page by page from `before`.
         let mut before = p.before.unwrap_or(head + 1).min(head + 1);
-        while out.len() < limit && before > 1 && (q.is_none() || scanned < scan) {
+        while out.len() < limit && before > log_start && (q.is_none() || scanned < scan) {
             let step = if q.is_some() { 1024 } else { (limit - out.len()) as u64 };
-            let from = before.saturating_sub(step).max(1);
+            let from = before.saturating_sub(step).max(log_start);
             match store.read_from(&physical, from, (before - from) as usize).await {
                 Ok(page) => {
                     let mut page: Vec<StoredEvent> = page.into_iter().filter(|e| e.global_offset < before).collect();
@@ -418,7 +431,7 @@ async fn events(State(b): State<Backend>, Path(x): Path<String>, Query(p): Query
                 Err(e) => return storage_err(e),
             }
         }
-        ("backward", (before > 1).then_some(before))
+        ("backward", (before > log_start).then_some(before))
     };
     Json(json!({
         "exchange": x,
@@ -441,6 +454,8 @@ async fn events(State(b): State<Backend>, Path(x): Path<String>, Query(p): Query
 #[derive(Deserialize, Default)]
 struct DetailQuery {
     partition: Option<usize>,
+    #[serde(default)]
+    stale: bool,
 }
 
 async fn event_detail(
@@ -448,6 +463,11 @@ async fn event_detail(
     Path((x, offset)): Path<(String, u64)>,
     Query(p): Query<DetailQuery>,
 ) -> Response {
+    if !p.stale
+        && let Err(e) = b.confirm_reads(&x).await
+    {
+        return err(e);
+    }
     let partitions = match b.physical(&x).await {
         Ok(v) => v,
         Err(e) => return err(e),
@@ -617,6 +637,10 @@ impl DashboardBackend for BrokerBackend {
             return Err(CoreError::NotFound(format!("no exchange '{exchange}'")));
         }
         Ok(self.0.physical_for_aggregate(exchange, aggregate))
+    }
+
+    async fn confirm_reads(&self, _exchange: &str) -> Result<(), CoreError> {
+        self.0.confirm_reads().await.map(|_| ())
     }
 
     fn store(&self, _physical: &str) -> Arc<dyn EventLogStore> {

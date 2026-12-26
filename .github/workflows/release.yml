@@ -3,6 +3,7 @@
 #   2. runs the whole CI (lint, unit and e2e tests, advisories);
 #   3. builds, scans, publishes and signs the multi-arch image;
 #   4. creates the GitHub Release with the binaries and generated notes.
+#      .github/release-notes/X.Y.Z.md, if it exists, goes on top of them.
 # See docs/_src/pages/releases.md for the policy.
 name: Release
 
@@ -99,7 +100,10 @@ jobs:
       - name: Create the release
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/guaramq"
-          cat > notes.md <<EOF
+          # Written notes, if any; a release candidate uses those of its version.
+          written=".github/release-notes/${VERSION%%-*}.md"
+          if [ -f "$written" ]; then cat "$written" > notes.md; fi
+          cat >> notes.md <<EOF
           ## Image
 
           \`\`\`bash

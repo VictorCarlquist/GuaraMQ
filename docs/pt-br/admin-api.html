@@ -131,7 +131,7 @@
 <tbody>
 <tr>
 <td><code>GET /admin/exchanges/{x}/events</code></td>
-<td>Navega pelo log da exchange. Parâmetros de query: <code>from</code>, <code>before</code>, <code>at_ms</code>, <code>aggregate</code>, <code>q</code> (busca textual), <code>partition</code>, <code>limit</code>.</td>
+<td>Navega pelo log da exchange. Parâmetros de query: <code>from</code>, <code>before</code>, <code>at_ms</code>, <code>aggregate</code>, <code>q</code> (busca textual), <code>partition</code>, <code>limit</code>, <code>stale</code>.</td>
 </tr>
 <tr>
 <td><code>GET /admin/exchanges/{x}/events/{offset}</code></td>
@@ -159,6 +159,9 @@
 </tr>
 </tbody>
 </table>
+<h3 id="reads-in-a-cluster">Leituras em um cluster<a class="anchor" href="#reads-in-a-cluster" title="Permanent link">#</a></h3>
+<p>A leitura de eventos ou de um agregado mostra todo evento confirmado antes da requisição, em qualquer nó que responda. Para isso, o líder confirma com a maioria dos nós que ainda lidera, então cada leitura custa uma ida e volta entre nós e responde <code>503</code> enquanto não houver maioria. Com <code>--raft-replicas</code>, pergunte a um nó que tenha o grupo da exchange: os outros respondem <code>503</code> para <code>events</code>.</p>
+<p><code>stale=true</code>, nas duas rotas <code>events</code>, pula essa confirmação e responde com o que o nó tem, que pode estar atrasado. O console usa essa opção, por isso continua funcionando sem maioria.</p>
 <h3 id="aggregate-snapshots">Snapshots de agregado<a class="anchor" href="#aggregate-snapshots" title="Permanent link">#</a></h3>
 <p>Um snapshot representa o estado de um agregado em uma determinada versão, calculado pela sua aplicação. O GuaraMQ apenas armazena esse ponto de partida para que leituras futuras retomem a partir dele em vez de reprocessar desde o primeiro evento.</p>
 <p>Para salvar um snapshot:</p>
@@ -201,6 +204,8 @@
 <li>Sem <code>from_version</code>, a resposta traz o snapshot mais recente (ou <code>null</code> se não houver) seguido dos eventos gravados depois dele.</li>
 <li>Com <code>from_version</code>, o snapshot é ignorado (<code>null</code>) e os eventos começam naquela versão — usar <code>from_version=1</code> reconstrói o agregado desde o início.</li>
 <li><code>limit</code>: máximo de eventos por chamada (<code>1000</code> por padrão, até <code>100000</code>). Para ler o restante, faça uma nova requisição com <code>from_version</code> igual à última versão retornada + 1.</li>
+<li>Em um cluster Raft ou Multi-Raft, qualquer nó responde: a leitura e o snapshot vão para o líder (no Multi-Raft, o líder do grupo da exchange).</li>
+<li>Uma exchange que não existe retorna <code>404</code>. Um agregado sem eventos retorna <code>200</code> com uma lista vazia.</li>
 <li>Os payloads são retornados como JSON quando o content type é JSON, como string quando forem texto UTF-8 válido e como <code>{"hex": "..."}</code> nos demais casos.</li>
 </ul>
 <h2 id="queues">Filas<a class="anchor" href="#queues" title="Permanent link">#</a></h2>
@@ -318,7 +323,7 @@
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/admin-api.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="arguments.html"><span>Anterior</span>Argumentos e headers</a><span></span></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#health-and-metrics">Saúde e métricas</a></li><li><a href="#topology-and-stats">Topologia e estatísticas</a></li><li><a href="#exchanges-and-events">Exchanges e eventos</a></li><li class="sub"><a href="#aggregate-snapshots">Snapshots de agregado</a></li><li><a href="#queues">Filas</a></li><li><a href="#consumer-groups">Grupos de consumidores</a></li><li><a href="#backups">Backups</a></li><li><a href="#cluster">Cluster</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#health-and-metrics">Saúde e métricas</a></li><li><a href="#topology-and-stats">Topologia e estatísticas</a></li><li><a href="#exchanges-and-events">Exchanges e eventos</a></li><li class="sub"><a href="#reads-in-a-cluster">Leituras em um cluster</a></li><li class="sub"><a href="#aggregate-snapshots">Snapshots de agregado</a></li><li><a href="#queues">Filas</a></li><li><a href="#consumer-groups">Grupos de consumidores</a></li><li><a href="#backups">Backups</a></li><li><a href="#cluster">Cluster</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

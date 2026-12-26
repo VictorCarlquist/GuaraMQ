@@ -1,4 +1,4 @@
-<!-- source: 1c735b0155b7 -->
+<!-- source: bac51a56ff06 -->
 # Exchanges são logs {#exchanges-are-logs}
 
 No RabbitMQ, uma exchange é um roteador sem estado: ela decide para onde a mensagem deve ir e a descarta logo em seguida. No GuaraMQ, a exchange **é dona dos dados**. Toda exchange (`direct`, `fanout`, `topic` ou `headers`) possui um log *append-only*, e esse log é a fonte única da verdade para os eventos.
@@ -17,7 +17,7 @@ Com isso, quando o seu `basic.publish` é confirmado, o evento já está persist
 
 ## Declarando {#declaring}
 
-Toda exchange no GuaraMQ é durável. Como ela armazena os eventos para os quais as filas apontam, nunca é removida em uma reinicialização nem quando seu último binding é excluído. Por compatibilidade com clientes AMQP que enviam essas flags por padrão, `durable=false` e `auto_delete=true` são aceitos e ignorados. Para remover uma exchange, use `exchange.delete` explicitamente.
+Toda exchange no GuaraMQ é durável. Como ela armazena os eventos para os quais as filas apontam, nunca é removida em uma reinicialização nem quando seu último binding é excluído. Por compatibilidade com clientes AMQP que enviam essas flags por padrão, `durable=false` e `auto_delete=true` são aceitos e ignorados. Para remover uma exchange, use `exchange.delete` explicitamente. Isso também apaga os eventos dela, inclusive os que ainda estão pendentes em filas. Se você a declarar de novo com o mesmo nome, ela será uma exchange nova: os offsets começam em 1 e é preciso refazer o binding das filas.
 
 Redeclarações de uma exchange já existente não têm efeito (*no-op*) quando o tipo e os argumentos coincidem com a definição atual. Se o tipo ou algum argumento divergir — por exemplo, um `x-partitions` ou `x-storage-backend` diferente ou ausente —, o broker recusa a operação com `PRECONDITION_FAILED` (406, `"inequivalent ..."`). Inteiros e booleanos são comparados por valor, independentemente da codificação AMQP usada pelo cliente.
 

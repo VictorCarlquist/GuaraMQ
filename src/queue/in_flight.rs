@@ -43,6 +43,9 @@ pub struct InFlightLock {
     pub offset: u64,
     pub dispatched_at: Instant,
     pub deadline: Instant,
+    /// Forced retention deleted the event while the consumer had it: it can
+    /// still be acknowledged, but never delivered again.
+    pub gone: bool,
 }
 
 #[derive(Default, Debug)]
@@ -71,6 +74,13 @@ impl InFlightTable {
         let agg = self.by_token.remove(&token)?;
         let lock = self.by_agg.remove(&agg)?;
         Some((agg, lock))
+    }
+
+    /// Marks the locks on events of `exchange` below `before` as gone.
+    pub fn mark_gone(&mut self, exchange: &str, before: u64) {
+        for l in self.by_agg.values_mut() {
+            l.gone |= l.exchange == exchange && l.offset < before;
+        }
     }
 
     pub fn is_current(&self, token: LockToken) -> bool {
@@ -132,6 +142,7 @@ mod tests {
                 offset: 1,
                 dispatched_at: now,
                 deadline: now,
+                gone: false,
             },
         );
         assert!(t.remove_by_token(99).is_none());

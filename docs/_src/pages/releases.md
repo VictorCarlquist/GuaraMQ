@@ -7,19 +7,19 @@ Every GuaraMQ release is automated from a git tag. Pushing `vX.Y.Z` triggers CI 
 Container images are published to the GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/victorcarlquist/guaramq:0.2.0
+docker pull ghcr.io/victorcarlquist/guaramq:0.3.1
 ```
 
 | Tag | Points to | Mutable? |
 |---|---|---|
-| `0.2.1` | Exactly that release | Never |
-| `0.2` | The latest `0.2.x` release | Yes, updated on every patch |
+| `0.3.1` | Exactly that release | Never |
+| `0.3` | The latest `0.3.x` release | Yes, updated on every patch |
 | `latest` | The newest stable release | Yes |
-| `0.3.0-rc.1` | A release candidate | Never; does not move `0.2` or `latest` |
+| `0.3.0-rc.1` | A release candidate | Never; does not move `0.3` or `latest` |
 | `edge` | The latest commit on `main` | Yes, updated on every merge |
 | `sha-3f76433` | A specific commit on `main` | Never |
 
-In production, always pin the full version (`0.2.1`) or, even better, the immutable digest (`ghcr.io/victorcarlquist/guaramq@sha256:...`). Reserve `latest` and `edge` for local development.
+In production, always pin the full version (`0.3.1`) or, even better, the immutable digest (`ghcr.io/victorcarlquist/guaramq@sha256:...`). Reserve `latest` and `edge` for local development.
 
 !!! note
     There is no floating `0` tag while GuaraMQ is in `0.x`, because minor releases during `0.x` may introduce breaking changes.
@@ -40,7 +40,7 @@ Before a release is published, the pipeline verifies:
 Images are signed with [cosign](https://docs.sigstore.dev/) in keyless mode. Rather than relying on a static key that could leak, the signature cryptographically attests that the image was built by this repository's image workflow from the corresponding git tag:
 
 ```bash
-cosign verify ghcr.io/victorcarlquist/guaramq:0.2.0 \
+cosign verify ghcr.io/victorcarlquist/guaramq:0.3.1 \
   --certificate-identity-regexp '^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -48,7 +48,7 @@ cosign verify ghcr.io/victorcarlquist/guaramq:0.2.0 \
 Every image also ships with an SBOM and a build provenance attestation:
 
 ```bash
-docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.2.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/victorcarlquist/guaramq:0.3.1 --format '{{ json .SBOM }}'
 ```
 
 ## Versions
@@ -57,7 +57,7 @@ GuaraMQ follows [SemVer](https://semver.org). For a message broker, compatibilit
 
 | Release | Data on disk | Cluster protocol | Rolling upgrade |
 |---|---|---|---|
-| Patch (`0.2.0` → `0.2.1`) | Unchanged | Unchanged | Yes |
+| Patch (`0.2.0` → `0.3.1`) | Unchanged | Unchanged | Yes |
 | Minor, while `0.x` (`0.2` → `0.3`) | May change; reads the previous minor | May change | Check the release notes |
 | Major, from `1.0` | May require a migration | May change | Follow the steps in the release notes |
 
@@ -78,12 +78,13 @@ If the release notes state that a rolling upgrade is not supported, stop the ent
 
 ## Security fixes
 
-Dependabot updates base images and Rust crates every week, and every merge to `main` publishes a fresh `edge` image. When an advisory affects GuaraMQ, the fix is released as a new patch version. Published tags are never rebuilt or overwritten—`0.2.1` always refers to the exact same bytes.
+Dependabot updates base images and Rust crates every week, and every merge to `main` publishes a fresh `edge` image. When an advisory affects GuaraMQ, the fix is released as a new patch version. Published tags are never rebuilt or overwritten—`0.3.1` always refers to the exact same bytes.
 
 ## Cutting a release (maintainers)
 
 ```bash
-# 1. Bump the version in Cargo.toml and merge it into main
+# 1. Bump the version in Cargo.toml and, for a minor or major, write its notes in
+#    .github/release-notes/X.Y.Z.md (is the upgrade rolling?); merge it into main
 # 2. Tag the merge commit and push the tag
 git switch main && git pull
 git tag -s v0.2.0 -m "GuaraMQ 0.2.0"

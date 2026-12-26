@@ -238,7 +238,11 @@ pub fn wipe_if_marked(dir: &Path) -> Result<bool, String> {
     for d in GROUP_DATA {
         let p = dir.join(d);
         if p.exists() {
-            std::fs::remove_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let wiped = match d {
+                "exchanges" => crate::storage::connectors::fs_log::tier_objects::wipe_store(&p),
+                _ => std::fs::remove_dir_all(&p),
+            };
+            wiped.map_err(|e| format!("{}: {e}", p.display()))?;
         }
     }
     std::fs::remove_file(&marker).map_err(|e| format!("{}: {e}", marker.display()))?;
@@ -255,9 +259,10 @@ pub async fn replica_damaged(stores: &crate::cluster::raft_storage::LocalStores)
     let topo = stores.topology.load().await.ok()?;
     for def in topo.exchanges.iter().filter(|d| crate::core::broker::partition_count(d) == 1) {
         // Even an accepted loss is worth a resync here: the other replicas
-        // still hold the data.
+        // still hold the data. Not so for an object missing in S3: with the
+        // wrong bucket configured, every replica would wipe itself.
         if let Ok(Some(h)) = stores.events.storage_health(&def.name).await
-            && h.state != "healthy"
+            && h.lost.iter().any(|l| !l.object_missing)
         {
             return Some(format!("{}: {}", def.name, h.state));
         }

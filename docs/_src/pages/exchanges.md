@@ -16,7 +16,7 @@ As a result, once your `basic.publish` is confirmed, the event is safely persist
 
 ## Declaring
 
-Every exchange in GuaraMQ is durable. Because an exchange stores the events that queues point to, it is never dropped on a broker restart or when its last binding is removed. For compatibility with standard AMQP clients that send them by default, `durable=false` and `auto_delete=true` are accepted and ignored. To remove an exchange, call `exchange.delete` explicitly.
+Every exchange in GuaraMQ is durable. Because an exchange stores the events that queues point to, it is never dropped on a broker restart or when its last binding is removed. For compatibility with standard AMQP clients that send them by default, `durable=false` and `auto_delete=true` are accepted and ignored. To remove an exchange, call `exchange.delete` explicitly. That also deletes its events, including those still pending in queues. If you declare it again with the same name, it is a new exchange: offsets start at 1, and queues have to be bound again.
 
 Redeclaring an existing exchange is a no-op when its type and arguments match the existing definition. If the type or an argument differs — for example, a mismatched or missing `x-partitions` or `x-storage-backend` — the broker rejects the call with `PRECONDITION_FAILED` (406, `"inequivalent ..."`). Integers and booleans are compared by value, regardless of the AMQP encoding the client uses.
 

@@ -12,6 +12,7 @@ use crate::cluster::{ClusterMode, LeadershipCoordinator};
 use crate::exchange::router::BindingFilter;
 use crate::exchange::{self, AttachedBinding, ExchangeHandle, ExchangeMsg, ExchangeOptions};
 use crate::queue::dlq::ExchangeResolver;
+use crate::queue::replay::{ReplayKey, ReplaySource};
 use crate::queue::in_flight::FencingTokens;
 use crate::queue::metrics::{QueueMetrics, QueueMetricsSnapshot};
 use crate::queue::{
@@ -204,6 +205,8 @@ struct Inner {
     tx_seq: AtomicU64,
     /// Stream consumers and consumer groups (exchange logs read directly).
     streams: streams::StreamHub,
+    /// Head of each log as of the last retention pass (see `retain_log`).
+    retention_heads: std::sync::Mutex<HashMap<String, u64>>,
 }
 
 #[derive(Clone)]
@@ -541,6 +544,7 @@ impl Broker {
                 tx_log_lock: tokio::sync::Mutex::new(()),
                 tx_seq: AtomicU64::new(0),
                 streams: Default::default(),
+                retention_heads: Default::default(),
             }),
         };
         let recovered = broker.recover_transactions().await?;
@@ -613,50 +617,34 @@ impl Broker {
         let store = &self.inner.events;
         let head = store.latest_global_offset(physical).await?;
         let start = store.log_start(physical).await?;
+        if force && start > 1 {
+            // Each pass: covers a cut whose notice a crash or a leader change
+            // lost.
+            self.drop_pointers_below(physical, start);
+        }
         if head < start {
             return Ok(None);
         }
+        // Nothing was published since the last pass, so every event reached
+        // its queues, which can tell whether they still need it. Otherwise
+        // the newest one stays: it may still be on its way.
+        let quiet = self.inner.retention_heads.lock().unwrap().insert(physical.to_string(), head) == Some(head);
         let mut cutoff = start;
         if let Some(ms) = ms {
             let threshold = crate::storage::traits::now_ms().saturating_sub(ms);
             cutoff = cutoff.max(offset_at_time(&**store, physical, threshold, start, head).await?);
         }
         if let Some(max) = bytes {
-            let sizes = store.segment_sizes(physical).await?;
-            let mut total: u64 = sizes.iter().map(|(_, _, b)| b).sum();
-            for (_, last, b) in &sizes {
-                if total <= max {
-                    break;
-                }
-                total -= b;
-                cutoff = cutoff.max(last + 1);
-            }
+            // Only a hint, to not search what a queue holds back on every
+            // pass: what counts is the answer below, after the search.
+            let until = if force { None } else { self.oldest_needed(physical).await };
+            cutoff = cutoff.max(store.first_within_size(physical, max, until.unwrap_or(u64::MAX)).await?);
         }
-        // The newest event always stays: offsets keep counting from it.
-        cutoff = cutoff.min(head);
+        cutoff = cutoff.min(if quiet { head + 1 } else { head });
         if !force {
             // Safe mode: never delete what a queue still needs.
-            let queues: Vec<QueueSender> = self
-                .inner
-                .registry
-                .queues
-                .read()
-                .unwrap()
-                .values()
-                .map(|q| q.tx.clone())
-                .collect();
-            for tx in queues {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                if tx
-                    .send(QueueMsg::OldestReferenced {
-                        exchange: physical.to_string(),
-                        reply,
-                    })
-                    .is_ok()
-                    && let Ok(Some(oldest)) = rx.await
-                {
-                    cutoff = cutoff.min(oldest);
-                }
+            if let Some(oldest) = self.oldest_needed(physical).await {
+                cutoff = cutoff.min(oldest);
             }
         }
         if cutoff <= start {
@@ -664,19 +652,41 @@ impl Broker {
         }
         let new_start = store.truncate_before(physical, cutoff).await?;
         if force && new_start > start {
-            let queues: Vec<QueueSender> = self.inner.registry.queues.read().unwrap().values().map(|q| q.tx.clone()).collect();
-            for tx in queues {
-                let _ = tx.send(QueueMsg::DropBelow {
-                    exchange: physical.to_string(),
-                    before: new_start,
-                });
-            }
+            self.drop_pointers_below(physical, new_start);
         }
         if new_start > start {
             tracing::info!(exchange = %physical, from = start, to = new_start, force, "retention: events deleted");
             Ok(Some(new_start))
         } else {
             Ok(None)
+        }
+    }
+
+    /// Oldest event of the log that some queue still needs.
+    async fn oldest_needed(&self, physical: &str) -> Option<u64> {
+        let queues: Vec<QueueSender> =
+            self.inner.registry.queues.read().unwrap().values().map(|q| q.tx.clone()).collect();
+        let mut oldest = None;
+        for tx in queues {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            let msg = QueueMsg::OldestReferenced { exchange: physical.to_string(), reply };
+            if tx.send(msg).is_ok()
+                && let Ok(Some(o)) = rx.await
+            {
+                oldest = Some(oldest.map_or(o, |m: u64| m.min(o)));
+            }
+        }
+        oldest
+    }
+
+    /// Tells every queue that forced retention deleted the events of
+    /// `physical` below `before`.
+    fn drop_pointers_below(&self, physical: &str, before: u64) {
+        for q in self.inner.registry.queues.read().unwrap().values() {
+            let _ = q.tx.send(QueueMsg::DropBelow {
+                exchange: physical.to_string(),
+                before,
+            });
         }
     }
 
@@ -720,6 +730,17 @@ impl Broker {
             CoreError::PreconditionFailed("backups desativados: inicie o broker com --backup-dir <diretório>".into())
         })?;
         Ok(crate::backup::list(root))
+    }
+
+    /// See [`EventLogStore::confirm_reads`].
+    pub async fn confirm_reads(&self) -> Result<u64, CoreError> {
+        self.ensure_leader()?;
+        self.inner.events.confirm_reads().await.map_err(|e| match e {
+            StorageError::NotLeader => {
+                CoreError::NotLeader("the leader could not confirm the read with a majority of the nodes".into())
+            }
+            e => e.into(),
+        })
     }
 
     pub fn event_store(&self) -> Arc<dyn EventLogStore> {
@@ -1207,10 +1228,32 @@ impl Broker {
             .retain(|e| e.name != name && !physical.contains(&e.name));
         self.inner.registry.partitions.write().unwrap().remove(name);
         for p in &physical {
-            self.inner.registry.exchanges.write().unwrap().remove(p);
+            let handle = self.inner.registry.exchanges.write().unwrap().remove(p);
+            if let Some(mut head) = handle.map(|h| h.head) {
+                // Publishes already accepted reach the queues before the
+                // deletion does.
+                let ended = async { while head.changed().await.is_ok() {} };
+                let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
+            }
             self.inner.events.delete_exchange(p).await?;
         }
         self.save(&snap).await?;
+        // With the topology still locked: nobody declares it again before the
+        // queues let go of the old one. After a crash here, the boot does it.
+        let queues: Vec<QueueSender> =
+            self.inner.registry.queues.read().unwrap().values().map(|q| q.tx.clone()).collect();
+        let mut recorded = Vec::new();
+        for p in &physical {
+            for q in &queues {
+                let (reply, rx) = oneshot::channel();
+                if q.send(QueueMsg::ExchangeDeleted { exchange: p.clone(), reply }).is_ok() {
+                    recorded.push(rx);
+                }
+            }
+        }
+        for rx in recorded {
+            let _ = rx.await;
+        }
         tracing::info!(exchange = %name, "exchange removida");
         Ok(())
     }
@@ -1483,6 +1526,14 @@ impl Broker {
             });
             changed = true;
         }
+        if changed && replay_from.is_some() {
+            // The queue recorded the replay before the binding is saved: a
+            // binding found at boot always finds its replay.
+            let (tx, rx) = oneshot::channel();
+            if q.tx.send(QueueMsg::AckDescs { descs: vec![], reply: tx }).is_ok() {
+                let _ = rx.await;
+            }
+        }
         if changed {
             self.save(&snap).await?;
             tracing::info!(%queue, %exchange, %binding_key, ?replay_from, "binding criado");
@@ -1532,6 +1583,14 @@ impl Broker {
                         reply: tx,
                     })
                     .await;
+                let _ = rx.await;
+            }
+        }
+        // The queue recorded the binding, for what it still has pending,
+        // before the topology forgets it.
+        if let Some(q) = self.queue(queue) {
+            let (tx, rx) = oneshot::channel();
+            if q.tx.send(QueueMsg::AckDescs { descs: vec![], reply: tx }).is_ok() {
                 let _ = rx.await;
             }
         }
@@ -1881,12 +1940,86 @@ async fn scan_pending(
             });
     }
     let mut out = queue::InitialBacklog::default();
+    let names: std::collections::HashSet<&String> = (recovered.checkpoints.keys())
+        .chain(recovered.ack_cursors.keys().map(|(x, _)| x))
+        .chain(recovered.retries.keys().map(|(x, _)| x))
+        .chain(recovered.dlq_entries.values().flatten().map(|e| &e.exchange))
+        .collect();
+    let known: std::collections::BTreeSet<String> =
+        names.into_iter().map(|x| queue::replay::reserved(x).map_or(x.to_string(), |(_, x)| x)).collect();
+    // (The default exchange and `amq.*` cannot be deleted.)
+    out.deleted = known
+        .into_iter()
+        .filter(|x| !x.is_empty() && !x.starts_with("amq.") && !snap.exchanges.iter().any(|e| e.name == *x))
+        .collect();
+    let restarts = ReplayKey::restarts(recovered.checkpoints.keys());
+    // Bindings that were removed with events still pending.
+    for k in recovered.checkpoints.keys().filter_map(|k| queue::replay::UnboundKey::parse(k)) {
+        if restarts.get(&k.exchange).is_none_or(|r| k.id > r.id)
+            && let Some(e) = snap.exchanges.iter().find(|e| e.name == k.exchange)
+        {
+            by_exchange.entry(k.exchange).or_default().push(BindingFilter {
+                kind: e.kind,
+                binding_key: k.binding_key,
+                arguments: k.arguments,
+                start_offset: k.from,
+                end_offset: k.to,
+            });
+        }
+    }
+    // Replays with their own progress, each with its binding.
+    let mut keys: Vec<ReplayKey> = recovered
+        .checkpoints
+        .keys()
+        .filter_map(|k| ReplayKey::parse(k))
+        .filter(|k| !k.is_restart() && restarts.get(&k.exchange).is_none_or(|r| k.id > r.id))
+        .collect();
+    keys.sort_by_key(|k| k.id);
+    for k in keys {
+        let binding = by_exchange.get(&k.exchange).into_iter().flatten().find(|f| {
+            queue::replay::binding_hash(&k.exchange, &f.binding_key, &f.arguments) == k.binding
+        });
+        if let Some(f) = binding {
+            out.replays.push(ReplaySource {
+                key: Arc::from(k.to_string()),
+                exchange: Arc::from(k.exchange.as_str()),
+                to: k.to,
+                filter: BindingFilter { start_offset: k.from, end_offset: k.to, ..f.clone() },
+            });
+        }
+    }
+    // The queue is past what these removed bindings routed.
+    for (exchange, filters) in by_exchange.iter_mut() {
+        let restart = restarts.get(exchange).map(|k| k.to_string());
+        let done = recovered.checkpoints.get(restart.as_ref().unwrap_or(exchange)).copied().unwrap_or(0);
+        filters.retain(|f| f.end_offset >= done);
+    }
+    // Per exchange, its replays first (their events are older), then what
+    // follows the queue's own checkpoint.
+    let mut sources: Vec<(&String, &Vec<BindingFilter>, u16)> = Vec::new();
     for (exchange, filters) in &by_exchange {
-        let min_start = filters.iter().map(|f| f.start_offset).min().unwrap_or(1);
-        let checkpoint = recovered.checkpoints.get(exchange).copied().unwrap_or(0);
-        let head = events.latest_global_offset(exchange).await?;
+        for (i, r) in out.replays.iter().enumerate() {
+            if *r.exchange == **exchange {
+                sources.push((exchange, filters, i as u16 + 1));
+            }
+        }
+        sources.push((exchange, filters, 0));
+    }
+    for (exchange, filters, replay) in sources {
+        let restart = restarts.get(exchange).map(|k| k.to_string());
+        let (progress, min_start, end) = match replay {
+            0 => (restart.as_ref().unwrap_or(exchange).as_str(), filters.iter().map(|f| f.start_offset).min().unwrap_or(1), filters.iter().map(|f| f.end_offset).max().unwrap_or(0)),
+            r => {
+                let r = &out.replays[r as usize - 1];
+                (&*r.key, r.filter.start_offset, r.to)
+            }
+        };
+        let checkpoint = recovered.checkpoints.get(progress).copied().unwrap_or(0);
+        let head = events.latest_global_offset(exchange).await?.min(end);
         let mut cursor = min_start.max(checkpoint).max(1);
         let shared: Arc<str> = Arc::from(exchange.as_str());
+        // Nothing goes to RAM ahead of what a replay left in the log.
+        let behind = out.paged_out.iter().any(|p| p.exchange == *exchange);
         let mut in_log: Option<queue::PagedOut> = None;
         while cursor <= head {
             let page = match events.read_from(exchange, cursor, SCAN_PAGE).await {
@@ -1898,6 +2031,20 @@ async fn scan_pending(
                     cursor = to + 1;
                     continue;
                 }
+                // S3 is down: the rest stays in the log, and the queue reads
+                // it when S3 is back, like a backlog that does not fit in RAM.
+                Err(StorageError::Unavailable(e)) => {
+                    tracing::error!(queue = %q.name, %exchange, from = cursor, to = head, error = %e, "S3 unavailable: the rest of the queue's backlog is read later (its size is an estimate until then)");
+                    let p = in_log.get_or_insert_with(|| queue::PagedOut {
+                        exchange: exchange.clone(),
+                        replay,
+                        from: cursor,
+                        until: head,
+                        count: 0,
+                    });
+                    p.count += head - cursor + 1;
+                    break;
+                }
                 Err(e) => return Err(e.into()),
             };
             if page.is_empty() {
@@ -1905,36 +2052,34 @@ async fn scan_pending(
             }
             for e in page {
                 cursor = e.global_offset + 1;
-                if !filters
-                    .iter()
-                    .any(|f| f.matches(e.global_offset, &e.routing_key, &e.properties.headers))
+                let (o, key, headers) = (e.global_offset, &e.routing_key, &e.properties.headers);
+                if !filters.iter().any(|f| f.matches(o, key, headers))
+                    && replay == 0
+                    || !queue::replay::owned_by(&out.replays, replay, exchange, o, key, headers)
                 {
                     continue;
                 }
-                if in_log.is_none() && (limit == 0 || out.entries.len() < limit) {
-                    out.entries.push(QueueEntry::for_event(
-                        &shared,
-                        e.global_offset,
-                        e.aggregate_id.as_deref(),
-                        e.version,
-                    ));
+                if in_log.is_none() && !behind && (limit == 0 || out.entries.len() < limit) {
+                    let mut entry = QueueEntry::for_event(&shared, o, e.aggregate_id.as_deref(), e.version);
+                    entry.replay = replay;
+                    out.entries.push(entry);
                     continue;
                 }
                 // Past the limit: count what is still unacknowledged.
                 let p = in_log.get_or_insert_with(|| queue::PagedOut {
                     exchange: exchange.clone(),
+                    replay,
                     from: e.global_offset,
                     until: head,
                     count: 0,
                 });
-                let agg = match e.aggregate_id.as_deref() {
-                    Some(a) => a.to_string(),
-                    None => queue::lane_key(exchange, e.global_offset),
-                };
-                let acked = recovered
-                    .ack_cursors
-                    .get(&(exchange.clone(), agg))
-                    .is_some_and(|&c| e.global_offset <= c);
+                // Acknowledged with its aggregate, or by itself.
+                let acked = e.aggregate_id.into_iter().chain([queue::lane_key(exchange, e.global_offset)]).any(|agg| {
+                    recovered
+                        .ack_cursors
+                        .get(&(progress.to_string(), agg))
+                        .is_some_and(|&c| e.global_offset <= c)
+                });
                 if !acked {
                     p.count += 1;
                 }
@@ -1943,6 +2088,7 @@ async fn scan_pending(
         // A range with nothing left unacknowledged needs no reading.
         out.paged_out.extend(in_log.filter(|p| p.count > 0));
     }
+    by_exchange.retain(|_, filters| !filters.is_empty());
     out.filters = by_exchange;
     Ok(out)
 }
@@ -1978,6 +2124,357 @@ mod tests {
         let missing = HeaderMap::new();
         assert_eq!(differing_args(&current, &missing, |_| true), vec!["x-partitions"]);
         assert!(differing_args(&current, &current, |_| true).is_empty());
+    }
+
+    /// A queue engine driven like the actor does, over a real log and the
+    /// real boot scan, that can crash at any point.
+    struct Sim {
+        log: FsLogStore,
+        stored: Vec<(String, String)>, // (routing key, aggregate) by offset
+        snap: TopologySnapshot,
+        state: QueueRecoveredState,
+        engine: queue::engine::QueueEngine,
+        filters: Vec<BindingFilter>,
+        replays: Vec<ReplaySource>,
+        limit: usize,
+        epoch: u64,
+        rx: Vec<tokio::sync::mpsc::Receiver<crate::core::command::OutboundEvent>>,
+        /// Events that must still be delivered, and those in the DLQ.
+        owed: std::collections::BTreeSet<u64>,
+        dead: std::collections::BTreeSet<u64>,
+    }
+
+    impl Sim {
+        async fn new(dir: &std::path::Path, limit: usize) -> Self {
+            let cfg = FsLogConfig { sync_appends: false, ..Default::default() };
+            let log = FsLogStore::new(dir.join("x"), cfg).unwrap();
+            log.open_exchange("ex", Default::default()).await.unwrap();
+            let snap = TopologySnapshot {
+                exchanges: vec![ExchangeDef { name: "ex".into(), kind: ExchangeKind::Topic, ..default_exchange_def() }],
+                ..Default::default()
+            };
+            let engine = Self::engine(limit, 1, Default::default());
+            let mut s = Self {
+                log, stored: vec![], snap, state: Default::default(), engine, filters: vec![], replays: vec![],
+                limit, epoch: 1, rx: vec![], owed: Default::default(), dead: Default::default(),
+            };
+            s.consume();
+            s
+        }
+
+        fn engine(limit: usize, epoch: u64, state: QueueRecoveredState) -> queue::engine::QueueEngine {
+            let cfg = queue::engine::QueueConfig {
+                name: "q".into(),
+                dead_letter_exchange: None,
+                dead_letter_routing_key: None,
+                max_retries: 1000,
+                ack_timeout: Duration::from_secs(3600),
+                dlq_policy: queue::dlq::DlqPolicy::MessageOnly,
+                default_prefetch: 100,
+                dispatch_mode: queue::engine::DispatchMode::Dynamic,
+                resident_limit: limit,
+            };
+            queue::engine::QueueEngine::new(cfg, FencingTokens::new(epoch), state)
+        }
+
+        fn consume(&mut self) {
+            let (tx, rx) = tokio::sync::mpsc::channel(1000);
+            let spec = ConsumerSpec {
+                connection_id: 1, route: 1, consumer_tag: "c".into(), prefetch: 3, exclusive: false, no_ack: false,
+                sink: tx, arguments: Default::default(),
+            };
+            self.engine.add_consumer(self.epoch, spec).unwrap();
+            self.rx.push(rx);
+        }
+
+        /// Persists, and returns the deliveries: (offset, token).
+        fn flush(&mut self) -> Vec<(u64, u64)> {
+            let mut out = vec![];
+            for f in self.engine.take_effects() {
+                match f {
+                    queue::engine::Effect::Persist(c) => self.state.apply(&c),
+                    queue::engine::Effect::Deliver { delivery, .. } => out.push((delivery.global_offset, delivery.token)),
+                    _ => {}
+                }
+            }
+            out
+        }
+
+        fn entry(&self, o: u64, replay: u16) -> QueueEntry {
+            let mut e = QueueEntry::new("ex", o, self.stored[o as usize - 1].1.as_str(), o);
+            e.replay = replay;
+            e
+        }
+
+        fn matching(&self, from: u64, to: u64, replay: u16) -> Vec<u64> {
+            let none = HeaderMap::new();
+            (from..=to.min(self.stored.len() as u64))
+                .filter(|&o| {
+                    let key = &self.stored[o as usize - 1].0;
+                    (replay != 0 || self.filters.iter().any(|f| f.matches(o, key, &none)))
+                        && queue::replay::owned_by(&self.replays, replay, "ex", o, key, &none)
+                })
+                .collect()
+        }
+
+        async fn publish(&mut self, key: &str, agg: &str) {
+            let ev = crate::storage::traits::NewEvent {
+                timestamp_ms: 1, aggregate_id: Some(agg.into()), version: None, message_id: None, routing_key: key.into(),
+                properties: Default::default(), payload: Default::default(), dead_letter_copy: false,
+            };
+            let version = self.stored.iter().filter(|s| s.1 == agg).count() as u64 + 1;
+            self.log.append("ex", vec![crate::storage::traits::NewEvent { version: Some(version), ..ev }]).await.unwrap();
+            self.stored.push((key.into(), agg.into()));
+            let o = self.stored.len() as u64;
+            if self.filters.iter().any(|f| f.end_offset == u64::MAX && f.matches(o, key, &HeaderMap::new())) {
+                self.engine.enqueue(self.entry(o, 0));
+                self.owed.insert(o);
+            }
+        }
+
+        fn unbind(&mut self, key: &str) {
+            let head = self.stored.len() as u64;
+            self.snap.bindings.retain(|b| b.binding_key != key);
+            for f in self.filters.iter_mut().filter(|f| f.binding_key == key && f.end_offset == u64::MAX) {
+                f.end_offset = head;
+                self.engine.unbound("ex", f, head);
+            }
+        }
+
+        /// Unbinds `key` if it is bound, and binds it with a replay.
+        fn rebind(&mut self, key: &str, from: Option<u64>) {
+            self.unbind(key);
+            let head = self.stored.len() as u64;
+            let start = from.unwrap_or(head + 1);
+            let filter = BindingFilter {
+                kind: ExchangeKind::Topic, binding_key: key.into(), arguments: Default::default(),
+                start_offset: start, end_offset: u64::MAX,
+            };
+            self.filters.push(filter.clone());
+            self.snap.bindings.push(crate::storage::traits::BindingDef {
+                exchange: "ex".into(), queue: "q".into(), binding_key: key.into(), arguments: Default::default(), start_offset: start,
+            });
+            if start > head {
+                return;
+            }
+            let hash = queue::replay::binding_hash("ex", key, &filter.arguments);
+            let separate = self.engine.separate_replay("ex", start, head, hash);
+            let replay = separate.as_ref().map_or(0, |s| s.0);
+            if let Some((_, k)) = separate {
+                let filter = BindingFilter { end_offset: head, ..filter.clone() };
+                self.replays.push(ReplaySource { key: k, exchange: Arc::from("ex"), to: head, filter });
+                assert_eq!(self.replays.len(), replay as usize);
+            }
+            let id = self.engine.begin_replay("ex", start);
+            let all: Vec<u64> = (start..=head)
+                .filter(|&o| filter.matches(o, &self.stored[o as usize - 1].0, &HeaderMap::new()))
+                .collect();
+            for page in all.chunks(3) {
+                let entries = page.iter().map(|&o| self.entry(o, replay)).collect();
+                self.engine.replay_batch("ex", id, entries, Some(page[page.len() - 1] + 1));
+            }
+            self.engine.replay_batch("ex", id, vec![], None);
+            self.owed.extend(all);
+        }
+
+        fn page(&mut self) -> bool {
+            let reqs = self.engine.page_requests(tokio::time::Instant::now());
+            for r in &reqs {
+                let mut found = self.matching(r.from, r.until, r.replay);
+                let next = if found.len() >= r.want {
+                    found.truncate(r.want);
+                    found[r.want - 1] + 1
+                } else {
+                    r.until + 1
+                };
+                let entries = found.into_iter().map(|o| self.entry(o, r.replay)).collect();
+                self.engine.paged("ex", r.replay, r.from, entries, next);
+            }
+            !reqs.is_empty()
+        }
+
+        /// One turn: up to three deliveries, answered by `answer`.
+        fn turn(&mut self, mut answer: impl FnMut(u64) -> u8) -> usize {
+            self.engine.dispatch(tokio::time::Instant::now());
+            let deliveries = self.flush();
+            for &(o, token) in &deliveries {
+                println!("  delivered {o}");
+                assert!(self.owed.contains(&o), "{o} was already acknowledged, or was never due");
+                match answer(o) {
+                    0 => assert!(self.engine.nack(token, true)),
+                    1 => {
+                        assert!(self.engine.nack(token, false));
+                        self.owed.remove(&o);
+                        self.dead.insert(o);
+                    }
+                    _ => {
+                        assert!(self.engine.ack(token));
+                        self.owed.remove(&o);
+                    }
+                }
+            }
+            self.page();
+            self.flush();
+            deliveries.len()
+        }
+
+        fn purge(&mut self) {
+            self.engine.purge();
+            while self.engine.discarding() {
+                assert!(self.page());
+            }
+            self.flush();
+            self.owed.clear();
+        }
+
+        /// Deletes the exchange and declares it again; `crash` = the broker
+        /// stops before the queue hears of it.
+        async fn recreate(&mut self, crash: bool) {
+            self.log.delete_exchange("ex").await.unwrap();
+            self.stored.clear();
+            self.owed.clear();
+            self.dead.clear();
+            self.snap.bindings.clear();
+            if crash {
+                let def = self.snap.exchanges.remove(0);
+                self.crash().await;
+                self.snap.exchanges.push(def);
+            } else {
+                self.engine.forget_exchange("ex");
+                self.replays.iter_mut().for_each(|r| r.filter.end_offset = 0);
+                self.filters.clear();
+                self.flush();
+            }
+            self.log.open_exchange("ex", Default::default()).await.unwrap();
+        }
+
+        /// What a redrive has not delivered yet is still in the DLQ too.
+        async fn crash(&mut self) {
+            self.flush();
+            let q = QueueDef { name: "q".into(), durable: true, exclusive: false, auto_delete: false, arguments: HeaderMap::new() };
+            let state = self.state.clone();
+            let initial = scan_pending(&self.log, &self.snap, &q, &state, self.limit).await.unwrap();
+            self.epoch += 1;
+            self.engine = Self::engine(self.limit, self.epoch, state);
+            for r in &initial.replays {
+                self.engine.restore_replay(r.key.clone(), &r.exchange, r.to);
+            }
+            for x in &initial.deleted {
+                self.engine.forget_exchange(x);
+            }
+            for p in initial.paged_out {
+                self.engine.restore_paged_out(p);
+            }
+            for e in initial.entries {
+                self.engine.enqueue_internal(e);
+            }
+            self.engine.finish_recovery();
+            self.filters = initial.filters.into_values().flatten().collect();
+            self.replays = initial.replays;
+            self.consume();
+            self.flush();
+            // A redrive starts over, with all that is in the DLQ by now.
+            let draining = |o: &u64| self.state.aggregate_states.contains_key(&self.stored[*o as usize - 1].1);
+            let (back, stay) = self.dead.iter().partition(|o| draining(o));
+            self.dead = stay;
+            self.owed.append(&mut { back });
+        }
+    }
+
+    /// #103, #104, #106, #135, #136: whatever the queue goes through, each event that is
+    /// due is delivered, and none comes back after it was acknowledged.
+    #[tokio::test]
+    async fn no_event_is_lost_or_repeated_across_replays_and_crashes() {
+        let seeds = std::env::var("GUARAMQ_SIM_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(150u64);
+        // `GUARAMQ_SIM_FIRST` runs one part of the sequences, or a single one.
+        let first = std::env::var("GUARAMQ_SIM_FIRST").ok().and_then(|n| n.parse().ok()).unwrap_or(1u64);
+        for seed in first..first + seeds {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut rnd = move |n: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 11) % n
+            };
+            let d = tempfile::tempdir().unwrap();
+            let mut s = Sim::new(d.path(), [0, 2, 4, 8][rnd(4) as usize]).await;
+            let mut trace: Vec<String> = vec![];
+            if rnd(2) == 0 {
+                s.rebind("k1", None);
+            }
+            for _ in 0..rnd(60) + 10 {
+                let op = rnd(20);
+                let head = s.stored.len() as u64;
+                match op {
+                    0..=7 => {
+                        let (k, a) = (["k1", "k2"][rnd(2) as usize], ["a", "b", "c"][rnd(3) as usize]);
+                        trace.push(format!("publish {} {k} {a}", head + 1));
+                        s.publish(k, a).await;
+                    }
+                    8..=12 => {
+                        trace.push("turn".into());
+                        s.turn(|_| rnd(8) as u8);
+                    }
+                    13 | 14 if head > 0 => {
+                        let (k, from) = (["k1", "k2"][rnd(2) as usize], rnd(head) + 1);
+                        trace.push(format!("replay {k} from {from}"));
+                        s.rebind(k, Some(from));
+                    }
+                    15 if rnd(2) == 0 => {
+                        let k = ["k1", "k2"][rnd(2) as usize];
+                        trace.push(format!("unbind {k}"));
+                        s.unbind(k);
+                    }
+                    15 => {
+                        trace.push("redrive".into());
+                        // Aggregates already being redriven are skipped.
+                        let busy = |o: &u64| s.state.aggregate_states.contains_key(&s.stored[*o as usize - 1].1);
+                        let (stay, back) = s.dead.iter().partition(|o| busy(o));
+                        s.dead = stay;
+                        s.owed.append(&mut { back });
+                        s.engine.redrive(None);
+                    }
+                    16 if rnd(3) == 0 => {
+                        trace.push("purge".into());
+                        s.purge();
+                    }
+                    16 if rnd(3) == 0 => {
+                        let crash = rnd(2) == 0;
+                        trace.push(format!("recreate, crash {crash}"));
+                        s.recreate(crash).await;
+                        s.rebind("k1", None);
+                        s.rebind("k2", None);
+                    }
+                    17 if !s.owed.is_empty() => {
+                        let o = *s.owed.iter().nth(rnd(s.owed.len() as u64) as usize).unwrap();
+                        let agg = s.stored[o as usize - 1].1.clone();
+                        trace.push(format!("ack_desc {o}"));
+                        let d = queue::AckDesc { aggregate_id: agg, exchange: "ex".into(), offset: o, from_dlq: false };
+                        assert!(s.engine.ack_desc(&d), "seed {seed}: {trace:#?}");
+                        s.owed.remove(&o);
+                    }
+                    _ => {
+                        trace.push("crash".into());
+                        s.engine.maybe_checkpoint(rnd(2) == 0);
+                        s.crash().await;
+                    }
+                }
+                s.engine.maybe_checkpoint(rnd(3) == 0);
+                s.flush();
+                // Shown when the test fails.
+                println!("seed {seed}: {} -> owed {:?}, dead {:?}", trace[trace.len() - 1], s.owed, s.dead);
+            }
+            let mut idle = 0;
+            // Turns without a delivery may still be reading past acknowledged events.
+            while idle < 60 {
+                idle = if s.turn(|_| 9) == 0 { idle + 1 } else { 0 };
+            }
+            assert!(s.owed.is_empty(), "seed {seed}: never delivered: {:?}", s.owed);
+            assert!(s.engine.is_empty(), "seed {seed}: {:?}", s.engine.stats());
+            s.engine.maybe_checkpoint(true);
+            s.crash().await;
+            assert_eq!(s.turn(|_| 9), 0, "seed {seed}");
+        }
     }
 
     async fn start_broker(dir: &std::path::Path) -> Broker {

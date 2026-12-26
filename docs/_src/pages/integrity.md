@@ -18,6 +18,7 @@ When GuaraMQ starts up and detects missing or corrupted files, its behavior depe
 | Local copy of an S3 segment lost | Recreated automatically from the S3 object |
 | Segment lost, summary present | `degraded`: aggregate versions remain protected by the summary and writes continue; reads inside the gap return `DATA_LOSS` |
 | Segment and summary lost | `degraded` if the aggregate index covers the gap; otherwise `writes_blocked` until an operator decides |
+| Object missing from the bucket | Detected when the segment is read: `degraded`, with `object_missing` in the report; its events are skipped and the rest is delivered |
 
 The `writes_blocked` state exists to guarantee per-aggregate version monotonicity: without knowing the versions of the missing events, the broker cannot guarantee that a new publish won't reuse an earlier version. Rather than guessing, it pauses writes to that exchange until an operator intervenes.
 
@@ -37,6 +38,6 @@ This decision is persisted in `lost_ranges.json` and survives restarts. Any queu
 
 ## In a cluster
 
-In a Raft or Multi-Raft cluster, a replica with a gap in its log does not need manual intervention: it requests removal from the group, wipes its damaged local copy, and rejoins with a fresh snapshot from the healthy peers (see [Membership and resync](membership.html)).
+In a Raft or Multi-Raft cluster, a replica with a gap in its log does not need manual intervention: it requests removal from the group, wipes its damaged local copy, and rejoins with a fresh snapshot from the healthy peers (see [Membership and resync](membership.html)). An object missing from S3 does not trigger this: with a wrong bucket in the configuration, every replica would wipe itself.
 
 You can monitor storage integrity in Prometheus via `broker_exchange_lost_ranges`, `broker_exchange_writes_blocked`, and `broker_exchange_summaries_pending`.

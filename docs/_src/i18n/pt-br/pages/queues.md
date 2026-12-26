@@ -1,4 +1,4 @@
-<!-- source: f52433c8d558 -->
+<!-- source: 0e59d00e1644 -->
 # Filas e agregados {#queues-and-aggregates}
 
 No GuaraMQ, uma fila é um conjunto de ponteiros leves para logs de exchanges, e não uma cópia das mensagens. A fila nunca duplica payloads: na hora de entregar uma mensagem, o broker lê o evento diretamente do log da exchange. Um evento roteado para 10 filas ocupa espaço em disco uma única vez.
@@ -54,7 +54,7 @@ Os replays leem o log em segundo plano por meio de uma fila dedicada de leitura 
 
 Quando vários replays rodam ao mesmo tempo, eles compartilham essa faixa por ordem de chegada (FIFO): cada replay avança mais devagar, sem prejudicar o caminho de escrita. Acompanhe a métrica `broker_storage_reads_waiting{lane="historical"}` para observar leituras históricas enfileiradas.
 
-Em uma fila que já consumiu parte desse histórico, o replay entrega esses eventos novamente: uma fila guarda apenas o que ainda está pendente, não o histórico completo de tudo o que já recebeu `ack`.
+Em uma fila que já consumiu parte desse histórico, o replay entrega esses eventos novamente: uma fila guarda apenas o que ainda está pendente, não o histórico completo de tudo o que já recebeu `ack`. O replay guarda o próprio progresso: depois de um reinício ou de uma troca de líder, continua de onde parou.
 
 ## Memória {#memory}
 

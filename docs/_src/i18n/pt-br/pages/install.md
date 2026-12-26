@@ -1,4 +1,4 @@
-<!-- source: e82ff613e9ec -->
+<!-- source: a633057288b7 -->
 # Instalação {#installation}
 
 O GuaraMQ é distribuído como um único binário escrito em Rust. Ele não exige JVM, runtime Erlang nem banco de dados externo (a menos que você opte por usá-lo com PostgreSQL).
@@ -22,7 +22,7 @@ Se preferir não compilar localmente, você pode rodar a imagem oficial diretame
 
 ```bash
 docker run -d --name guaramq -p 5672:5672 -p 8080:8080 -v guaramq-data:/data ghcr.io/victorcarlquist/guaramq:latest
-docker logs -f guaramq   # aguarde "GuaraMQ v0.2.0 pronto"; Ctrl+C interrompe apenas os logs, não o broker
+docker logs -f guaramq   # aguarde "GuaraMQ v0.3.1 pronto"; Ctrl+C interrompe apenas os logs, não o broker
 ```
 
 Use `docker stop guaramq` para parar o broker e `docker start guaramq` para iniciá-lo novamente mantendo todos os dados. Se omitir `-d`, o GuaraMQ roda em primeiro plano no terminal atual — basta abrir outro terminal para acompanhar o [tutorial](tutorial.html).

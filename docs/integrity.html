@@ -87,6 +87,10 @@
 <td>Segment and summary lost</td>
 <td><code>degraded</code> if the aggregate index covers the gap; otherwise <code>writes_blocked</code> until an operator decides</td>
 </tr>
+<tr>
+<td>Object missing from the bucket</td>
+<td>Detected when the segment is read: <code>degraded</code>, with <code>object_missing</code> in the report; its events are skipped and the rest is delivered</td>
+</tr>
 </tbody>
 </table>
 <p>The <code>writes_blocked</code> state exists to guarantee per-aggregate version monotonicity: without knowing the versions of the missing events, the broker cannot guarantee that a new publish won't reuse an earlier version. Rather than guessing, it pauses writes to that exchange until an operator intervenes.</p>
@@ -102,7 +106,7 @@ curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </spa
 </ul>
 <p>This decision is persisted in <code>lost_ranges.json</code> and survives restarts. Any queue positioned inside a gap logs an error and skips past the missing events so it neither blocks startup nor stalls delivery for the rest of the log.</p>
 <h2 id="in-a-cluster">In a cluster<a class="anchor" href="#in-a-cluster" title="Permanent link">#</a></h2>
-<p>In a Raft or Multi-Raft cluster, a replica with a gap in its log does not need manual intervention: it requests removal from the group, wipes its damaged local copy, and rejoins with a fresh snapshot from the healthy peers (see <a href="membership.html">Membership and resync</a>).</p>
+<p>In a Raft or Multi-Raft cluster, a replica with a gap in its log does not need manual intervention: it requests removal from the group, wipes its damaged local copy, and rejoins with a fresh snapshot from the healthy peers (see <a href="membership.html">Membership and resync</a>). An object missing from S3 does not trigger this: with a wrong bucket in the configuration, every replica would wipe itself.</p>
 <p>You can monitor storage integrity in Prometheus via <code>broker_exchange_lost_ranges</code>, <code>broker_exchange_writes_blocked</code>, and <code>broker_exchange_summaries_pending</code>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/integrity.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="backup.html"><span>Previous</span>Backup and restore</a><a class="next" href="kubernetes.html"><span>Next</span>Kubernetes</a></nav>

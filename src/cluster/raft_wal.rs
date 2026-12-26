@@ -114,6 +114,15 @@ enum Slot {
     Disk { seg: u64, off: u64, len: u32 },
 }
 
+impl Slot {
+    fn len(&self) -> usize {
+        match self {
+            Slot::Mem(b) => b.len(),
+            Slot::Disk { len, .. } => *len as usize,
+        }
+    }
+}
+
 /// Vote, committed and purged, restated at the start of every segment.
 #[derive(Serialize, Deserialize)]
 struct StateRec {
@@ -513,14 +522,24 @@ impl RaftWal {
         self.core.state.lock().unwrap().groups.get(&key)?.purged.as_ref().map(|(_, v)| v.clone())
     }
 
-    /// Where to read the entries of `key` in `start..end`, without I/O.
-    pub fn slots(&self, key: GroupKey, start: u64, end: u64) -> io::Result<Vec<Part>> {
+    /// Where to read the entries of `key` in `start..end`, without I/O: all
+    /// of them, or the first ones that add up to `max_bytes` (at least one).
+    pub fn slots(&self, key: GroupKey, start: u64, end: u64, max_bytes: usize) -> io::Result<Vec<Part>> {
         let st = self.core.state.lock().unwrap();
         let Some(g) = st.groups.get(&key) else { return Ok(Vec::new()) };
         if start >= end {
             return Ok(Vec::new());
         }
-        g.entries.range(start..end).map(|(_, s)| part(&st, s)).collect()
+        let mut bytes = 0;
+        g.entries
+            .range(start..end)
+            .take_while(|(_, s)| {
+                let first = bytes == 0;
+                bytes += s.len();
+                first || bytes <= max_bytes
+            })
+            .map(|(_, s)| part(&st, s))
+            .collect()
     }
 
     /// The last entry of `key`.
@@ -762,7 +781,7 @@ mod tests {
     }
 
     fn read(w: &RaftWal, key: GroupKey) -> Vec<Vec<u8>> {
-        load(w.slots(key, 0, u64::MAX).unwrap()).unwrap().into_iter().map(|b| b.to_vec()).collect()
+        load(w.slots(key, 0, u64::MAX, usize::MAX).unwrap()).unwrap().into_iter().map(|b| b.to_vec()).collect()
     }
 
     fn expect(key: GroupKey, range: std::ops::RangeInclusive<u64>) -> Vec<Vec<u8>> {
@@ -812,7 +831,29 @@ mod tests {
         assert_eq!(read(&w, k), want);
         assert_eq!(w.purged(k).unwrap().as_slice(), b"id3");
         assert_eq!(load(vec![w.last(k).unwrap().unwrap()]).unwrap()[0].as_slice(), b"new8");
-        assert_eq!(load(w.slots(k, 5, 7).unwrap()).unwrap().len(), 2);
+        assert_eq!(load(w.slots(k, 5, 7, usize::MAX).unwrap()).unwrap().len(), 2);
+    }
+
+    /// A read bounded in bytes returns the first entries that fit, and never
+    /// nothing: in memory as well as on disk.
+    #[tokio::test]
+    async fn reads_are_bounded_in_bytes() {
+        let d = tempfile::tempdir().unwrap();
+        let k = (0, 1);
+        let w = RaftWal::open(d.path()).unwrap();
+        let count = |w: &RaftWal, start, max| w.slots(k, start, 11, max).unwrap().len();
+        {
+            // Not written yet.
+            let _hold = w.pause();
+            w.append(k, (1..=10).map(|i| (i, vec![0; 1000])).collect(), noop()).unwrap();
+            assert_eq!(count(&w, 1, 3500), 3);
+        }
+        w.flush().await.unwrap();
+        // Records on disk also carry their frame.
+        assert_eq!(count(&w, 1, 3500), 3);
+        assert_eq!(count(&w, 9, 3500), 2);
+        assert_eq!(count(&w, 1, 10), 1, "an entry larger than the bound goes alone");
+        assert_eq!(count(&w, 1, usize::MAX), 10);
     }
 
     /// Group commit: appends of every group pending when a round starts

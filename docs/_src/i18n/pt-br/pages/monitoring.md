@@ -1,4 +1,4 @@
-<!-- source: b0347c03a6d9 -->
+<!-- source: 9d63c153980c -->
 # Monitoramento e autoscaling {#monitoring-and-autoscaling}
 
 O GuaraMQ oferece métricas no formato Prometheus para visibilidade operacional, scalers nativos para KEDA alinhados ao paralelismo por agregado e um endpoint de saúde sem autenticação para probes de orquestradores.
@@ -24,7 +24,7 @@ Configure o Prometheus para coletar `http://<broker>:8080/metrics`. A tabela aba
 | `broker_disk_usage_pct`, `broker_disk_circuit_breaker_tripped` | Percentual de uso de disco e estado do circuit breaker de disco |
 | `broker_tiering_cache_bytes`, `broker_tiering_cache_segments`, `broker_tiering_cache_capacity_bytes` | Segmentos do S3 baixados e mantidos em cache local para leitura, junto com o limite de `--tiering-cache-bytes` (veja [Lendo o histórico no S3](storage.html#reading-tiered-history)) |
 | `broker_tiering_downloads_total`, `broker_tiering_range_reads_total`, `broker_tiering_downloaded_bytes_total`, `broker_tiering_cache_hits_total` | Leituras de histórico com tiering: segmentos inteiros baixados, *range requests*, bytes transferidos do S3 e leituras atendidas pelo cache local |
-| `broker_storage_reads_in_flight{lane}`, `broker_storage_reads_waiting{lane}`, `broker_storage_read_permits{lane}` | Leituras de armazenamento em execução, leituras aguardando permissão e limite configurado para cada faixa; `lane` é `tail` ou `historical` (veja [Escritas, leituras ao vivo e histórico](storage.html#writes-live-reads-and-history)) |
+| `broker_storage_reads_in_flight{lane}`, `broker_storage_reads_waiting{lane}`, `broker_storage_reads_waited_total{lane}`, `broker_storage_read_permits{lane}` | Leituras de armazenamento em execução, leituras aguardando permissão, leituras que precisaram esperar desde a inicialização e limite configurado para cada faixa; `lane` é `tail` ou `historical` (veja [Escritas, leituras ao vivo e histórico](storage.html#writes-live-reads-and-history)) |
 | `broker_storage_read_wait_seconds{lane}`, `broker_storage_reads_total{lane}` | Histograma do tempo que as leituras aguardaram por uma permissão e total de leituras concluídas desde a inicialização |
 | `broker_batch_cache_bytes`, `broker_batch_cache_batches`, `broker_batch_cache_capacity_bytes`, `broker_batch_cache_hits_total`, `broker_batch_cache_misses_total` | Lotes do log mantidos em memória para acelerar entregas, capacidade do cache e contagem de acertos/erros (*hits* e *misses*) (veja [Lotes em memória](storage.html#batches-in-memory)) |
 | `broker_storage_writes_in_flight`, `broker_storage_write_threads`, `broker_storage_writes_total`, `broker_storage_write_queue_seconds` | Escritas em execução nas threads dedicadas de armazenamento, número de threads, total de escritas desde a inicialização e histograma do tempo de espera por uma thread |

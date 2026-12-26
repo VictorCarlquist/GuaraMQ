@@ -89,6 +89,16 @@ jobs:
         run: |
           pip install -r tests/e2e/requirements.txt
           cargo build --locked --bin guaramq
+      - name: Previous release's binary
+        # The rolling upgrade tests start from it. Update it with each release.
+        if: matrix.shard == 'rest'
+        env:
+          PREVIOUS: ghcr.io/victorcarlquist/guaramq:0.3.1@sha256:7b111f577e13c4556c05fec62998f2688396f1c05e3ae3588ec72929aafc6441
+        run: |
+          id=$(docker create "$PREVIOUS")
+          docker cp "$id:/usr/local/bin/guaramq" "$RUNNER_TEMP/guaramq-previous"
+          docker rm "$id"
+          echo "GUARAMQ_OLD_BIN=$RUNNER_TEMP/guaramq-previous" >> "$GITHUB_ENV"
       - name: Wait for PostgreSQL and S3
         run: .github/scripts/services.sh wait
       - name: Tests

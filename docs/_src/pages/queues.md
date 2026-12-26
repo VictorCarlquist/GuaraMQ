@@ -53,7 +53,7 @@ Replays read from the log in the background on the dedicated historical read lan
 
 When multiple replays run at once, they share the historical lane on a first-come, first-served basis: each individual replay runs slower, while the write path stays unaffected. Watch `broker_storage_reads_waiting{lane="historical"}` to monitor queued historical reads.
 
-Note that replaying into a queue that has already consumed part of that history will redeliver those events: a queue tracks only what is still pending, not a full history of previously acknowledged events.
+Note that replaying into a queue that has already consumed part of that history will redeliver those events: a queue tracks only what is still pending, not a full history of previously acknowledged events. The replay keeps its own progress, so after a restart or a change of leader it resumes where it was.
 
 ## Memory
 
