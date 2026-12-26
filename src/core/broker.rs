@@ -732,6 +732,17 @@ impl Broker {
         Ok(crate::backup::list(root))
     }
 
+    /// See [`EventLogStore::confirm_reads`].
+    pub async fn confirm_reads(&self) -> Result<u64, CoreError> {
+        self.ensure_leader()?;
+        self.inner.events.confirm_reads().await.map_err(|e| match e {
+            StorageError::NotLeader => {
+                CoreError::NotLeader("the leader could not confirm the read with a majority of the nodes".into())
+            }
+            e => e.into(),
+        })
+    }
+
     pub fn event_store(&self) -> Arc<dyn EventLogStore> {
         self.inner.events.clone()
     }
@@ -1217,10 +1228,32 @@ impl Broker {
             .retain(|e| e.name != name && !physical.contains(&e.name));
         self.inner.registry.partitions.write().unwrap().remove(name);
         for p in &physical {
-            self.inner.registry.exchanges.write().unwrap().remove(p);
+            let handle = self.inner.registry.exchanges.write().unwrap().remove(p);
+            if let Some(mut head) = handle.map(|h| h.head) {
+                // Publishes already accepted reach the queues before the
+                // deletion does.
+                let ended = async { while head.changed().await.is_ok() {} };
+                let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
+            }
             self.inner.events.delete_exchange(p).await?;
         }
         self.save(&snap).await?;
+        // With the topology still locked: nobody declares it again before the
+        // queues let go of the old one. After a crash here, the boot does it.
+        let queues: Vec<QueueSender> =
+            self.inner.registry.queues.read().unwrap().values().map(|q| q.tx.clone()).collect();
+        let mut recorded = Vec::new();
+        for p in &physical {
+            for q in &queues {
+                let (reply, rx) = oneshot::channel();
+                if q.send(QueueMsg::ExchangeDeleted { exchange: p.clone(), reply }).is_ok() {
+                    recorded.push(rx);
+                }
+            }
+        }
+        for rx in recorded {
+            let _ = rx.await;
+        }
         tracing::info!(exchange = %name, "exchange removida");
         Ok(())
     }
@@ -1550,6 +1583,14 @@ impl Broker {
                         reply: tx,
                     })
                     .await;
+                let _ = rx.await;
+            }
+        }
+        // The queue recorded the binding, for what it still has pending,
+        // before the topology forgets it.
+        if let Some(q) = self.queue(queue) {
+            let (tx, rx) = oneshot::channel();
+            if q.tx.send(QueueMsg::AckDescs { descs: vec![], reply: tx }).is_ok() {
                 let _ = rx.await;
             }
         }
@@ -1899,8 +1940,40 @@ async fn scan_pending(
             });
     }
     let mut out = queue::InitialBacklog::default();
-    // Replays with their own progress whose binding still exists.
-    let mut keys: Vec<ReplayKey> = recovered.checkpoints.keys().filter_map(|k| ReplayKey::parse(k)).collect();
+    let names: std::collections::HashSet<&String> = (recovered.checkpoints.keys())
+        .chain(recovered.ack_cursors.keys().map(|(x, _)| x))
+        .chain(recovered.retries.keys().map(|(x, _)| x))
+        .chain(recovered.dlq_entries.values().flatten().map(|e| &e.exchange))
+        .collect();
+    let known: std::collections::BTreeSet<String> =
+        names.into_iter().map(|x| queue::replay::reserved(x).map_or(x.to_string(), |(_, x)| x)).collect();
+    // (The default exchange and `amq.*` cannot be deleted.)
+    out.deleted = known
+        .into_iter()
+        .filter(|x| !x.is_empty() && !x.starts_with("amq.") && !snap.exchanges.iter().any(|e| e.name == *x))
+        .collect();
+    let restarts = ReplayKey::restarts(recovered.checkpoints.keys());
+    // Bindings that were removed with events still pending.
+    for k in recovered.checkpoints.keys().filter_map(|k| queue::replay::UnboundKey::parse(k)) {
+        if restarts.get(&k.exchange).is_none_or(|r| k.id > r.id)
+            && let Some(e) = snap.exchanges.iter().find(|e| e.name == k.exchange)
+        {
+            by_exchange.entry(k.exchange).or_default().push(BindingFilter {
+                kind: e.kind,
+                binding_key: k.binding_key,
+                arguments: k.arguments,
+                start_offset: k.from,
+                end_offset: k.to,
+            });
+        }
+    }
+    // Replays with their own progress, each with its binding.
+    let mut keys: Vec<ReplayKey> = recovered
+        .checkpoints
+        .keys()
+        .filter_map(|k| ReplayKey::parse(k))
+        .filter(|k| !k.is_restart() && restarts.get(&k.exchange).is_none_or(|r| k.id > r.id))
+        .collect();
     keys.sort_by_key(|k| k.id);
     for k in keys {
         let binding = by_exchange.get(&k.exchange).into_iter().flatten().find(|f| {
@@ -1915,6 +1988,12 @@ async fn scan_pending(
             });
         }
     }
+    // The queue is past what these removed bindings routed.
+    for (exchange, filters) in by_exchange.iter_mut() {
+        let restart = restarts.get(exchange).map(|k| k.to_string());
+        let done = recovered.checkpoints.get(restart.as_ref().unwrap_or(exchange)).copied().unwrap_or(0);
+        filters.retain(|f| f.end_offset >= done);
+    }
     // Per exchange, its replays first (their events are older), then what
     // follows the queue's own checkpoint.
     let mut sources: Vec<(&String, &Vec<BindingFilter>, u16)> = Vec::new();
@@ -1927,8 +2006,9 @@ async fn scan_pending(
         sources.push((exchange, filters, 0));
     }
     for (exchange, filters, replay) in sources {
+        let restart = restarts.get(exchange).map(|k| k.to_string());
         let (progress, min_start, end) = match replay {
-            0 => (exchange.as_str(), filters.iter().map(|f| f.start_offset).min().unwrap_or(1), u64::MAX),
+            0 => (restart.as_ref().unwrap_or(exchange).as_str(), filters.iter().map(|f| f.start_offset).min().unwrap_or(1), filters.iter().map(|f| f.end_offset).max().unwrap_or(0)),
             r => {
                 let r = &out.replays[r as usize - 1];
                 (&*r.key, r.filter.start_offset, r.to)
@@ -2008,6 +2088,7 @@ async fn scan_pending(
         // A range with nothing left unacknowledged needs no reading.
         out.paged_out.extend(in_log.filter(|p| p.count > 0));
     }
+    by_exchange.retain(|_, filters| !filters.is_empty());
     out.filters = by_exchange;
     Ok(out)
 }
@@ -2151,13 +2232,19 @@ mod tests {
             }
         }
 
-        /// Unbinds `key` if it is bound, and binds it with a replay.
-        fn rebind(&mut self, key: &str, from: Option<u64>) {
+        fn unbind(&mut self, key: &str) {
             let head = self.stored.len() as u64;
             self.snap.bindings.retain(|b| b.binding_key != key);
             for f in self.filters.iter_mut().filter(|f| f.binding_key == key && f.end_offset == u64::MAX) {
                 f.end_offset = head;
+                self.engine.unbound("ex", f, head);
             }
+        }
+
+        /// Unbinds `key` if it is bound, and binds it with a replay.
+        fn rebind(&mut self, key: &str, from: Option<u64>) {
+            self.unbind(key);
+            let head = self.stored.len() as u64;
             let start = from.unwrap_or(head + 1);
             let filter = BindingFilter {
                 kind: ExchangeKind::Topic, binding_key: key.into(), arguments: Default::default(),
@@ -2240,6 +2327,27 @@ mod tests {
             self.owed.clear();
         }
 
+        /// Deletes the exchange and declares it again; `crash` = the broker
+        /// stops before the queue hears of it.
+        async fn recreate(&mut self, crash: bool) {
+            self.log.delete_exchange("ex").await.unwrap();
+            self.stored.clear();
+            self.owed.clear();
+            self.dead.clear();
+            self.snap.bindings.clear();
+            if crash {
+                let def = self.snap.exchanges.remove(0);
+                self.crash().await;
+                self.snap.exchanges.push(def);
+            } else {
+                self.engine.forget_exchange("ex");
+                self.replays.iter_mut().for_each(|r| r.filter.end_offset = 0);
+                self.filters.clear();
+                self.flush();
+            }
+            self.log.open_exchange("ex", Default::default()).await.unwrap();
+        }
+
         /// What a redrive has not delivered yet is still in the DLQ too.
         async fn crash(&mut self) {
             self.flush();
@@ -2250,6 +2358,9 @@ mod tests {
             self.engine = Self::engine(self.limit, self.epoch, state);
             for r in &initial.replays {
                 self.engine.restore_replay(r.key.clone(), &r.exchange, r.to);
+            }
+            for x in &initial.deleted {
+                self.engine.forget_exchange(x);
             }
             for p in initial.paged_out {
                 self.engine.restore_paged_out(p);
@@ -2267,19 +2378,10 @@ mod tests {
             let (back, stay) = self.dead.iter().partition(|o| draining(o));
             self.dead = stay;
             self.owed.append(&mut { back });
-            // The boot only knows the current bindings: what a removed one
-            // had routed is not read again (unless a replay covers it).
-            let none = HeaderMap::new();
-            let (filters, replays, stored, state) = (&self.filters, &self.replays, &self.stored, &self.state);
-            self.owed.retain(|&o| {
-                let key = &stored[o as usize - 1].0;
-                filters.iter().chain(replays.iter().map(|r| &r.filter)).any(|f| f.matches(o, key, &none))
-                    || state.dlq_entries.values().flatten().any(|e| e.offset == o)
-            });
         }
     }
 
-    /// #103, #104, #106: whatever the queue goes through, each event that is
+    /// #103, #104, #106, #135, #136: whatever the queue goes through, each event that is
     /// due is delivered, and none comes back after it was acknowledged.
     #[tokio::test]
     async fn no_event_is_lost_or_repeated_across_replays_and_crashes() {
@@ -2318,6 +2420,11 @@ mod tests {
                         trace.push(format!("replay {k} from {from}"));
                         s.rebind(k, Some(from));
                     }
+                    15 if rnd(2) == 0 => {
+                        let k = ["k1", "k2"][rnd(2) as usize];
+                        trace.push(format!("unbind {k}"));
+                        s.unbind(k);
+                    }
                     15 => {
                         trace.push("redrive".into());
                         // Aggregates already being redriven are skipped.
@@ -2330,6 +2437,13 @@ mod tests {
                     16 if rnd(3) == 0 => {
                         trace.push("purge".into());
                         s.purge();
+                    }
+                    16 if rnd(3) == 0 => {
+                        let crash = rnd(2) == 0;
+                        trace.push(format!("recreate, crash {crash}"));
+                        s.recreate(crash).await;
+                        s.rebind("k1", None);
+                        s.rebind("k2", None);
                     }
                     17 if !s.owed.is_empty() => {
                         let o = *s.owed.iter().nth(rnd(s.owed.len() as u64) as usize).unwrap();

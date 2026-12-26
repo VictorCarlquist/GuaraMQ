@@ -492,3 +492,24 @@ def test_lagging_follower_catches_up_over_a_slow_link(window):
         conn.close()
     finally:
         c.close()
+
+
+def test_a_leader_without_a_majority_does_not_answer_reads(raft3):
+    """#138: it may have been replaced already."""
+    leader, _ = raft3.leader()
+    conn, ch = setup(leader, queue="q.fresh")
+    publish(ch, "pedidos.log", "pedido.pago", b"x", agg="fresh", expected=0)
+    urls = ["/admin/exchanges/pedidos.log/events", "/admin/exchanges/pedidos.log/events/1",
+            "/admin/exchanges/pedidos.log/aggregates/fresh"]
+    assert [leader.http(u)[0] for u in urls] == [200] * 3
+    others = raft3.followers(leader)
+    try:
+        for n in others:
+            os.kill(n.proc.pid, signal.SIGSTOP)
+        for u in urls:
+            assert leader.http(u)[0] == 503, u
+        assert leader.http(urls[0] + "?stale=true")[0] == 200
+    finally:
+        for n in others:
+            os.kill(n.proc.pid, signal.SIGCONT)
+    conn.close()

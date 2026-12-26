@@ -13,6 +13,11 @@ use crate::storage::traits::{
     TopologySnapshot, TopologyStore,
 };
 use async_trait::async_trait;
+use openraft::raft::ReadPolicy;
+use std::time::Duration;
+
+/// How long a read waits for a quorum to confirm the leader.
+pub const CONFIRM_READS: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub struct Replicated {
@@ -37,6 +42,23 @@ impl Replicated {
 
 #[async_trait]
 impl EventLogStore for Replicated {
+    /// A leader that was replaced without noticing fails here.
+    async fn confirm_reads(&self) -> Result<u64, StorageError> {
+        let confirmed = async {
+            let l = self.raft.get_read_linearizer(ReadPolicy::ReadIndex).await.map_err(|e| e.to_string())?;
+            let state = l.await_ready(&self.raft).await.map_err(|e| e.to_string())?;
+            Ok::<u64, String>(state.read_log_id().index())
+        };
+        match tokio::time::timeout(CONFIRM_READS, confirmed).await {
+            Ok(Ok(index)) => Ok(index),
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "read not confirmed (not leader / no quorum)");
+                Err(StorageError::NotLeader)
+            }
+            Err(_) => Err(StorageError::NotLeader),
+        }
+    }
+
     async fn open_exchange(
         &self,
         exchange: &str,

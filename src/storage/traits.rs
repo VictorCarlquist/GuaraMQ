@@ -323,6 +323,13 @@ pub trait EventLogStore: Send + Sync {
         Err(StorageError::Unsupported("seed_versions is not supported by this connector".into()))
     }
 
+    /// Returns once a read of this store sees every write that was confirmed
+    /// before the call, or fails if that cannot be known. A replicated store
+    /// asks a quorum, and answers with the log index that covers those writes.
+    async fn confirm_reads(&self) -> Result<u64, StorageError> {
+        Ok(0)
+    }
+
     /// First offset still stored (1 until retention deletes something).
     async fn log_start(&self, _exchange: &str) -> Result<u64, StorageError> {
         Ok(1)

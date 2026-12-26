@@ -208,6 +208,11 @@ pub enum QueueMsg {
         exchange: String,
         before: u64,
     },
+    /// The exchange was deleted; answered once the queue recorded it.
+    ExchangeDeleted {
+        exchange: String,
+        reply: oneshot::Sender<()>,
+    },
     /// Oldest offset of an exchange still referenced (retention).
     OldestReferenced {
         exchange: String,
@@ -334,6 +339,8 @@ pub struct InitialBacklog {
     pub paged_out: Vec<PagedOut>,
     /// Replays with their own progress, oldest first.
     pub replays: Vec<replay::ReplaySource>,
+    /// Exchanges the queue has state of and that no longer exist.
+    pub deleted: Vec<String>,
     /// Binding filters per exchange (paging reads the log through them).
     pub filters: HashMap<String, Vec<BindingFilter>>,
 }
@@ -363,6 +370,10 @@ pub fn spawn(
     let mut engine = QueueEngine::new(cfg.clone(), rt.tokens.clone(), recovered);
     for r in &initial.replays {
         engine.restore_replay(r.key.clone(), &r.exchange, r.to);
+    }
+    // The broker stopped before the queue heard of the deletion.
+    for x in &initial.deleted {
+        engine.forget_exchange(x);
     }
     for p in initial.paged_out {
         engine.restore_paged_out(p);
@@ -501,6 +512,7 @@ impl QueueActor {
                     })
                 {
                     f.end_offset = last_offset;
+                    self.engine.unbound(&exchange, f, last_offset);
                 }
                 self.prune_filters(&exchange);
             }
@@ -629,6 +641,18 @@ impl QueueActor {
                 if n > 0 {
                     tracing::warn!(queue = %self.name, %exchange, before, dropped = n, "forced retention: pointers to deleted events dropped");
                 }
+            }
+            QueueMsg::ExchangeDeleted { exchange, reply } => {
+                self.filters.remove(&exchange);
+                for r in self.replays.write().unwrap().iter_mut().filter(|r| *r.exchange == *exchange) {
+                    r.filter.end_offset = 0; // matches nothing of the next exchange
+                }
+                if self.engine.forget_exchange(&exchange) {
+                    tracing::info!(queue = %self.name, %exchange, "exchange deleted: the queue's progress in it starts over");
+                }
+                post.push(Box::new(move || {
+                    let _ = reply.send(());
+                }));
             }
             QueueMsg::OldestReferenced { exchange, reply } => {
                 let _ = reply.send(self.engine.oldest_referenced(&exchange));
