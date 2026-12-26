@@ -104,7 +104,7 @@ def downloads_on_disk(b):
 def test_segments_tiered_and_read_back_on_replay(make_broker):
     b = make_broker(*args())
     payload = fill(b)
-    wait_tiered(b)
+    tiered = set(wait_tiered(b))
     # Replay reads tiered segments transparently (downloads from S3).
     conn = b.connect()
     ch = conn.channel()
@@ -124,7 +124,10 @@ def test_segments_tiered_and_read_back_on_replay(make_broker):
     status, r = b.http("/admin/exchanges/tier.log/aggregates/t?from_version=1&limit=3")
     assert status == 200 and [e["version"] for e in r["events"]] == [1, 2, 3]
     conn.close()
-    assert not still_local(b), "reads never restore tiered segments as local files"
+    # Only segments tiered before the reads: the restart may be tiering a newer
+    # one right now (see still_local).
+    restored = [m for m in still_local(b) if m in tiered]
+    assert not restored, "reads never restore tiered segments as local files"
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
