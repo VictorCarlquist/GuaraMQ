@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Arquitetura (interativa) | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/architecture.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/architecture.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/architecture.html">
@@ -57,26 +57,26 @@
   <main class="content">
     <div class="crumb">Conceitos</div>
     <article><h1 id="architecture-interactive">Arquitetura (interativa)<a class="anchor" href="#architecture-interactive" title="Permanent link">#</a></h1>
-<p>O broker inteiro em uma tela. Clique em qualquer caixa para ler sobre ela, aperte <strong>Ver uma publicação</strong> para seguir um evento do publicador até os consumidores, e mude para <strong>Cluster Raft</strong> para ver onde a replicação entra.</p>
+<p>Explore o broker inteiro em uma única tela interativa. Clique em qualquer caixa para entender o papel de cada componente, clique em <strong>Simular uma publicação</strong> para acompanhar um evento do publicador até os consumidores e alterne para <strong>Cluster Raft</strong> para ver onde a replicação entra no fluxo de escrita.</p>
 <div class="arch" id="arch"><noscript>Este diagrama precisa de JavaScript. O mesmo caminho está descrito em <a href="exchanges.html">Exchanges são logs</a> e <a href="queues.html">Filas e agregados</a>.</noscript></div>
 <script src="../assets/architecture.js"></script>
 
 <h2 id="the-path-of-one-event">O caminho de um evento<a class="anchor" href="#the-path-of-one-event" title="Permanent link">#</a></h2>
 <ol>
-<li>O <strong>publicador</strong> envia o evento com o seu agregado (<code>order-42</code>) e, se quiser, a versão que ele espera.</li>
-<li>O <strong>ator da exchange</strong>, o único escritor daquele log, confere a versão e se isto é um reenvio.</li>
-<li>O evento é anexado ao <strong>log</strong>, com um <code>fsync</code> por lote. Num cluster Raft, esse <code>fsync</code> acontece no log do Raft, e um quórum de nós precisa ter a entrada; cada nó sincroniza o próprio log depois, num checkpoint.</li>
-<li>Só agora o publicador recebe a <strong>confirmação</strong>.</li>
-<li>O <strong>roteador</strong> dá a cada fila que combina um ponteiro, o offset do evento. Sem cópias.</li>
-<li>Cada <strong>fila</strong> entrega a cabeça da subfila do agregado. O próximo evento de <code>order-42</code> espera; os outros agregados continuam fluindo. Um backlog longo fica no log e é lido de volta à medida que a fila esvazia.</li>
-<li>O <strong>consumidor</strong> recebe o payload, lido do log pelo offset.</li>
-<li>O <strong>ack</strong> é persistido e o próximo evento do agregado é liberado.</li>
+<li>O <strong>publicador</strong> envia o evento com o identificador do agregado (<code>order-42</code>) e, opcionalmente, a versão esperada.</li>
+<li>O <strong>ator da exchange</strong> — único escritor daquele log — valida a versão esperada e verifica se a publicação é um reenvio duplicado.</li>
+<li>O evento é anexado ao <strong>log</strong>, amortizado em um único <code>fsync</code> por lote. Em um cluster Raft, esse <code>fsync</code> ocorre no log do Raft e exige que um quórum de nós possua a entrada; cada nó sincroniza seu próprio log local posteriormente, durante um checkpoint.</li>
+<li>Somente após essa persistência o publicador recebe a <strong>confirmação</strong>.</li>
+<li>O <strong>roteador</strong> entrega a cada fila correspondente apenas um ponteiro leve — o offset do evento no log — sem copiar o payload.</li>
+<li>Cada <strong>fila</strong> entrega o primeiro evento da subfila do agregado. O próximo evento de <code>order-42</code> aguarda a confirmação do anterior, enquanto outros agregados continuam fluindo em paralelo. Se o backlog crescer demais, o excedente permanece no log e é trazido de volta à memória conforme a fila esvazia.</li>
+<li>O <strong>consumidor</strong> recebe o payload, lido diretamente do log da exchange pelo offset.</li>
+<li>Quando o consumidor confirma o processamento, o <strong>ack</strong> é persistido e o próximo evento do agregado é liberado para entrega.</li>
 </ol>
 <h2 id="where-to-go-next">Para onde ir agora<a class="anchor" href="#where-to-go-next" title="Permanent link">#</a></h2>
 <ul>
-<li><a href="exchanges.html">Exchanges são logs</a> e <a href="queues.html">Filas e agregados</a> explicam cada metade em detalhes.</li>
-<li><a href="clustering.html">Visão geral do cluster</a> cobre o lease no PostgreSQL, Raft e Multi-Raft.</li>
-<li>O <a href="https://github.com/VictorCarlquist/GuaraMQ/blob/main/ARCHITECTURE.md">manifesto de arquitetura</a> (em inglês) tem o design completo, os trade-offs e as limitações conhecidas.</li>
+<li><a href="exchanges.html">Exchanges são logs</a> e <a href="queues.html">Filas e agregados</a> detalham cada metade da arquitetura do broker.</li>
+<li><a href="clustering.html">Visão geral do cluster</a> explica o modo com lease no PostgreSQL, Raft e Multi-Raft.</li>
+<li>O <a href="https://github.com/VictorCarlquist/GuaraMQ/blob/main/ARCHITECTURE.md">manifesto de arquitetura</a> (em inglês) apresenta o design completo, os trade-offs e as limitações conhecidas.</li>
 </ul></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/architecture.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="tutorial.html"><span>Anterior</span>Tutorial: sua primeira aplicação</a><a class="next" href="exchanges.html"><span>Próxima</span>Exchanges são logs</a></nav>

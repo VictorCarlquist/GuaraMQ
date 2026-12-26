@@ -1,11 +1,11 @@
-<!-- source: e2caf12f932a -->
+<!-- source: 6d7697d50c65 -->
 # Backup e restauração {#backup-and-restore}
 
-Os backups são lógicos e incrementais, e passam pelas mesmas interfaces de armazenamento que todo o resto. Por isso funcionam com qualquer backend, e você pode restaurar num backend diferente (backup do `fs_log`, restauração no `embedded_kv`).
+Os backups do GuaraMQ são **lógicos** e **incrementais**. Como tanto o backup quanto a restauração passam pelas mesmas interfaces de armazenamento usadas pelo restante do broker — em vez de copiar arquivos internos diretamente —, o mecanismo funciona com qualquer backend e permite até migrar entre backends diferentes (por exemplo, fazer backup de `fs_log` e restaurar em `embedded_kv`).
 
-## Com o broker rodando {#with-the-broker-running}
+## Com o broker em execução {#with-the-broker-running}
 
-Inicie o broker com `--backup-dir /backups`, e então:
+Você pode gerar backups consistentes online sem interromper o tráfego. Inicie o broker com `--backup-dir /backups` e, em seguida, acione e liste os backups pela API administrativa:
 
 ```bash
 curl -u admin:... -X POST localhost:8080/admin/backup \
@@ -13,33 +13,35 @@ curl -u admin:... -X POST localhost:8080/admin/backup \
 curl -u admin:... localhost:8080/admin/backups
 ```
 
-Rode de novo com o mesmo nome e só o que mudou é exportado.
+Ao executar a requisição novamente com o mesmo `name`, o broker realiza uma exportação incremental, gravando apenas o que mudou desde o backup anterior.
 
-## Offline {#offline}
+## Backup e restauração offline {#offline}
 
-Com o broker parado, usando as mesmas opções de armazenamento do broker:
+Com o broker parado, utilize a CLI `guaramq` com as mesmas opções de armazenamento configuradas no broker:
 
 ```bash
 guaramq backup  --to /backups/nightly --data-dir ./data
-guaramq restore --from /backups/nightly --data-dir ./data-new                          # everything
-guaramq restore --from /backups/nightly --data-dir ./data-new --until-ms 1764430000000  # point in time
+guaramq restore --from /backups/nightly --data-dir ./data-new                          # restauração completa
+guaramq restore --from /backups/nightly --data-dir ./data-new --until-ms 1764430000000  # ponto no tempo
 ```
 
-## Um cluster novo a partir de um backup {#a-new-cluster-from-a-backup}
+## Criando um novo cluster a partir de um backup {#a-new-cluster-from-a-backup}
+
+Para inicializar um novo cluster Raft ou Multi-Raft diretamente a partir de um backup, passe `--restore-from` ao subir os nós:
 
 ```bash
 guaramq --storage-backend raft ... --restore-from /backups/nightly
 ```
 
-O primeiro líder restaura pelo Raft, então todas as réplicas recebem os dados. No Multi-Raft há um diretório por grupo (`group-<g>`), e o cluster novo precisa ter o mesmo número de grupos.
+O primeiro líder eleito executa a restauração por meio do Raft, garantindo que todas as réplicas recebam os mesmos dados. No modo Multi-Raft, o backup contém um diretório por grupo (`group-<g>`), e o novo cluster precisa ser configurado com o mesmo número de grupos.
 
 ## Como funciona {#how-it-works}
 
-- **Incremental**: os logs são append-only, então cada execução exporta só os offsets depois do backup anterior. Se uma exchange foi recriada, ou se a retenção apagou além do fim do backup, essa exchange é exportada de novo do zero. Um backup pode guardar mais histórico que o log ao vivo.
-- **Consistente e seguro contra quedas**: o estado das filas é lido antes das cabeças dos logs, então nenhuma fila aponta além dos eventos exportados. Arquivos novos levam um número de geração, cada bloco tem um CRC, e o `manifest.json` é substituído de forma atômica no fim. Um backup interrompido deixa o anterior intacto.
-- **Ponto no tempo**: cada log volta ao seu último evento com `timestamp <= until`. As posições das filas, as novas tentativas, os ponteiros da DLQ e os bindings são ajustados para que nada aponte para um offset que não existe mais.
-- **As versões são preservadas**: as versões dos agregados anteriores ao primeiro offset do backup são salvas, então um log restaurado nunca reutiliza uma versão.
-- **Destino seguro**: a restauração só roda num destino vazio. Foi interrompida? Rode de novo e ela continua de onde parou.
+- **Incremental**: como os logs de eventos são *append-only*, cada execução exporta apenas os offsets gravados após o backup anterior. Se uma exchange for recriada, ou se a política de retenção remover eventos além do ponto final do último backup, essa exchange é exportada novamente do zero. Assim, um backup pode manter um histórico mais longo do que o log ao vivo.
+- **Consistente e seguro contra falhas**: o estado das filas é lido antes das cabeças dos logs, garantindo que nenhuma fila restaurada aponte além dos eventos exportados. Novos arquivos recebem um número de geração, cada bloco possui um checksum CRC e o arquivo `manifest.json` é substituído atomicamente ao final. Se o backup for interrompido no meio, o backup anterior permanece intacto.
+- **Recuperação em um ponto no tempo**: ao restaurar com `--until-ms`, cada log retrocede até o último evento com `timestamp <= until`. Posições de filas, novas tentativas agendadas, ponteiros da DLQ e bindings são ajustados automaticamente para que nada referencie um offset que não existe mais.
+- **Preservação de versões**: as versões dos agregados anteriores ao primeiro offset do backup são registradas, garantindo que um log restaurado nunca reutilize uma versão já emitida.
+- **Destino seguro e retomável**: a restauração só grava em um diretório de destino vazio para evitar sobrescritas acidentais. Se o processo for interrompido, basta executá-lo novamente para continuar de onde parou.
 
 !!! note "Nota"
-    Os snapshots de agregado (`PUT .../snapshot`) são um cache reconstruído a partir dos eventos, então não entram no backup.
+    Os snapshots de agregado (`PUT .../snapshot`) funcionam como um cache reconstruído a partir dos eventos e, por isso, não entram no backup.

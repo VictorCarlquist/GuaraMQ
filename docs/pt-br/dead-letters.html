@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dead letters e redrive | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/dead-letters.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/dead-letters.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/dead-letters.html">
@@ -57,17 +57,24 @@
   <main class="content">
     <div class="crumb">Conceitos</div>
     <article><h1 id="dead-letters-and-redrive">Dead letters e redrive<a class="anchor" href="#dead-letters-and-redrive" title="Permanent link">#</a></h1>
-<p>Alguns eventos simplesmente não funcionam: um bug, dados ruins, uma dependência fora do ar por horas. Depois de <code>x-max-retries</code> entregas (ou de um <code>basic.reject</code>), o evento vira uma dead letter.</p>
+<p>Nem todo evento consegue ser processado com sucesso: um bug na aplicação, dados inválidos ou uma dependência fora do ar por horas podem impedir o consumo. Depois de <code>x-max-retries</code> tentativas de entrega — ou de um <code>basic.reject</code> / <code>basic.nack(requeue=False)</code> explícito —, o broker move o evento para a dead-letter queue (DLQ).</p>
 <h2 id="quarantine-why-the-aggregate-stops">Quarentena: por que o agregado para<a class="anchor" href="#quarantine-why-the-aggregate-stops" title="Permanent link">#</a></h2>
-<p>Aqui está a pegadinha do Event Sourcing: se o evento 5 de <code>order-42</code> falhou, entregar o evento 6 aplicaria mudanças em cima de um estado que nunca recebeu o evento 5. Por isso, por padrão, o agregado inteiro entra em <strong>quarentena</strong>:</p>
+<p>Em Event Sourcing, a ordem dos eventos é essencial: se o evento 5 de <code>order-42</code> falhou, entregar o evento 6 aplicaria mudanças sobre um estado que nunca recebeu o evento 5, corrompendo silenciosamente o agregado. Para evitar esse problema, o GuaraMQ coloca o agregado inteiro em <strong>quarentena</strong> por padrão:</p>
 <ul>
-<li>o evento 5 vai para a DLQ;</li>
-<li>os eventos 6, 7, ... de <code>order-42</code>, inclusive os futuros, esperam na DLQ também, em ordem;</li>
-<li>todos os outros agregados continuam fluindo normalmente.</li>
+<li>O evento 5 é movido para a DLQ.</li>
+<li>Os eventos 6, 7 e quaisquer novos eventos de <code>order-42</code> também ficam retidos na DLQ, em ordem.</li>
+<li>Todos os outros agregados da fila continuam fluindo normalmente.</li>
 </ul>
-<p>Essa é a política <code>cascade-aggregate</code> (padrão). Se os seus eventos são independentes, use <code>x-dlq-policy: message-only</code>: só o evento que falhou é movido e o agregado segue com o próximo.</p>
+<p>Esse comportamento padrão é definido pela política <code>x-dlq-policy: cascade-aggregate</code>. Se os eventos de um mesmo agregado forem independentes e puderem ser processados fora de ordem sem risco, configure <code>x-dlq-policy: message-only</code> na fila: apenas o evento com falha vai para a DLQ, e o agregado segue normalmente para o próximo.</p>
 <h2 id="the-dlq-stores-pointers-too">A DLQ também guarda ponteiros<a class="anchor" href="#the-dlq-stores-pointers-too" title="Permanent link">#</a></h2>
-<p>Dead letters são ponteiros para o log, como todo o resto, com o motivo, o número de tentativas e o horário. Os motivos são <code>max_retries_exceeded</code>, <code>rejected_no_requeue</code>, <code>ack_timeout</code> e <code>preceding_event_dead_lettered</code> (um evento que esperava atrás de um em quarentena). Se você definir <code>x-dead-letter-exchange</code>, uma cópia do evento também é publicada lá, com estes headers:</p>
+<p>Assim como as filas comuns, a DLQ armazena ponteiros leves para o log da exchange — sem duplicar payloads —, acompanhados do motivo da falha, do número de tentativas e do horário. Os motivos possíveis são:</p>
+<ul>
+<li><code>max_retries_exceeded</code>: o evento atingiu <code>x-max-retries</code> entregas sem receber <code>ack</code>.</li>
+<li><code>rejected_no_requeue</code>: o consumidor rejeitou o evento explicitamente sem reenfileirá-lo.</li>
+<li><code>ack_timeout</code>: o tempo de <code>ack</code> expirou na última tentativa de entrega.</li>
+<li><code>preceding_event_dead_lettered</code>: o evento foi retido na DLQ porque um evento anterior do mesmo agregado entrou em quarentena.</li>
+</ul>
+<p>Se você configurar <code>x-dead-letter-exchange</code> na fila, o GuaraMQ também publica uma cópia do evento nessa exchange com estes headers de diagnóstico:</p>
 <table>
 <thead>
 <tr>
@@ -78,36 +85,36 @@
 <tbody>
 <tr>
 <td><code>x-original-queue</code></td>
-<td>A fila onde ele morreu</td>
+<td>A fila em que o evento falhou</td>
 </tr>
 <tr>
 <td><code>x-original-exchange</code></td>
-<td>A exchange de onde ele veio</td>
+<td>A exchange de origem do evento</td>
 </tr>
 <tr>
 <td><code>x-dlq-reason</code></td>
-<td>Por quê</td>
+<td>O motivo da ida para a DLQ</td>
 </tr>
 <tr>
 <td><code>x-retry-count</code></td>
-<td>Quantas entregas</td>
+<td>Quantidade total de tentativas de entrega</td>
 </tr>
 <tr>
 <td><code>x-failed-at</code></td>
-<td>Quando (timestamp AMQP)</td>
+<td>Momento da falha (timestamp AMQP)</td>
 </tr>
 </tbody>
 </table>
 <h2 id="redrive">Redrive<a class="anchor" href="#redrive" title="Permanent link">#</a></h2>
-<p>Corrigiu o bug? Faça o redrive do agregado (ou da fila inteira):</p>
+<p>Depois de corrigir o bug ou restabelecer a dependência, faça o redrive do agregado em quarentena — ou de toda a fila — pela Admin API:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/queues/billing/redrive<span class="w"> </span><span class="se">\</span>
 <span class="w">     </span>-H<span class="w"> </span><span class="s1">&#39;content-type: application/json&#39;</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;aggregate_id&quot;: &quot;order-42&quot;}&#39;</span>
 </code></pre></div>
 
-<p>O agregado vai para o estado <code>draining</code>: os seus eventos mortos são entregues de novo, em ordem, e quando a DLQ fica vazia para ele, ele volta ao normal. Sem <code>aggregate_id</code>, todos os agregados em quarentena da fila passam pelo redrive.</p>
-<p>O <a href="console.html">console web</a> mostra a DLQ de cada fila com os motivos, e tem um botão de redrive por agregado.</p>
+<p>O agregado entra no estado <code>draining</code>: seus eventos na DLQ são reentregues na ordem original e, assim que a DLQ esvazia para ele, o agregado retorna ao fluxo normal. Se você omitir <code>aggregate_id</code> do corpo da requisição, todos os agregados em quarentena da fila passam pelo redrive.</p>
+<p>Você também pode inspecionar a DLQ de cada fila, consultar os motivos das falhas e acionar o redrive por agregado diretamente no <a href="console.html">console web</a>.</p>
 <h2 id="metrics-to-watch">Métricas para acompanhar<a class="anchor" href="#metrics-to-watch" title="Permanent link">#</a></h2>
-<p><code>broker_queue_quarantined_aggregates</code>, <code>broker_queue_dlq_pointers</code> e <code>broker_queue_dead_lettered_total</code> (veja <a href="monitoring.html">Monitoramento</a>). Um agregado em quarentena significa um cliente esperando, então crie um alerta para isso.</p>
+<p>Acompanhe <code>broker_queue_quarantined_aggregates</code>, <code>broker_queue_dlq_pointers</code> e <code>broker_queue_dead_lettered_total</code> (veja <a href="monitoring.html">Monitoramento</a>). Como um agregado em quarentena geralmente significa um cliente ou fluxo parado, configure um alerta para <code>broker_queue_quarantined_aggregates</code>.</p>
 <p>Próximo: <a href="idempotency.html">publicação idempotente</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/dead-letters.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="delivery.html"><span>Anterior</span>Entrega e confirmações (acks)</a><a class="next" href="idempotency.html"><span>Próxima</span>Publicação idempotente</a></nav>

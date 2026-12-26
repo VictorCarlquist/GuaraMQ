@@ -1,10 +1,10 @@
 # Backup and restore
 
-Backups are logical and incremental, and they go through the same storage interfaces as everything else. So they work with every backend, and you can restore into a different one (back up `fs_log`, restore into `embedded_kv`).
+GuaraMQ backups are **logical** and **incremental**. Because both backup and restore go through the same storage interfaces used by the rest of the broker rather than copying raw backend files, they work uniformly across every storage backend—and you can even migrate between backends by backing up from one (such as `fs_log`) and restoring into another (such as `embedded_kv`).
 
 ## With the broker running
 
-Start the broker with `--backup-dir /backups`, then:
+You can take consistent online backups without stopping traffic. Start the broker with `--backup-dir /backups`, then trigger and list backups through the admin API:
 
 ```bash
 curl -u admin:... -X POST localhost:8080/admin/backup \
@@ -12,33 +12,35 @@ curl -u admin:... -X POST localhost:8080/admin/backup \
 curl -u admin:... localhost:8080/admin/backups
 ```
 
-Run it again with the same name and only what changed is exported.
+Running the backup request again with the same `name` performs an incremental export, writing only what changed since the previous run.
 
 ## Offline
 
-With the broker stopped, using the same storage options as the broker:
+When the broker is stopped, use the `guaramq` CLI with the same storage flags you pass to the broker:
 
 ```bash
 guaramq backup  --to /backups/nightly --data-dir ./data
-guaramq restore --from /backups/nightly --data-dir ./data-new                          # everything
-guaramq restore --from /backups/nightly --data-dir ./data-new --until-ms 1764430000000  # point in time
+guaramq restore --from /backups/nightly --data-dir ./data-new                          # full restore
+guaramq restore --from /backups/nightly --data-dir ./data-new --until-ms 1764430000000  # point-in-time restore
 ```
 
 ## A new cluster from a backup
+
+To bootstrap a brand-new Raft or Multi-Raft cluster directly from a backup, pass `--restore-from` when starting the nodes:
 
 ```bash
 guaramq --storage-backend raft ... --restore-from /backups/nightly
 ```
 
-The first leader restores through Raft, so every replica gets the data. In Multi-Raft there is one directory per group (`group-<g>`), and the new cluster must have the same number of groups.
+The first elected leader replays the restore through Raft so every replica converges on the same data. In Multi-Raft mode, the backup contains one subdirectory per group (`group-<g>`), and the new cluster must be configured with the same number of groups.
 
 ## How it works
 
-- **Incremental**: logs are append-only, so each run exports only the offsets after the previous backup. If an exchange was recreated, or retention deleted past the end of the backup, that exchange is exported again from scratch. A backup can keep more history than the live log.
-- **Consistent and crash safe**: queue states are read before the log heads, so no queue points past the exported events. New files carry a generation number, every chunk has a CRC, and `manifest.json` is replaced atomically at the end. An interrupted backup leaves the previous one intact.
-- **Point in time**: each log goes back to its last event with `timestamp <= until`. Queue positions, retries, DLQ pointers and bindings are adjusted so nothing points to an offset that no longer exists.
-- **Versions are kept**: aggregate versions from before the backup's first offset are saved, so a restored log never reuses a version.
-- **Safe target**: restore only runs into an empty target. Interrupted? Run it again and it continues where it stopped.
+- **Incremental**: Because event logs are append-only, each run exports only the offsets written after the previous backup. If an exchange was recreated, or if retention pruned events past the end of the previous backup, that exchange is exported again from scratch. As a result, a backup archive can retain more history than the live log.
+- **Consistent and crash-safe**: Queue state is captured before reading the log heads, so no restored queue can ever point past the exported events. New backup files carry a generation number, every chunk includes a CRC checksum, and `manifest.json` is replaced atomically at the end. If a backup is interrupted mid-flight, the previous backup remains completely intact.
+- **Point-in-time recovery**: Restoring with `--until-ms` rolls each log back to its last event with `timestamp <= until`. Queue positions, scheduled retries, DLQ pointers, and bindings are adjusted automatically so nothing references an offset beyond the cut-off point.
+- **Versions are preserved**: Aggregate versions from events before the backup's first offset are recorded in the backup, guaranteeing that a restored log never reuses an aggregate version.
+- **Safe target and resumable**: Restore only writes into an empty target directory to prevent accidental overwrites. If a restore is interrupted partway through, run the command again and it resumes from where it stopped.
 
 !!! note
-    Aggregate snapshots (`PUT .../snapshot`) are a cache rebuilt from events, so they are not in the backup.
+    Aggregate snapshots (`PUT .../snapshot`) are a derived cache rebuilt from events, so they are not included in backups.

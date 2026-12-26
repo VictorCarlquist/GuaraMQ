@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Filas e agregados | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/queues.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/queues.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/queues.html">
@@ -57,22 +57,22 @@
   <main class="content">
     <div class="crumb">Conceitos</div>
     <article><h1 id="queues-and-aggregates">Filas e agregados<a class="anchor" href="#queues-and-aggregates" title="Permanent link">#</a></h1>
-<p>Uma fila no GuaraMQ é um conjunto de ponteiros para logs de exchanges. Ela não guarda payloads: na hora de entregar, o evento é lido do log. Uma mensagem roteada para 10 filas ocupa espaço uma vez.</p>
+<p>No GuaraMQ, uma fila é um conjunto de ponteiros leves para logs de exchanges, e não uma cópia das mensagens. A fila nunca duplica payloads: na hora de entregar uma mensagem, o broker lê o evento diretamente do log da exchange. Um evento roteado para 10 filas ocupa espaço em disco uma única vez.</p>
 <h2 id="one-sub-queue-per-aggregate">Uma subfila por agregado<a class="anchor" href="#one-sub-queue-per-aggregate" title="Permanent link">#</a></h2>
-<p>Dentro de uma fila, os eventos são agrupados por <code>x-aggregate-id</code>. Cada agregado ganha a sua própria subfila, e a regra é simples:</p>
+<p>Dentro de cada fila, os eventos são agrupados por <code>x-aggregate-id</code>. Cada agregado ganha sua própria subfila lógica, regida por uma regra simples:</p>
 <blockquote>
-<p>só a cabeça de cada subfila pode estar em voo.</p>
+<p>apenas o primeiro evento de cada subfila pode ficar em processamento (<em>in-flight</em>) por vez.</p>
 </blockquote>
-<p>Então o próximo evento de <code>order-42</code> só é entregue depois que o anterior recebe ack. Enquanto isso, <code>order-43</code>, <code>order-44</code> e todos os outros continuam fluindo para qualquer consumidor livre. Você tem ordem onde ela importa (dentro de um agregado) e paralelismo em todo o resto.</p>
-<div class="hl"><pre><span></span><code>billing queue
-├── order-42: [v3 in flight] → v4 → v5   (waits for the ack of v3)
-├── order-43: [v1 in flight]
-└── order-44: [v8 in flight] → v9
+<p>Assim, o próximo evento de <code>order-42</code> só é entregue depois que o anterior recebe <code>ack</code>. Enquanto isso, <code>order-43</code>, <code>order-44</code> e todos os demais agregados continuam fluindo em paralelo para qualquer consumidor livre. Você garante ordenação estrita onde ela importa (dentro do mesmo agregado) e paralelismo total no restante do sistema.</p>
+<div class="hl"><pre><span></span><code>fila billing
+├── order-42: [v3 em processamento] → v4 → v5   (aguarda o ack de v3)
+├── order-43: [v1 em processamento]
+└── order-44: [v8 em processamento] → v9
 </code></pre></div>
 
-<p><code>basic.qos(prefetch_count=N)</code> limita quantos <strong>agregados</strong> um consumidor tem em voo ao mesmo tempo.</p>
+<p>Com <code>basic.qos(prefetch_count=N)</code>, você limita quantos <strong>agregados</strong> um mesmo consumidor pode manter em processamento simultaneamente.</p>
 <h2 id="dispatch-modes">Modos de despacho<a class="anchor" href="#dispatch-modes" title="Permanent link">#</a></h2>
-<p>Definidos com o argumento de fila <code>x-dispatch-mode</code>:</p>
+<p>Defina como os agregados são distribuídos entre consumidores usando o argumento de fila <code>x-dispatch-mode</code>:</p>
 <table>
 <thead>
 <tr>
@@ -83,46 +83,49 @@
 <tbody>
 <tr>
 <td><code>dynamic</code> (padrão)</td>
-<td>O próximo evento de um agregado vai para qualquer consumidor livre</td>
+<td>O próximo evento de um agregado pode ir para qualquer consumidor livre</td>
 </tr>
 <tr>
 <td><code>sticky</code></td>
-<td>Cada agregado fica com o mesmo consumidor (hashing consistente), bom para caches locais</td>
+<td>Cada agregado permanece associado ao mesmo consumidor via hashing consistente, ideal para aproveitar caches locais</td>
 </tr>
 </tbody>
 </table>
 <h2 id="events-without-an-aggregate">Eventos sem agregado<a class="anchor" href="#events-without-an-aggregate" title="Permanent link">#</a></h2>
-<p>Nem tudo tem um agregado. Declare a exchange com <code>x-require-aggregate-id: false</code> e os eventos sem o header passam por uma via sem trava: consumidores competindo, sem ordem, sem espera.</p>
+<p>Nem todo caso de uso exige ordenação por agregado. Ao declarar a exchange com <code>x-require-aggregate-id: false</code>, eventos publicados sem o header <code>x-aggregate-id</code> seguem por uma via sem travas: consumidores competindo livremente, sem ordenação nem espera.</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">exchange_declare</span><span class="p">(</span><span class="s2">&quot;notifications&quot;</span><span class="p">,</span> <span class="s2">&quot;fanout&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
                     <span class="n">arguments</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-require-aggregate-id&quot;</span><span class="p">:</span> <span class="kc">False</span><span class="p">})</span>
 </code></pre></div>
 
-<p>Eventos que têm um <code>x-aggregate-id</code> nessa exchange continuam com ordem por agregado.</p>
+<p>Eventos publicados nessa mesma exchange que <em>incluam</em> <code>x-aggregate-id</code> continuam recebendo ordenação estrita por agregado.</p>
 <h2 id="replaying-history">Replay do histórico<a class="anchor" href="#replaying-history" title="Permanent link">#</a></h2>
-<p>Uma fila nova normalmente começa com os eventos publicados depois do bind. Para receber o histórico, ligue com <code>x-replay-from</code>:</p>
+<p>Por padrão, uma fila recém-vinculada recebe apenas os eventos publicados depois da criação do binding. Para consumir o histórico anterior, crie o binding com <code>x-replay-from</code>:</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">queue_bind</span><span class="p">(</span><span class="s2">&quot;audit&quot;</span><span class="p">,</span> <span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="s2">&quot;order.paid&quot;</span><span class="p">,</span> <span class="n">arguments</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-replay-from&quot;</span><span class="p">:</span> <span class="mi">1</span><span class="p">})</span>
 </code></pre></div>
 
-<p>A fila recebe todos os eventos que combinam a partir do offset 1, em ordem, e depois acompanha os novos. Os replays leem o log em segundo plano; <code>--replay-io-limit-mbps</code> evita que eles atrapalhem o tráfego ao vivo.</p>
-<p>Numa fila que já consumiu parte desse histórico, o replay o entrega de novo: uma fila não se lembra de cada evento que confirmou, só do que ainda tem pendente. O replay guarda o próprio progresso: um reinício ou uma troca de líder no meio dele continua de onde parou.</p>
+<p>A fila recebe todos os eventos correspondentes ao binding a partir do offset 1, em ordem, e depois passa a acompanhar os novos eventos em tempo real.</p>
+<p>Os replays leem o log em segundo plano por meio de uma fila dedicada de leitura histórica (<em>historical read lane</em>): no máximo <code>--io-historical-reads</code> leituras históricas executam simultaneamente no broker, independentemente de quantas filas estejam fazendo replay, preservando o desempenho das publicações e entregas ao vivo (veja <a href="storage.html#writes-live-reads-and-history">Escritas, leituras ao vivo e histórico</a>). A flag <code>--replay-io-limit-mbps</code> também permite limitar a taxa de leitura em megabytes por segundo.</p>
+<p>Quando vários replays rodam ao mesmo tempo, eles compartilham essa faixa por ordem de chegada (FIFO): cada replay avança mais devagar, sem prejudicar o caminho de escrita. Acompanhe a métrica <code>broker_storage_reads_waiting{lane="historical"}</code> para observar leituras históricas enfileiradas.</p>
+<p>Em uma fila que já consumiu parte desse histórico, o replay entrega esses eventos novamente: uma fila guarda apenas o que ainda está pendente, não o histórico completo de tudo o que já recebeu <code>ack</code>. O replay guarda o próprio progresso: depois de um reinício ou de uma troca de líder, continua de onde parou.</p>
 <h2 id="memory">Memória<a class="anchor" href="#memory" title="Permanent link">#</a></h2>
-<p>Os payloads ficam no log. Uma fila guarda na RAM um ponteiro para cada evento pendente, algumas centenas de bytes cada, mas só até <code>--queue-resident-limit</code> ponteiros (100000 por padrão):</p>
+<p>Como os payloads ficam no log da exchange, a fila mantém em RAM apenas um ponteiro para cada evento pendente — algumas centenas de bytes por mensagem —, e mesmo esses ponteiros são limitados por <code>--queue-resident-limit</code> (padrão: <code>100000</code> ponteiros por fila):</p>
 <ul>
-<li>Além do limite, o resto do backlog fica no log. A fila só lembra onde ele começa.</li>
-<li>À medida que os consumidores esvaziam a fila abaixo da metade do limite, ela lê a próxima parte de volta do log, pelos seus bindings.</li>
-<li>A ordem por agregado é a mesma de sem limite, e os restarts também: um restart carrega no máximo o limite e conta o resto.</li>
-<li><code>queue.purge</code> cobre também a parte no log, e responde quando tudo foi confirmado.</li>
-<li><code>broker_queue_messages_ready</code> conta o backlog inteiro; <code>broker_queue_paged_out</code> conta a parte que ainda está no log. Enquanto parte do backlog está no log, <code>broker_queue_active_aggregates</code> conta cada um desses eventos como um possível agregado, para o autoscaling enxergar o backlog.</li>
+<li>Acima desse limite, o restante do backlog permanece no log; a fila guarda apenas a posição onde a parte paginada começa.</li>
+<li>Conforme os consumidores esvaziam a fila abaixo da metade do limite, o broker carrega o próximo trecho de volta do log usando os bindings da fila.</li>
+<li>A ordenação por agregado e o comportamento em reinicializações não mudam: ao reiniciar, a fila carrega no máximo <code>--queue-resident-limit</code> ponteiros na RAM e contabiliza o restante.</li>
+<li><code>queue.purge</code> também abrange a parte armazenada no log e só responde quando tudo tiver sido confirmado.</li>
+<li><code>broker_queue_messages_ready</code> contabiliza o backlog completo, enquanto <code>broker_queue_paged_out</code> indica a parcela que ainda está no log. Enquanto houver eventos paginados no log, <code>broker_queue_active_aggregates</code> conta cada um desses eventos como um agregado em potencial, garantindo que o autoscaling enxergue o acúmulo.</li>
 </ul>
-<p><code>0</code> remove o limite: todo ponteiro pendente fica na RAM. Eventos confirmados não custam nada depois que a fila passa por eles, por mais agregados que ela tenha consumido.</p>
-<p>O limite é por fila, então muitas filas com backlogs grandes ainda somam. Como última linha de defesa, as publicações são recusadas enquanto a memória do broker (RSS anônima: heap, não páginas de arquivo) estiver acima de <code>--memory-high-watermark</code>:</p>
+<p>Definir <code>--queue-resident-limit</code> como <code>0</code> remove o limite e mantém todos os ponteiros pendentes em RAM. Eventos já confirmados não consomem memória depois que a fila avança além deles, independentemente de quantos agregados a fila já tenha processado.</p>
+<p>Como o limite é por fila, várias filas com backlogs grandes ainda podem somar um uso significativo de RAM. Como última linha de defesa contra falta de memória (OOM), o broker passa a recusar novas publicações enquanto a memória anônima RSS (heap do processo, desconsiderando o cache de páginas de arquivo do sistema operacional) estiver acima de <code>--memory-high-watermark</code>:</p>
 <ul>
-<li>Por padrão, o watermark é 80% do limite de memória do cgroup do contêiner. Sem limite, ele fica desligado; defina-o em bytes, ou <code>0</code> para desligá-lo.</li>
-<li>Publicações recusadas recebem <code>MEMORY_HIGH</code>: um <code>basic.nack</code> com confirms, o fechamento do canal (406) sem eles, e <code>amqp:resource-limit-exceeded</code> no AMQP 1.0.</li>
-<li>Os consumidores continuam sendo atendidos. Quando eles esvaziam as filas e a memória cai abaixo de 90% do watermark, as publicações voltam a ser aceitas.</li>
+<li>Por padrão, o limite (<em>watermark</em>) corresponde a 80% do limite de memória do cgroup do contêiner. Sem limite de cgroup, o recurso fica desativado; informe um valor em bytes para configurá-lo ou <code>0</code> para desativá-lo.</li>
+<li>Publicações recusadas retornam <code>MEMORY_HIGH</code>: um <code>basic.nack</code> quando <em>publisher confirms</em> estão ativos, o fechamento do canal (<code>406</code>) quando não estão, e <code>amqp:resource-limit-exceeded</code> no AMQP 1.0.</li>
+<li>Os consumidores continuam sendo atendidos normalmente. Assim que eles drenarem as filas e a memória cair abaixo de 90% do limite configurado, as publicações voltam a ser aceitas.</li>
 </ul>
-<p>Acompanhe <code>broker_memory_anon_rss_bytes</code> e crie um alerta para <code>broker_memory_circuit_breaker_tripped</code> (veja <a href="monitoring.html">Monitoramento</a>).</p>
+<p>Monitore <code>broker_memory_anon_rss_bytes</code> e configure alertas para <code>broker_memory_circuit_breaker_tripped</code> (veja <a href="monitoring.html">Monitoramento</a>).</p>
 <h2 id="queue-arguments">Argumentos de fila<a class="anchor" href="#queue-arguments" title="Permanent link">#</a></h2>
+<p>Configure o comportamento de uma fila passando estes argumentos no <code>queue.declare</code>:</p>
 <table>
 <thead>
 <tr>
@@ -134,37 +137,37 @@
 <tbody>
 <tr>
 <td><code>x-max-retries</code></td>
-<td>5</td>
-<td>Entregas antes de o evento ir para as dead letters</td>
+<td><code>5</code></td>
+<td>Número de tentativas de entrega antes de mover o evento para a DLQ</td>
 </tr>
 <tr>
 <td><code>x-ack-timeout-ms</code></td>
-<td>30000</td>
-<td>Quanto tempo um consumidor pode segurar um evento antes de ele ser reentregue</td>
+<td><code>30000</code></td>
+<td>Tempo máximo que um consumidor pode manter um evento sem <code>ack</code> antes da reentrega</td>
 </tr>
 <tr>
 <td><code>x-dispatch-mode</code></td>
 <td><code>dynamic</code></td>
-<td><code>dynamic</code> ou <code>sticky</code></td>
+<td>Estratégia de atribuição aos consumidores: <code>dynamic</code> ou <code>sticky</code></td>
 </tr>
 <tr>
 <td><code>x-dead-letter-exchange</code></td>
 <td>—</td>
-<td>Para onde os eventos mortos são copiados (veja <a href="dead-letters.html">Dead letters</a>)</td>
+<td>Exchange opcional para onde cópias de eventos enviados à DLQ são publicadas (veja <a href="dead-letters.html">Dead letters</a>)</td>
 </tr>
 <tr>
 <td><code>x-dead-letter-routing-key</code></td>
 <td>chave original</td>
-<td>Routing key da cópia</td>
+<td>Routing key usada nas cópias enviadas à dead-letter exchange</td>
 </tr>
 <tr>
 <td><code>x-dlq-policy</code></td>
 <td><code>cascade-aggregate</code></td>
-<td><code>cascade-aggregate</code> ou <code>message-only</code></td>
+<td>Política de isolamento de falhas: <code>cascade-aggregate</code> ou <code>message-only</code></td>
 </tr>
 </tbody>
 </table>
-<p>Filas duráveis sobrevivem a restarts; filas exclusivas e não duráveis, não (igual ao RabbitMQ).</p>
+<p>Filas duráveis sobrevivem a reinicializações do broker; filas exclusivas e não duráveis, não (seguindo o mesmo comportamento do RabbitMQ).</p>
 <p>Próximo: <a href="delivery.html">entrega e confirmações</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/queues.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="exchanges.html"><span>Anterior</span>Exchanges são logs</a><a class="next" href="delivery.html"><span>Próxima</span>Entrega e confirmações (acks)</a></nav>

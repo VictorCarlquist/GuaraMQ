@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Usuários, permissões e TLS | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/security.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/security.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/security.html">
@@ -57,23 +57,25 @@
   <main class="content">
     <div class="crumb">Operação</div>
     <article><h1 id="users-permissions-and-tls">Usuários, permissões e TLS<a class="anchor" href="#users-permissions-and-tls" title="Permanent link">#</a></h1>
-<p>De fábrica, o GuaraMQ roda em modo de desenvolvimento: um usuário (<code>guest</code>/<code>guest</code>) com acesso total e a porta de administração aberta. Para qualquer coisa compartilhada, dê a ele um arquivo de usuários.</p>
+<p>Por padrão, o GuaraMQ inicia em modo de desenvolvimento: há um único usuário embutido (<code>guest</code>/<code>guest</code>) com acesso irrestrito, e a porta HTTP de administração fica aberta sem autenticação. Em qualquer ambiente compartilhado ou de produção, ative o controle de acesso informando um arquivo de usuários.</p>
 <h2 id="users-file">Arquivo de usuários<a class="anchor" href="#users-file" title="Permanent link">#</a></h2>
+<p>Defina usuários, hashes de senha com salt, tags administrativas e permissões por recurso em um arquivo JSON:</p>
 <div class="hl"><pre><span></span><code><span class="p">{</span><span class="nt">&quot;users&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
-<span class="w">  </span><span class="p">{</span><span class="nt">&quot;name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;admin&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;password_hash&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&lt;output of guaramq hash-password&gt;&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;tags&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;administrator&quot;</span><span class="p">],</span>
+<span class="w">  </span><span class="p">{</span><span class="nt">&quot;name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;admin&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;password_hash&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&lt;saída de guaramq hash-password&gt;&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;tags&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;administrator&quot;</span><span class="p">],</span>
 <span class="w">   </span><span class="nt">&quot;permissions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;configure&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;.*&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;write&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;.*&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;read&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;.*&quot;</span><span class="p">}},</span>
 <span class="w">  </span><span class="p">{</span><span class="nt">&quot;name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;billing&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;password_hash&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;...&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;tags&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;monitoring&quot;</span><span class="p">],</span>
 <span class="w">   </span><span class="nt">&quot;permissions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;configure&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;^billing\\.&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;write&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;^$&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;read&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;^(orders|billing\\..*)$&quot;</span><span class="p">}}</span>
 <span class="p">]}</span>
 </code></pre></div>
 
-<div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>hash-password<span class="w"> </span><span class="s1">&#39;my secret&#39;</span><span class="w">             </span><span class="c1"># PBKDF2-SHA256 with salt</span>
+<p>Gere o hash de cada senha com <code>guaramq hash-password</code> e inicie o broker apontando para o arquivo:</p>
+<div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>hash-password<span class="w"> </span><span class="s1">&#39;my secret&#39;</span><span class="w">             </span><span class="c1"># PBKDF2-SHA256 com salt</span>
 guaramq<span class="w"> </span>--users-file<span class="w"> </span>users.json<span class="w"> </span>...
 </code></pre></div>
 
-<p>O arquivo é recarregado sozinho quando muda. Sem restart.</p>
+<p>O GuaraMQ monitora o arquivo e o recarrega automaticamente sempre que ele é alterado — não é preciso reiniciar o broker.</p>
 <h2 id="permissions">Permissões<a class="anchor" href="#permissions" title="Permanent link">#</a></h2>
-<p>O mesmo modelo do RabbitMQ: três expressões regulares sobre os nomes dos recursos (a exchange padrão é <code>amq.default</code>).</p>
+<p>O modelo de permissões segue o padrão do RabbitMQ: três expressões regulares avaliadas contra os nomes de exchanges e filas (a exchange padrão se chama <code>amq.default</code>).</p>
 <table>
 <thead>
 <tr>
@@ -84,34 +86,40 @@ guaramq<span class="w"> </span>--users-file<span class="w"> </span>users.json<sp
 <tbody>
 <tr>
 <td><code>configure</code></td>
-<td>Declarar e apagar exchanges e filas</td>
+<td>Declarar e remover exchanges e filas</td>
 </tr>
 <tr>
 <td><code>write</code></td>
-<td>Publicar numa exchange; fazer bind <em>para</em> uma fila</td>
+<td>Publicar em uma exchange; criar binding <em>para</em> uma fila</td>
 </tr>
 <tr>
 <td><code>read</code></td>
-<td>Consumir e esvaziar (purge) uma fila; fazer bind <em>a partir de</em> uma exchange</td>
+<td>Consumir e esvaziar (purge) uma fila; criar binding <em>a partir de</em> uma exchange</td>
 </tr>
 </tbody>
 </table>
-<p>Elas valem para AMQP 0-9-1, AMQP 1.0 (SASL PLAIN) e todos os modos de cluster.</p>
+<p>Essas regras valem de forma consistente para AMQP 0-9-1, AMQP 1.0 (SASL PLAIN) e todos os modos de cluster.</p>
 <h2 id="admin-and-console">Administração e console<a class="anchor" href="#admin-and-console" title="Permanent link">#</a></h2>
-<p>A porta de administração pede login HTTP Basic. Usuários com a tag <code>monitoring</code> podem ler; <code>administrator</code> pode agir (redrive, purge, configurar, backup, membros). Toda ação administrativa e toda recusa é registrada no log com o target <code>audit</code> (usuário, rota, resultado). <code>/health</code> continua aberto para as probes.</p>
+<p>Com <code>--users-file</code> ativo, a porta de administração exige autenticação HTTP Basic, e o nível de acesso é determinado pelas tags do usuário:</p>
+<ul>
+<li><strong><code>monitoring</code></strong>: acesso somente leitura à API de administração, métricas e console web.</li>
+<li><strong><code>administrator</code></strong>: acesso operacional completo, incluindo redrive, purge, alterações de configuração em tempo de execução, backup e gestão de membros do cluster.</li>
+</ul>
+<p>Toda ação administrativa e toda recusa de acesso é registrada no log sob o target <code>audit</code> (incluindo usuário, rota e resultado). O endpoint <code>/health</code> permanece sem autenticação para que load balancers e probes do orquestrador possam consultá-lo livremente.</p>
 <h2 id="tls">TLS<a class="anchor" href="#tls" title="Permanent link">#</a></h2>
+<p>Forneça um certificado e uma chave privada em formato PEM para ativar criptografia de transporte:</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>--tls-cert<span class="w"> </span>server.pem<span class="w"> </span>--tls-key<span class="w"> </span>server-key.pem<span class="w"> </span>...
 </code></pre></div>
 
 <ul>
-<li>AMQPS em <code>--amqps-addr</code> (<code>0.0.0.0:5671</code>), administração e console por HTTPS.</li>
-<li><code>--tls-client-ca ca.pem</code> exige certificados de cliente (TLS mútuo). A autorização continua vindo das credenciais do usuário.</li>
-<li><code>--amqp-plain false</code> fecha a porta AMQP sem TLS.</li>
-<li>O tiering no S3 aceita endpoints <code>https://</code>, validados contra <code>--s3-ca-file</code> ou as CAs do sistema.</li>
+<li>Ativa AMQPS em <code>--amqps-addr</code> (<code>0.0.0.0:5671</code>) e serve a API de administração e o console web via HTTPS.</li>
+<li>Informe <code>--tls-client-ca ca.pem</code> para exigir e validar certificados de cliente (mTLS). A autorização continua baseada nas credenciais e permissões do usuário autenticado.</li>
+<li>Informe <code>--amqp-plain false</code> para fechar a porta AMQP sem criptografia depois que os clientes migrarem para AMQPS.</li>
+<li>O tiering no S3 aceita endpoints <code>https://</code>, validados com <code>--s3-ca-file</code> ou com as CAs do sistema operacional.</li>
 </ul>
 <div class="admonition warning">
 <p class="admonition-title">Atenção</p>
-<p>O tráfego entre os nós do cluster (Raft e o barramento interno) e o scaler gRPC do KEDA ainda não são criptografados. Mantenha-os numa rede interna.</p>
+<p>O tráfego interno entre nós do cluster (Raft e o barramento interno) e o scaler gRPC do KEDA ainda não são criptografados. Mantenha-os em uma rede privada e isolada.</p>
 </div></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/security.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="data.html"><span>Anterior</span>Diretório de dados e volumes</a><a class="next" href="console.html"><span>Próxima</span>Console web</a></nav>

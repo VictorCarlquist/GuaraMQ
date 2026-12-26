@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Publicação idempotente | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/idempotency.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/idempotency.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/idempotency.html">
@@ -57,67 +57,69 @@
   <main class="content">
     <div class="crumb">Conceitos</div>
     <article><h1 id="idempotent-publishing">Publicação idempotente<a class="anchor" href="#idempotent-publishing" title="Permanent link">#</a></h1>
-<p>Um publicador envia um evento e a conexão cai antes de a confirmação chegar. Ele foi gravado? Você não sabe, então envia de novo. Com o GuaraMQ, reenviar é seguro: dê ao evento um <code>x-message-id</code> e o reenvio é reconhecido e confirmado sem gravar duas vezes. Mesmo depois de um restart, de um <code>SIGKILL</code> ou de um failover.</p>
+<p>Imagine que um publicador envia um evento e a conexão cai antes de a confirmação chegar. Sem saber se o broker gravou o evento ou se ele se perdeu no caminho, a única saída segura é reenviar.</p>
+<p>Com o GuaraMQ, reenviar é seguro. Basta atribuir um identificador único (<code>x-message-id</code> ou a propriedade AMQP <code>message_id</code>) a cada evento: o broker reconhece o reenvio e o confirma sem gravar duplicatas — mesmo após uma reinicialização, um <code>SIGKILL</code> ou um failover do cluster.</p>
 <div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">uuid</span>
 
-<span class="n">msg_id</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">uuid</span><span class="o">.</span><span class="n">uuid4</span><span class="p">())</span>   <span class="c1"># generate once, reuse on every retry</span>
+<span class="n">msg_id</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">uuid</span><span class="o">.</span><span class="n">uuid4</span><span class="p">())</span>   <span class="c1"># gere uma vez e reutilize em cada tentativa de reenvio</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">basic_publish</span><span class="p">(</span><span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="s2">&quot;order.paid&quot;</span><span class="p">,</span> <span class="n">body</span><span class="p">,</span>
     <span class="n">pika</span><span class="o">.</span><span class="n">BasicProperties</span><span class="p">(</span><span class="n">message_id</span><span class="o">=</span><span class="n">msg_id</span><span class="p">,</span> <span class="n">headers</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">:</span> <span class="s2">&quot;order-42&quot;</span><span class="p">}))</span>
 </code></pre></div>
 
-<p>A propriedade AMQP <code>message_id</code> funciona, e o header <code>x-message-id</code> também.</p>
+<p>Tanto a propriedade AMQP <code>message_id</code> quanto o header <code>x-message-id</code> são aceitos.</p>
 <h2 id="how-a-retry-is-recognized">Como um reenvio é reconhecido<a class="anchor" href="#how-a-retry-is-recognized" title="Permanent link">#</a></h2>
+<p>O mecanismo de detecção de reenvios depende de você usar ou não concorrência otimista (<code>x-expected-version</code>):</p>
 <table>
 <thead>
 <tr>
-<th>Reenvio</th>
-<th>Como</th>
-<th>Por quanto tempo</th>
+<th>Modo de publicação</th>
+<th>Como o reenvio é detectado</th>
+<th>Alcance da verificação</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>Com <code>x-expected-version</code></td>
-<td>O evento do agregado na versão <code>expected + 1</code> tem o mesmo message id</td>
+<td>Verifica se o evento do agregado na versão <code>expected + 1</code> tem o mesmo message ID</td>
 <td>O log inteiro</td>
 </tr>
 <tr>
 <td>Sem <code>x-expected-version</code></td>
-<td>Um índice persistente de message ids</td>
-<td><code>x-idempotency-window-ms</code> (padrão 1 hora)</td>
+<td>Consulta um índice persistente de message IDs</td>
+<td><code>x-idempotency-window-ms</code> (padrão: 1 hora)</td>
 </tr>
 </tbody>
 </table>
-<p>Com <code>x-expected-version</code> é o mais robusto: a própria checagem de versão distingue o reenvio de um conflito de verdade, para sempre. Um message id diferente com a mesma versão desatualizada continua sendo um conflito.</p>
+<p>Publicar com <code>x-expected-version</code> oferece a garantia mais forte: a própria verificação de versão distingue um reenvio legítimo de um conflito real durante toda a vida do log. Um message ID <em>diferente</em> enviado com a mesma versão desatualizada continua sendo recusado como conflito.</p>
 <h2 id="the-window">A janela<a class="anchor" href="#the-window" title="Permanent link">#</a></h2>
-<p>O índice de message ids é limpo por tempo, então o tamanho dele acompanha vazão × janela, não o tamanho do log. Defina a janela por exchange:</p>
+<p>Para publicações sem <code>x-expected-version</code>, o índice persistente de message IDs expira entradas por tempo, fazendo seu tamanho acompanhar <code>vazão × janela</code> em vez do tamanho total do log. Defina a janela por exchange na declaração:</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">exchange_declare</span><span class="p">(</span><span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="s2">&quot;direct&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
                     <span class="n">arguments</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-idempotency-window-ms&quot;</span><span class="p">:</span> <span class="mi">24</span> <span class="o">*</span> <span class="mi">3600</span> <span class="o">*</span> <span class="mi">1000</span><span class="p">})</span>
 </code></pre></div>
 
-<p><code>0</code> a desliga. Na frente do índice há um cache em memória por exchange (<code>--idempotency-cache-capacity</code>, 100000 ids por padrão).</p>
+<p>Definir <code>x-idempotency-window-ms</code> como <code>0</code> desativa esse índice persistente. Na frente do índice, cada exchange mantém também um cache em memória (<code>--idempotency-cache-capacity</code>, com <code>100000</code> IDs por padrão) para manter as consultas rápidas.</p>
 <h2 id="one-id-one-event">Um id, um evento<a class="anchor" href="#one-id-one-event" title="Permanent link">#</a></h2>
-<p>Um message id identifica um evento. Reutilizá-lo no mesmo agregado para um evento <em>novo</em> (outro <code>x-expected-version</code>, ou sem versão depois da janela) é um bug do produtor, e o broker o recusa com um nack (<code>PRECONDITION_FAILED</code>, "x-message-id ... already used by version N of aggregate ..."). Só essa publicação falha; as outras do mesmo group commit são gravadas normalmente.</p>
-<p>Por quanto tempo o broker consegue pegar uma reutilização depende do conector:</p>
+<p>Cada message ID identifica um único evento. Reutilizar o mesmo ID no mesmo agregado para um evento <em>novo</em> — seja com outro <code>x-expected-version</code>, seja sem versão após o vencimento da janela — é um bug do produtor. Quando detectado, o broker recusa a publicação com um <code>nack</code> (<code>PRECONDITION_FAILED</code>, <code>"x-message-id ... already used by version N of aggregate ..."</code>). Apenas essa publicação falha; as demais do mesmo group commit são gravadas normalmente.</p>
+<p>O tempo durante o qual o broker detecta reutilizações indevidas varia conforme o conector de armazenamento:</p>
 <table>
 <thead>
 <tr>
 <th>Conector</th>
-<th>Reutilização recusada</th>
+<th>Detecção de reutilização</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>PostgreSQL</td>
-<td>Sempre (uma constraint <code>UNIQUE (exchange, aggregate_id, message_id)</code>)</td>
+<td>Sempre aplicada, por meio de uma constraint <code>UNIQUE (exchange, aggregate_id, message_id)</code></td>
 </tr>
 <tr>
-<td>fs_log, embedded_kv, hybrid</td>
-<td>Enquanto o id está no cache em memória ou, para publicações sem <code>x-expected-version</code>, na janela. Depois disso, é gravado como um evento novo</td>
+<td><code>fs_log</code>, <code>embedded_kv</code>, <code>hybrid</code></td>
+<td>Detectada enquanto o ID estiver no cache em memória ou, para publicações sem <code>x-expected-version</code>, dentro da janela de idempotência; depois disso, o evento é gravado como novo</td>
 </tr>
 </tbody>
 </table>
-<p>Use um id novo (um UUID) para cada evento novo, e o mesmo id só para reenviá-lo.</p>
+<p>Gere sempre um ID inédito (como um UUID) para cada novo evento e reutilize-o exclusivamente ao reenviar a mesma publicação.</p>
 <p>Próximo: <a href="routing.html">tipos de exchange e roteamento</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/idempotency.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="dead-letters.html"><span>Anterior</span>Dead letters e redrive</a><a class="next" href="routing.html"><span>Próxima</span>Tipos de exchange e roteamento</a></nav>

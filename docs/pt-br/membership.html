@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Membros e ressincronização | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/membership.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/membership.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/membership.html">
@@ -56,47 +56,47 @@
   <aside class="sidebar" id="sidebar"><details><summary>Primeiros passos</summary><ul><li><a href="index.html">Visão geral</a></li><li><a href="install.html">Instalação</a></li><li><a href="tutorial.html">Tutorial: sua primeira aplicação</a></li></ul></details><details><summary>Conceitos</summary><ul><li><a href="architecture.html">Arquitetura (interativa)</a></li><li><a href="exchanges.html">Exchanges são logs</a></li><li><a href="queues.html">Filas e agregados</a></li><li><a href="delivery.html">Entrega e confirmações (acks)</a></li><li><a href="dead-letters.html">Dead letters e redrive</a></li><li><a href="idempotency.html">Publicação idempotente</a></li></ul></details><details><summary>Recursos</summary><ul><li><a href="routing.html">Tipos de exchange e roteamento</a></li><li><a href="partitions.html">Partições</a></li><li><a href="retention.html">Retenção</a></li><li><a href="streams.html">Streams e grupos de consumidores</a></li><li><a href="transactions.html">Transações</a></li></ul></details><details><summary>Clientes e protocolos</summary><ul><li><a href="amqp091.html">AMQP 0-9-1 (Pika)</a></li><li><a href="amqp10.html">AMQP 1.0</a></li><li><a href="consumer-middleware.html">Middleware de consumidor em Python</a></li></ul></details><details><summary>Operação</summary><ul><li><a href="configuration.html">Configuração</a></li><li><a href="storage.html">Backends de armazenamento</a></li><li><a href="data.html">Diretório de dados e volumes</a></li><li><a href="security.html">Usuários, permissões e TLS</a></li><li><a href="console.html">Console web</a></li><li><a href="monitoring.html">Monitoramento e autoscaling</a></li><li><a href="backup.html">Backup e restauração</a></li><li><a href="integrity.html">Integridade do log</a></li><li><a href="kubernetes.html">Kubernetes</a></li><li><a href="releases.html">Versões e atualizações</a></li></ul></details><details open><summary>Cluster</summary><ul><li><a href="clustering.html">Visão geral do cluster</a></li><li><a href="raft.html">Raft</a></li><li><a href="multi-raft.html">Multi-Raft</a></li><li><a href="membership.html" class="on" aria-current="page">Membros e ressincronização</a></li></ul></details><details><summary>Referência</summary><ul><li><a href="arguments.html">Argumentos e headers</a></li><li><a href="admin-api.html">API HTTP de administração</a></li></ul></details></aside>
   <main class="content">
     <div class="crumb">Cluster</div>
-    <article><h1 id="membership-and-resync">Membros e ressincronização<a class="anchor" href="#membership-and-resync" title="Permanent link">#</a></h1>
-<p>Nós vêm e vão. Nos modos Raft, você pode adicioná-los e removê-los em tempo de execução, e uma réplica que perde dados se repara sozinha.</p>
+    <article><h1 id="membership-and-resync">Membros do cluster e ressincronização<a class="anchor" href="#membership-and-resync" title="Permanent link">#</a></h1>
+<p>Em produção, nós entram, saem e são substituídos ao longo do tempo. Nos modos Raft e Multi-Raft, você pode adicionar e remover nós em tempo de execução sem derrubar o cluster, e uma réplica que perder dados locais consegue se reparar de forma segura.</p>
 <h2 id="adding-a-node">Adicionando um nó<a class="anchor" href="#adding-a-node" title="Permanent link">#</a></h2>
-<p>Inicie o nó novo com <code>--raft-peers</code> listando ele mesmo e os outros, e então avise o cluster:</p>
+<p>Inicie o novo nó com <code>--raft-peers</code> listando a si mesmo e os nós já existentes e, em seguida, registre-o no cluster:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/cluster/members<span class="w"> </span>-H<span class="w"> </span><span class="s1">&#39;content-type: application/json&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">     </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;node_id&quot;: 4, &quot;raft&quot;: &quot;10.0.0.4:7000&quot;, &quot;amqp&quot;: &quot;10.0.0.4:5672&quot;, &quot;admin&quot;: &quot;10.0.0.4:8080&quot;, &quot;grpc&quot;: &quot;10.0.0.4:9090&quot;}&#39;</span>
-curl<span class="w"> </span>localhost:8080/admin/cluster/members<span class="w">        </span><span class="c1"># leader, voters, learners, operations in progress</span>
+curl<span class="w"> </span>localhost:8080/admin/cluster/members<span class="w">        </span><span class="c1"># líder, votantes, learners e operações em andamento</span>
 </code></pre></div>
 
-<p>O nó entra como <em>learner</em> (ainda não conta para o quórum), alcança os outros por um snapshot e é promovido a votante. A chamada responde <code>202</code> na hora; acompanhe o progresso com <code>GET</code>.</p>
+<p>O novo nó entra primeiro como <em>learner</em> — ou seja, recebe os dados replicados sem ainda contar para o quórum, evitando que um nó vazio comprometa ou atrase as confirmações. Assim que ele se atualiza por meio de um snapshot, o cluster o promove a <em>votante</em>. O <code>POST</code> responde <code>202</code> imediatamente; acompanhe o progresso via <code>GET</code>.</p>
 <h2 id="removing-a-node">Removendo um nó<a class="anchor" href="#removing-a-node" title="Permanent link">#</a></h2>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span>localhost:8080/admin/cluster/members/2
 </code></pre></div>
 
-<p>Recusado (<code>409</code>) se os votantes restantes não tiverem uma maioria viva. Você não consegue remover nós até chegar a um cluster que para de escrever.</p>
+<p>A remoção é recusada (<code>409</code>) se os votantes restantes deixarem de formar uma maioria ativa. Essa proteção impede que você reduza o cluster a ponto de perder o quórum e travar as escritas.</p>
 <h2 id="automatic-resync">Ressincronização automática<a class="anchor" href="#automatic-resync" title="Permanent link">#</a></h2>
-<p>Cada nó verifica a própria réplica a cada <code>--raft-resync-check-ms</code> (10 s). Se um segmento está faltando:</p>
+<p>Cada nó verifica a própria réplica a cada <code>--raft-resync-check-ms</code> (10 s). Se algum segmento estiver faltando, ele executa um fluxo seguro de autorrecuperação:</p>
 <ol>
-<li>o nó pede ao líder para removê-lo;</li>
-<li>ele grava um marcador <code>RESYNC</code> e para (sai com 75, o supervisor o reinicia);</li>
-<li>no restart, ele apaga a sua cópia dos dados e pede para entrar de novo como learner;</li>
-<li>ele recebe um snapshot dos outros e é promovido.</li>
+<li>O nó solicita ao líder a sua remoção do conjunto de membros.</li>
+<li>Grava um marcador <code>RESYNC</code> e encerra o processo (código de saída <code>75</code>, para que o supervisor o reinicie).</li>
+<li>Ao reiniciar, apaga a sua cópia local dos dados e pede para reentrar como <em>learner</em>.</li>
+<li>Recebe um snapshot dos demais nós e é promovido novamente a votante.</li>
 </ol>
-<p>Por que não simplesmente apagar e reiniciar? Um votante que esquece os seus dados também esquece o seu voto e as entradas que confirmou; se ele continuasse votando, dados já confirmados poderiam se perder. Sair primeiro torna isso seguro.</p>
+<p>Por que não simplesmente apagar o disco e reiniciar o nó direto? Porque um votante que perde seus dados também perde o registro do seu voto e das entradas que já confirmou. Se ele voltasse imediatamente votando no quórum, poderia violar as garantias do Raft e causar perda de dados já confirmados. Sair primeiro do conjunto de votantes garante que a recuperação seja segura.</p>
 <p>Você também pode disparar a ressincronização manualmente:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/cluster/members/3/resync
 </code></pre></div>
 
-<p>Ou criar um arquivo <code>RESYNC</code> vazio no diretório de dados do nó antes de reiniciá-lo.</p>
+<p>Outra opção é criar um arquivo <code>RESYNC</code> vazio no diretório de dados do nó antes de reiniciá-lo.</p>
 <h2 id="multi-raft">Multi-Raft<a class="anchor" href="#multi-raft" title="Permanent link">#</a></h2>
-<p>O mesmo, por grupo, em qualquer nó:</p>
+<p>No Multi-Raft, as mesmas operações estão disponíveis por grupo, a partir de qualquer nó:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/admin/groups/0/members
 curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/groups/0/members<span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;node_id&quot;: 3, &quot;raft&quot;: &quot;...&quot;, ...}&#39;</span>
 curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span>localhost:8080/admin/groups/0/members/3
 curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/groups/0/members/3/resync
 </code></pre></div>
 
-<p>É assim que você aumenta ou diminui um grupo criado com <code>--raft-replicas</code>.</p>
+<p>É assim que você aumenta ou reduz o número de réplicas de um grupo criado com <code>--raft-replicas</code>.</p>
 <div class="admonition note">
 <p class="admonition-title">Nota</p>
-<p>No Multi-Raft, uma ressincronização reinicia o nó inteiro; os outros grupos dele só alcançam os demais a partir dos seus logs.</p>
+<p>No Multi-Raft, uma ressincronização reinicia o nó inteiro; os outros grupos dele apenas se atualizam a partir dos próprios logs.</p>
 </div></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/membership.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="multi-raft.html"><span>Anterior</span>Multi-Raft</a><a class="next" href="arguments.html"><span>Próxima</span>Argumentos e headers</a></nav>

@@ -57,7 +57,8 @@
   <main class="content">
     <div class="crumb">Reference</div>
     <article><h1 id="admin-http-api">Admin HTTP API<a class="anchor" href="#admin-http-api" title="Permanent link">#</a></h1>
-<p>Everything the <a href="console.html">web console</a> does goes through this API, on the admin port (8080). With <code>--users-file</code> it needs HTTP Basic login: <code>monitoring</code> users can call <code>GET</code>, <code>administrator</code> users can call everything (see <a href="security.html">Security</a>). Requests and answers are JSON.</p>
+<p>Everything the <a href="console.html">web console</a> does goes through this HTTP API on the admin port (<code>8080</code>). All requests and responses use JSON.</p>
+<p>When <code>--users-file</code> is configured, endpoints require HTTP Basic authentication: users with the <code>monitoring</code> role can call <code>GET</code> endpoints, while <code>administrator</code> users have full access (see <a href="security.html">Security</a>).</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-u<span class="w"> </span>admin:secret<span class="w"> </span>localhost:8080/admin/overview
 </code></pre></div>
 
@@ -66,25 +67,25 @@
 <thead>
 <tr>
 <th>Route</th>
-<th>What</th>
+<th>Description</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /health</code></td>
-<td><code>ok</code> (no login)</td>
+<td>Returns <code>ok</code> (no authentication required).</td>
 </tr>
 <tr>
 <td><code>GET /metrics</code></td>
-<td>Prometheus (<a href="monitoring.html">Monitoring</a>)</td>
+<td>Prometheus metrics (<a href="monitoring.html">Monitoring</a>).</td>
 </tr>
 <tr>
 <td><code>GET /keda/queues/{queue}</code></td>
-<td>Queue metrics for KEDA (<code>active_aggregates</code>, <code>in_flight</code>, ...)</td>
+<td>Queue metrics for KEDA (<code>active_aggregates</code>, <code>in_flight</code>, and more).</td>
 </tr>
 <tr>
 <td><code>GET /api/queues/{vhost}/{queue}</code></td>
-<td>RabbitMQ API subset for KEDA's <code>rabbitmq</code> scaler</td>
+<td>Subset of the RabbitMQ HTTP API compatible with KEDA's <code>rabbitmq</code> scaler.</td>
 </tr>
 </tbody>
 </table>
@@ -93,29 +94,29 @@
 <thead>
 <tr>
 <th>Route</th>
-<th>What</th>
+<th>Description</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /admin/overview</code></td>
-<td>Exchanges, queues and their metrics</td>
+<td>Exchanges, queues, and their key metrics.</td>
 </tr>
 <tr>
 <td><code>GET /admin/topology</code></td>
-<td>Exchanges, queues and bindings</td>
+<td>Exchanges, queues, and bindings.</td>
 </tr>
 <tr>
 <td><code>GET /admin/queues</code></td>
-<td>Metrics of every queue</td>
+<td>Metrics for every queue.</td>
 </tr>
 <tr>
 <td><code>GET /admin/stats/overview</code>, <code>/admin/stats/latest</code></td>
-<td>Time series and latest rates (last 10 minutes)</td>
+<td>Time series and latest rates over the last 10 minutes.</td>
 </tr>
 <tr>
 <td><code>GET /admin/stats/queues/{q}</code>, <code>/admin/stats/exchanges/{x}</code></td>
-<td>Time series of one queue or exchange</td>
+<td>Time series for a single queue or exchange.</td>
 </tr>
 </tbody>
 </table>
@@ -124,37 +125,37 @@
 <thead>
 <tr>
 <th>Route</th>
-<th>What</th>
+<th>Description</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /admin/exchanges/{x}/events</code></td>
-<td>Browse the log: <code>from</code>, <code>before</code>, <code>at_ms</code>, <code>aggregate</code>, <code>q</code> (text search), <code>partition</code>, <code>limit</code>, <code>stale</code></td>
+<td>Browse the exchange log. Query parameters: <code>from</code>, <code>before</code>, <code>at_ms</code>, <code>aggregate</code>, <code>q</code> (text search), <code>partition</code>, <code>limit</code>, <code>stale</code>.</td>
 </tr>
 <tr>
 <td><code>GET /admin/exchanges/{x}/events/{offset}</code></td>
-<td>One event with headers and payload</td>
+<td>Fetch a single event with its headers and payload.</td>
 </tr>
 <tr>
 <td><code>GET /admin/exchanges/{x}/aggregates/{id}</code></td>
-<td>Rebuild an aggregate: latest snapshot plus the events after it (<code>from_version</code>, <code>limit</code>)</td>
+<td>Rebuild an aggregate: returns the latest snapshot followed by subsequent events (<code>from_version</code>, <code>limit</code>).</td>
 </tr>
 <tr>
 <td><code>PUT /admin/exchanges/{x}/aggregates/{id}/snapshot</code></td>
-<td><code>{"version": n, "content_type": "...", "payload": ...}</code></td>
+<td>Store a snapshot: <code>{"version": n, "content_type": "...", "payload": ...}</code>.</td>
 </tr>
 <tr>
 <td><code>PATCH /admin/exchanges/{x}/config</code></td>
-<td>Change codec, segment size or retention at runtime</td>
+<td>Update compression codec, segment size, or retention settings at runtime.</td>
 </tr>
 <tr>
 <td><code>GET /admin/exchanges/{x}/storage</code></td>
-<td>Log integrity: state and lost ranges</td>
+<td>Inspect log integrity state and any lost offset ranges.</td>
 </tr>
 <tr>
 <td><code>POST /admin/exchanges/{x}/storage/accept-loss</code></td>
-<td>Acknowledge lost ranges (<a href="integrity.html">Log integrity</a>)</td>
+<td>Acknowledge lost offset ranges (<a href="integrity.html">Log integrity</a>).</td>
 </tr>
 </tbody>
 </table>
@@ -162,8 +163,8 @@
 <p>Reading events or an aggregate shows every event that was confirmed before the request, whichever node answers. For that, the leader checks with a majority of the nodes that it still leads, so a read costs a round trip between nodes, and answers <code>503</code> while there is no majority. With <code>--raft-replicas</code>, ask a node that has the exchange's group: the others answer <code>503</code> for <code>events</code>.</p>
 <p><code>stale=true</code> on the two <code>events</code> routes skips the check and answers with what the node has, which may be behind. The console uses it, so it keeps working without a majority.</p>
 <h3 id="aggregate-snapshots">Aggregate snapshots<a class="anchor" href="#aggregate-snapshots" title="Permanent link">#</a></h3>
-<p>A snapshot is the state of an aggregate at a version, computed by your application. The broker only stores it, so reads can start from it instead of from the first event.</p>
-<p>Save one:</p>
+<p>A snapshot captures an aggregate's computed state at a specific version. GuaraMQ stores snapshots as opaque checkpoints so future reads can resume from the snapshot instead of replaying every event from version 1.</p>
+<p>Save a snapshot:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>PUT<span class="w"> </span>localhost:8080/admin/exchanges/accounts/aggregates/acc-7/snapshot<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s1">&#39;Content-Type: application/json&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;version&quot;: 120, &quot;payload&quot;: {&quot;balance&quot;: 4200, &quot;status&quot;: &quot;active&quot;}}&#39;</span>
@@ -173,16 +174,16 @@
 </code></pre></div>
 
 <ul>
-<li><code>version</code> (required): the version of the last event the snapshot includes. It must be between 1 and the aggregate's current version; otherwise the answer is <code>400</code>. An unknown exchange is <code>404</code>.</li>
+<li><code>version</code> (required): the version of the last event included in the snapshot. It must be between <code>1</code> and the aggregate's current version; otherwise the broker returns <code>400</code>. An unknown exchange returns <code>404</code>.</li>
 <li><code>payload</code> (required):<ul>
-<li>any JSON value (object, array, number...) is stored as JSON, and <code>content_type</code> defaults to <code>application/json</code>;</li>
-<li>a JSON string is stored as its UTF-8 bytes, with the <code>content_type</code> you give (for example <code>text/plain</code>, or XML). Binary is not decoded: send base64 in a string if you need it, and decode it yourself.</li>
+<li>any non-string JSON value (object, array, number, etc.) is stored as JSON, with <code>content_type</code> defaulting to <code>application/json</code>;</li>
+<li>a JSON string is stored as its raw UTF-8 bytes using the <code>content_type</code> you specify (for example <code>text/plain</code> or XML). Binary payloads are not decoded automatically: encode binary data as base64 inside a string and decode it in your application.</li>
 </ul>
 </li>
-<li><code>content_type</code> (optional): see above.</li>
-<li>A new snapshot replaces the previous one of the aggregate.</li>
+<li><code>content_type</code> (optional): payload media type (see rules above).</li>
+<li>Saving a new snapshot replaces the previous snapshot for that aggregate.</li>
 </ul>
-<p>Read the aggregate:</p>
+<p>Read an aggregate:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/admin/exchanges/accounts/aggregates/acc-7
 </code></pre></div>
 
@@ -200,37 +201,37 @@
 </code></pre></div>
 
 <ul>
-<li>Without <code>from_version</code>, the answer has the latest snapshot (or <code>null</code>) and the events after it.</li>
-<li>With <code>from_version</code>, the snapshot is skipped (<code>null</code>) and events start at that version, so <code>from_version=1</code> rebuilds from the beginning.</li>
-<li><code>limit</code>: events per call, 1000 by default, 100000 at most. Ask again with <code>from_version</code> = last version + 1 to read the rest.</li>
-<li>In a Raft or Multi-Raft cluster any node answers: the read and the snapshot go to the leader (in Multi-Raft, of the exchange's group).</li>
-<li>An exchange that does not exist answers 404. An aggregate without events answers 200 with an empty list.</li>
-<li>Payloads are shown as JSON when the content type is JSON, as a string when they are UTF-8 text, and as <code>{"hex": "..."}</code> otherwise.</li>
+<li>Without <code>from_version</code>, the response includes the latest snapshot (or <code>null</code> if none exists) followed by all events recorded after it.</li>
+<li>With <code>from_version</code>, the snapshot is skipped (<code>null</code>) and events start at that version — passing <code>from_version=1</code> replays the aggregate from the very beginning.</li>
+<li><code>limit</code>: maximum number of events returned per call (<code>1000</code> by default, up to <code>100000</code>). To paginate further, request again with <code>from_version</code> set to the last returned version + 1.</li>
+<li>In a Raft or Multi-Raft cluster, any node can answer: the read and the snapshot go to the leader (in Multi-Raft, the leader of the exchange's group).</li>
+<li>An exchange that does not exist returns <code>404</code>. An aggregate without events returns <code>200</code> with an empty list.</li>
+<li>Payloads are returned as JSON when the content type is JSON, as a string when they are valid UTF-8 text, and as <code>{"hex": "..."}</code> otherwise.</li>
 </ul>
 <h2 id="queues">Queues<a class="anchor" href="#queues" title="Permanent link">#</a></h2>
 <table>
 <thead>
 <tr>
 <th>Route</th>
-<th>What</th>
+<th>Description</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /admin/queues/{q}/inspect</code></td>
-<td>Snapshot: sub-queues, in-flight deliveries, consumers, DLQ (nothing is consumed)</td>
+<td>Non-destructive queue snapshot: sub-queues, in-flight deliveries, consumers, and DLQ (nothing is consumed).</td>
 </tr>
 <tr>
 <td><code>GET /admin/queues/{q}/pending</code></td>
-<td>Pending events in delivery order (<code>aggregate</code>, <code>skip</code>, <code>limit</code>)</td>
+<td>Pending events in delivery order (<code>aggregate</code>, <code>skip</code>, <code>limit</code>).</td>
 </tr>
 <tr>
 <td><code>POST /admin/queues/{q}/purge</code></td>
-<td>Drop pending events</td>
+<td>Discard all pending events in the queue.</td>
 </tr>
 <tr>
 <td><code>POST /admin/queues/{q}/redrive</code></td>
-<td>Redrive the DLQ; optional <code>{"aggregate_id": "..."}</code></td>
+<td>Redrive DLQ events back to the queue; optional body <code>{"aggregate_id": "..."}</code> targets a single aggregate.</td>
 </tr>
 </tbody>
 </table>
@@ -239,21 +240,21 @@
 <thead>
 <tr>
 <th>Route</th>
-<th>What</th>
+<th>Description</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /admin/consumer-groups</code></td>
-<td>Groups, members, partition owners, positions and lag</td>
+<td>Consumer groups, active members, partition ownership, committed offsets, and lag.</td>
 </tr>
 <tr>
 <td><code>PUT /admin/consumer-groups/{g}/offsets</code></td>
-<td><code>{"exchange": "...", "partition": n?, "offset": "first" \| "last" \| "next" \| N \| {"timestamp_ms": T}}</code></td>
+<td>Reposition group offsets: <code>{"exchange": "...", "partition": n?, "offset": "first" \| "last" \| "next" \| N \| {"timestamp_ms": T}}</code>.</td>
 </tr>
 <tr>
 <td><code>DELETE /admin/consumer-groups/{g}?exchange=X</code></td>
-<td>Forget a group without members</td>
+<td>Delete a consumer group that has no active members.</td>
 </tr>
 </tbody>
 </table>
@@ -262,17 +263,17 @@
 <thead>
 <tr>
 <th>Route</th>
-<th>What</th>
+<th>Description</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>POST /admin/backup</code></td>
-<td>Incremental backup into <code>--backup-dir/&lt;name&gt;</code> (body <code>{"name": "..."}</code>, default <code>default</code>)</td>
+<td>Trigger an incremental backup into <code>--backup-dir/&lt;name&gt;</code> (optional body <code>{"name": "..."}</code>, defaults to <code>default</code>).</td>
 </tr>
 <tr>
 <td><code>GET /admin/backups</code></td>
-<td>Backups and their contents</td>
+<td>List existing backups and their contents.</td>
 </tr>
 </tbody>
 </table>
@@ -281,41 +282,41 @@
 <thead>
 <tr>
 <th>Route</th>
-<th>What</th>
+<th>Description</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /admin/cluster</code></td>
-<td>Mode (<code>single-node</code>, <code>postgres</code> or <code>raft</code>), serving node, leader and epoch (the Raft term); in Multi-Raft, every group with leader, term, indexes and replicas</td>
+<td>Cluster mode (<code>single-node</code>, <code>postgres</code>, or <code>raft</code>), serving node, leader, and epoch (Raft term); in Multi-Raft, each group's leader, term, indexes, and replicas.</td>
 </tr>
 <tr>
 <td><code>GET /admin/cluster/members</code></td>
-<td>Raft membership: leader, voters, learners, operations in progress</td>
+<td>Raft membership: leader, voters, learners, and operations in progress.</td>
 </tr>
 <tr>
 <td><code>POST /admin/cluster/members</code></td>
-<td>Add a node: <code>{"node_id", "raft", "amqp", "admin", "grpc"}</code> (answers 202)</td>
+<td>Add a node: <code>{"node_id", "raft", "amqp", "admin", "grpc"}</code> (returns <code>202</code>).</td>
 </tr>
 <tr>
 <td><code>DELETE /admin/cluster/members/{id}</code></td>
-<td>Remove a node (refused without a live majority)</td>
+<td>Remove a node (refused unless a live majority remains).</td>
 </tr>
 <tr>
 <td><code>POST /admin/cluster/members/{id}/resync</code></td>
-<td>Resync a node's replica</td>
+<td>Resync a node's replica.</td>
 </tr>
 <tr>
 <td><code>GET</code>, <code>POST /admin/groups/{g}/members</code>, <code>DELETE</code>, <code>POST .../{id}/resync</code></td>
-<td>The same per group, in Multi-Raft</td>
+<td>Per-group equivalents in Multi-Raft mode.</td>
 </tr>
 <tr>
 <td><code>GET /admin/placement/{name}</code></td>
-<td>Multi-Raft: hash tag, group and leader of a name</td>
+<td>Multi-Raft: inspect the hash tag, assigned group, and leader for a name.</td>
 </tr>
 <tr>
 <td><code>POST /admin/groups/{g}/transfer-leader/{node}</code></td>
-<td>Multi-Raft: move a group's leader</td>
+<td>Multi-Raft: transfer a group's leadership to another node.</td>
 </tr>
 </tbody>
 </table></article>

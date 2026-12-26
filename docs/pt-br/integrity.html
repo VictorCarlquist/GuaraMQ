@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Integridade do log | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/integrity.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/integrity.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/integrity.html">
@@ -57,54 +57,61 @@
   <main class="content">
     <div class="crumb">Operação</div>
     <article><h1 id="log-integrity">Integridade do log<a class="anchor" href="#log-integrity" title="Permanent link">#</a></h1>
-<p>Discos falham, arquivos são apagados por engano, um bucket S3 perde um objeto. O GuaraMQ não finge que isso não aconteceu, e também não se recusa a iniciar: ele diz o que está faltando e continua servindo o que consegue.</p>
+<p>Discos falham, arquivos podem ser apagados por engano e até buckets no S3 podem perder um objeto. Em vez de ignorar silenciosamente o problema — ou se recusar a iniciar o broker inteiro —, o GuaraMQ identifica exatamente o que está faltando, protege a integridade das versões quando necessário e continua atendendo tudo o que ainda está íntegro.</p>
 <h2 id="segment-summaries">Resumos de segmento<a class="anchor" href="#segment-summaries" title="Permanent link">#</a></h2>
-<p>Todo segmento fechado do <code>fs_log</code> ganha um pequeno arquivo de resumo, <code>{base}.sum</code>: offsets, número de eventos, intervalo de tempo e, por agregado, a primeira e a última versão. Os resumos ficam no disco local e no S3, ao lado do seu segmento. A inicialização e as reconstruções de índice leem só os resumos, então um log enorme no S3 nunca é baixado só para iniciar.</p>
-<h2 id="what-happens-when-something-is-missing">O que acontece quando algo está faltando<a class="anchor" href="#what-happens-when-something-is-missing" title="Permanent link">#</a></h2>
+<p>Todo segmento fechado no <code>fs_log</code> recebe um arquivo compacto de resumo chamado <code>{base}.sum</code>. Esse arquivo registra o intervalo de offsets, a quantidade de eventos, a janela de tempo e, para cada agregado presente no segmento, a primeira e a última versão.</p>
+<p>Os resumos ficam armazenados tanto no disco local quanto no S3, lado a lado com o respectivo segmento. Como a inicialização e as reconstruções de índice leem apenas esses resumos, um broker com um log extenso em tiering no S3 nunca precisa baixar segmentos históricos apenas para iniciar.</p>
+<h2 id="what-happens-when-something-is-missing">O que acontece quando há perda de dados<a class="anchor" href="#what-happens-when-something-is-missing" title="Permanent link">#</a></h2>
+<p>Ao iniciar e detectar um arquivo ausente ou corrompido, o comportamento do broker depende de quais metadados permaneceram íntegros:</p>
 <table>
 <thead>
 <tr>
-<th>Na inicialização</th>
+<th>Cenário na inicialização</th>
 <th>Comportamento</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Resumo faltando ou corrompido</td>
-<td>Regenerado em segundo plano (a partir do S3 ou do segmento)</td>
+<td>Resumo ausente ou corrompido</td>
+<td>Regenerado em segundo plano a partir do S3 ou do segmento local</td>
 </tr>
 <tr>
 <td>Cópia local de um segmento do S3 perdida</td>
-<td>Recriada a partir do objeto no S3</td>
+<td>Recriada automaticamente a partir do objeto no S3</td>
 </tr>
 <tr>
 <td>Segmento perdido, resumo presente</td>
-<td><code>degraded</code>: as versões são preservadas pelo resumo, as escritas continuam; leituras no buraco respondem <code>DATA_LOSS</code></td>
-</tr>
-<tr>
-<td>Objeto faltando no bucket</td>
-<td>Descoberto quando o segmento é lido: <code>degraded</code>, com <code>object_missing</code> no relatório; os eventos dele são pulados e o resto é entregue</td>
+<td><code>degraded</code>: as versões dos agregados são preservadas pelo resumo e as escritas continuam; leituras dentro da lacuna retornam <code>DATA_LOSS</code></td>
 </tr>
 <tr>
 <td>Segmento e resumo perdidos</td>
-<td><code>degraded</code> se o índice de agregados cobre o buraco; senão <code>writes_blocked</code> até um operador decidir</td>
+<td><code>degraded</code> se o índice de agregados cobrir a lacuna; caso contrário, <code>writes_blocked</code> até que um operador decida</td>
+</tr>
+<tr>
+<td>Objeto ausente no bucket</td>
+<td>Detectado quando o segmento é lido: <code>degraded</code>, com <code>object_missing</code> no relatório; os eventos dele são pulados e o restante é entregue</td>
 </tr>
 </tbody>
 </table>
-<p><code>writes_blocked</code> existe porque, sem as versões dos eventos que faltam, o broker não consegue garantir que não vai reutilizar uma versão. Ele para em vez de adivinhar.</p>
-<h2 id="checking-and-deciding">Verificando e decidindo<a class="anchor" href="#checking-and-deciding" title="Permanent link">#</a></h2>
+<p>O estado <code>writes_blocked</code> existe para garantir a monotonicidade das versões por agregado: sem o registro das versões dos eventos ausentes, o broker não pode assegurar que uma nova publicação não vá reutilizar uma versão anterior. Em vez de arriscar, ele interrompe as escritas nessa exchange até que um operador intervenha.</p>
+<h2 id="checking-and-deciding">Inspecionando e decidindo o próximo passo<a class="anchor" href="#checking-and-deciding" title="Permanent link">#</a></h2>
+<p>Use a API administrativa para inspecionar a integridade do armazenamento de uma exchange e, depois de avaliar o impacto, aceitar explicitamente a perda do intervalo:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/admin/exchanges/orders/storage
 curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/exchanges/orders/storage/accept-loss
 </code></pre></div>
 
-<p>O primeiro mostra o estado e os intervalos perdidos. O segundo é o operador dizendo "eu sei, pode seguir": as leituras pulam o intervalo e as escritas são desbloqueadas. O estado é salvo em <code>lost_ranges.json</code> e sobrevive a restarts. Filas posicionadas num buraco pulam os eventos que faltam com um erro no log, para não travar a inicialização nem o resto da entrega.</p>
-<h2 id="in-a-cluster">Num cluster<a class="anchor" href="#in-a-cluster" title="Permanent link">#</a></h2>
-<p>Uma réplica com um buraco não precisa de nada disso: ela pede para ser removida, apaga a sua cópia e volta com um snapshot novo dos outros (veja <a href="membership.html">Membros e ressincronização</a>). Um objeto faltando no S3 não dispara isso: com um bucket errado na configuração, todas as réplicas se apagariam.</p>
-<p>Métricas: <code>broker_exchange_lost_ranges</code>, <code>broker_exchange_writes_blocked</code>, <code>broker_exchange_summaries_pending</code>.</p></article>
+<ul>
+<li><code>GET /admin/exchanges/orders/storage</code> mostra o estado atual da exchange e lista os intervalos de offsets perdidos.</li>
+<li><code>POST /admin/exchanges/orders/storage/accept-loss</code> informa ao broker que o operador está ciente da lacuna e deseja prosseguir: as leituras passam a ignorar o intervalo perdido e as escritas são desbloqueadas.</li>
+</ul>
+<p>Essa decisão é gravada em <code>lost_ranges.json</code> e persiste entre reinicializações. Filas cujo cursor esteja posicionado dentro de uma lacuna registram um erro no log e pulam os eventos ausentes, evitando travar a inicialização ou o restante das entregas.</p>
+<h2 id="in-a-cluster">Em um cluster<a class="anchor" href="#in-a-cluster" title="Permanent link">#</a></h2>
+<p>Em um cluster Raft ou Multi-Raft, uma réplica com uma lacuna no log não precisa dessa intervenção manual: ela solicita sua remoção do grupo, limpa a cópia local danificada e retorna ao cluster baixando um snapshot íntegro dos demais nós (veja <a href="membership.html">Membros e ressincronização</a>). Um objeto ausente no S3 não dispara isso: com um bucket errado na configuração, todas as réplicas se apagariam.</p>
+<p>Você pode monitorar a integridade do armazenamento no Prometheus pelas métricas <code>broker_exchange_lost_ranges</code>, <code>broker_exchange_writes_blocked</code> e <code>broker_exchange_summaries_pending</code>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/integrity.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="backup.html"><span>Anterior</span>Backup e restauração</a><a class="next" href="kubernetes.html"><span>Próxima</span>Kubernetes</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#segment-summaries">Resumos de segmento</a></li><li><a href="#what-happens-when-something-is-missing">O que acontece quando algo está faltando</a></li><li><a href="#checking-and-deciding">Verificando e decidindo</a></li><li><a href="#in-a-cluster">Num cluster</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#segment-summaries">Resumos de segmento</a></li><li><a href="#what-happens-when-something-is-missing">O que acontece quando há perda de dados</a></li><li><a href="#checking-and-deciding">Inspecionando e decidindo o próximo passo</a></li><li><a href="#in-a-cluster">Em um cluster</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

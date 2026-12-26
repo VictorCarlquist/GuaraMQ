@@ -1,90 +1,90 @@
 # Storage backends
 
-Logs, queue state and topology live behind a small set of storage interfaces, with several implementations. Pick one for the whole broker with `--storage-backend`, and override it per exchange with `x-storage-backend` if you like.
+GuaraMQ stores two distinct kinds of data: immutable, append-only event logs (per exchange) and mutable operational state (queue pointers, acknowledgments, consumer group positions, and cluster topology). Both sit behind a small set of storage interfaces with several interchangeable implementations. Choose the default backend for the whole broker with `--storage-backend`, and optionally override it per exchange with `x-storage-backend`.
 
 | Mode | Logs | Queue state and topology | Good for |
 |---|---|---|---|
-| `fs_log` (default) | Segment files | Local WAL files | Most cases: fast, simple, S3 tiering |
-| `embedded_kv` | Embedded key-value store | Same store | Many small exchanges, one file to back up |
-| `hybrid` | Segment files | Embedded key-value store | Big logs with lots of queue churn |
-| `postgres` | PostgreSQL | PostgreSQL | Teams already running PostgreSQL HA (see [Clustering](clustering.html)) |
-| `raft` | Local, replicated by Raft | Local, replicated by Raft | 3 to 5 nodes, no external database (see [Raft](raft.html)) |
+| `fs_log` (default) | Segment files | Local WAL files | Most workloads: fast, simple, supports S3 tiering |
+| `embedded_kv` | Embedded key-value store | Same store | Many small exchanges and single-file backups |
+| `hybrid` | Segment files | Embedded key-value store | Large event logs combined with heavy queue churn |
+| `postgres` | PostgreSQL | PostgreSQL | Teams already operating PostgreSQL in HA (see [Clustering](clustering.html)) |
+| `raft` | Local, replicated by Raft | Local, replicated by Raft | 3-to-5-node clusters with no external database (see [Raft](raft.html)) |
 
 ## fs_log
 
-Each exchange gets a directory of segment files (64 MiB by default, `x-segment-max-bytes`). Writes are batched with CRC32 checksums and an offset index, and every closed segment gets a small summary file used at boot and for [integrity checks](integrity.html).
+In `fs_log` mode, each exchange owns a directory of append-only segment files (64 MiB by default, configurable via `x-segment-max-bytes`). Writes are grouped into batches protected by CRC32 checksums and accompanied by an offset index. Whenever a segment fills up and closes, GuaraMQ writes a compact summary file (`.sum`) that speeds up startup and powers [integrity checks](integrity.html).
 
-- **Compression**: off by default. `x-compression-codec` compresses batches as they are written, `x-cold-compression-codec` recompresses closed segments in the background. See [Compression](#compression).
-- **S3 tiering**: with `--s3-endpoint` and friends, closed segments go to S3 (checksum verified) and only the newest `--tiering-keep-local-segments` stay on local disk. Segments go up as they are on disk: uncompressed unless a codec is set. See [S3 tiering](#s3-tiering).
-- **Crash safety**: a torn write at the end of the active segment is truncated at boot; nothing confirmed is lost.
+- **Compression**: disabled by default. `x-compression-codec` compresses batches inline as they are written, while `x-cold-compression-codec` recompresses closed segments in the background. See [Compression](#compression).
+- **S3 tiering**: when `--s3-endpoint` and credentials are configured, closed segments are uploaded to S3 (with checksum verification) and only the newest `--tiering-keep-local-segments` stay on local disk. Segments are uploaded exactly as stored on disk — uncompressed unless a compression codec is configured. See [S3 tiering](#s3-tiering).
+- **Crash safety**: any incomplete write at the tail of the active segment is truncated automatically at boot; nothing that received a publisher confirm is ever lost.
 
 ### Where a segment lives
 
-A [C4](https://c4model.com/) component view of one exchange on `fs_log`: what writes, compresses, uploads and reads its segments. Click a box to read about it, use the switches to compare the defaults with a cold codec or without S3, and press **Play** for the dynamic view: the life of one segment, step by step.
+Below is a [C4](https://c4model.com/) component view of a single exchange on `fs_log`, showing which components write, compress, upload, and read its segments. Click any box to inspect its role, toggle the switches to compare the default setup against a cold codec or a local-only deployment without S3, and press **Play** to watch the full lifecycle of a segment step by step.
 
 <div class="arch" id="segments"><noscript>This diagram needs JavaScript. The same steps are described in <a href="#compression">Compression</a> and <a href="#s3-tiering">S3 tiering</a> below.</noscript></div>
 <script src="assets/segments.js"></script>
 
-In short: publishes are written in batches to the active segment, which closes at `x-segment-max-bytes`. Everything after that happens in the background round (`--cold-compaction-interval-ms`, 30 s by default): recompression needs `x-cold-compression-codec`, and uploads need S3. Reads of tiered segments fetch them from S3 on demand, without writing them back as segment files.
+In summary: incoming publishes are batched into the active segment, which closes once it reaches `x-segment-max-bytes`. Everything that happens afterward runs during the periodic background pass (`--cold-compaction-interval-ms`, 30 s by default): recompression requires `x-cold-compression-codec`, and tiering requires S3. When a reader needs events from a tiered segment, GuaraMQ fetches them from S3 on demand without restoring the segment back to local `.log` files.
 
 ### Compression
 
-Both codecs are `none` by default: batches are written, and uploaded to S3, as they were published (plus a small frame with offsets and a CRC32). There are two codecs, applied at different moments:
+Both compression codecs default to `none`, meaning batches are written to disk — and uploaded to S3 — verbatim as published (wrapped in a small frame containing offsets and a CRC32 checksum). You can enable compression at two different stages of a segment's lifecycle:
 
-| Argument | When | What it compresses | Default |
+| Argument | When it runs | What it compresses | Default |
 |---|---|---|---|
-| `x-compression-codec` (hot) | When the batch is written | The whole batch, if it has at least `x-compression-min-batch-bytes` | `none`, 4096 bytes |
-| `x-cold-compression-codec` (cold) | In the background, after the segment is closed | Every batch of the closed segment, again | `none` |
-| `x-cold-compression-level` | Both | The Zstd level, 1 to 19 (the cold codec uses at least 3) | 3 |
+| `x-compression-codec` (hot) | Inline, when a batch is written | The entire batch, if it is at least `x-compression-min-batch-bytes` | `none`, 4096 bytes |
+| `x-cold-compression-codec` (cold) | In the background, after a segment closes | Every batch inside the closed segment, recompressed | `none` |
+| `x-cold-compression-level` | Both | Zstd compression level, from 1 to 19 (the cold codec always uses at least 3) | 3 |
 
-Each codec is `none`, `lz4` or `zstd`. Set them on the declare:
+Valid codec values are `none`, `lz4`, and `zstd`. Configure them when declaring the exchange:
 
 ```python
 ch.exchange_declare("orders", "direct", durable=True, arguments={
-    "x-compression-codec": "lz4",        # cheap, on the publish path
-    "x-cold-compression-codec": "zstd",  # smaller, in the background
+    "x-compression-codec": "lz4",        # fast, low CPU overhead on the publish path
+    "x-cold-compression-codec": "zstd",  # tighter ratio, recompressed in the background
 })
 ```
 
-**A batch is what the exchange writes in one `fsync`**: up to 512 publishes (group commit). How big it gets depends on your publishers, not on a setting:
+**A batch is everything an exchange commits in a single `fsync`** — up to 512 publishes combined via group commit. How large each batch gets depends on how your publishers send messages, not on a broker setting:
 
-- A publisher that waits for each confirm before sending the next one writes one event per batch. Below 4096 bytes, the hot codec skips the batch: compressing a few hundred bytes costs CPU and saves almost nothing.
-- Several concurrent publishers, or one that keeps publishing and handles confirms asynchronously, fill the batches.
+- A publisher that waits for each confirm before sending the next message produces one-event batches. Below 4096 bytes, the hot codec skips compression altogether, since compressing a few hundred bytes burns CPU for almost no space savings.
+- Multiple concurrent publishers — or a single publisher that pipelines messages and processes confirms asynchronously — produce much larger batches where compression shines.
 
-The cold codec keeps the batches as they are (the offset index points at batches), so it compresses each batch on its own too: it also gains less on small batches.
+Because the offset index points directly to batch boundaries, the cold codec preserves existing batches and recompresses each one individually. As a result, small batches see smaller gains under cold compression as well.
 
-Measured with 12,000 JSON order events of about 271 bytes each (bytes stored per event, frames included):
+Measured across 12,000 JSON order events of roughly 271 bytes each (stored bytes per event, framing included):
 
 | Publisher | none | hot `lz4` | hot `zstd` | cold `zstd` |
 |---|---|---|---|---|
 | Waits for every confirm (1 event per batch) | 357 B | 357 B | 357 B | 292 B |
 | Pipelines publishes (large batches) | 336 B | 97 B | 60 B | 64 B |
 
-So:
+The takeaway is straightforward:
 
-- With one-event batches, only the cold codec helps, and only a little.
-- With large batches, hot and cold Zstd end up close. The hot codec spends CPU on the publish path, the cold one in the background.
+- With single-event batches, only the cold codec saves space, and only modestly.
+- With pipelined traffic and large batches, hot and cold Zstd achieve similar ratios. The trade-off is where you spend CPU: on the publish path (hot) or asynchronously in the background (cold).
 
-**What `x-segment-max-bytes` measures.** A segment is closed when its bytes on disk, after the hot codec, would pass `x-segment-max-bytes`. With a hot codec, a segment still closes at about 64 MiB, just with more events in it. Only the cold codec makes a closed segment smaller, and with it the object on S3 and every download of it.
+**What `x-segment-max-bytes` measures.** A segment closes when its on-disk size *after* hot compression would exceed `x-segment-max-bytes`. With a hot codec enabled, each segment still closes at roughly 64 MiB on disk — it simply packs more events into those 64 MiB. Only the cold codec shrinks an already-closed segment, which in turn shrinks the S3 object and every future download of it.
 
-**Changing codecs.** Every batch records its own codec, so codecs can change at runtime (`PATCH /admin/exchanges/{x}/config`) and old batches stay readable:
+**Changing codecs at runtime.** Every batch header records the codec used to write it, so you can change codecs live via `PATCH /admin/exchanges/{x}/config` without breaking reads of older batches:
 
 ```bash
 curl -X PATCH localhost:8080/admin/exchanges/orders/config \
   -H 'Content-Type: application/json' -d '{"x-cold-compression-codec": "zstd"}'
 ```
 
-A new hot codec applies to new batches. A new cold codec applies to closed segments still on local disk; segments already on S3 stay as they were uploaded.
+A new hot codec applies immediately to incoming batches. A new cold codec applies to closed segments still residing on local disk; segments already uploaded to S3 remain untouched.
 
 ### S3 tiering
 
-Start the broker with `--s3-endpoint`, `--s3-bucket`, `--s3-access-key` and `--s3-secret-key`. Then each background round, every `--cold-compaction-interval-ms`:
+To offload historical segments to object storage, start the broker with `--s3-endpoint`, `--s3-bucket`, `--s3-access-key`, and `--s3-secret-key`. On each background pass (every `--cold-compaction-interval-ms`), the broker:
 
-1. Recompresses closed segments with the cold codec, if the exchange has one.
-2. Uploads the closed segments older than the newest `--tiering-keep-local-segments` (4): the `.log`, its `.idx` and its `.sum`, each checked by size and CRC32 after the upload. With a cold codec, a segment waits until it is recompressed, so S3 never gets the uncompressed version.
-3. Writes a `.s3` marker and only then deletes the local `.log` and `.idx`. The `.sum` stays, so the broker boots without downloading anything.
+1. Recompresses closed segments using the cold codec, if the exchange has one configured.
+2. Uploads closed segments older than the newest `--tiering-keep-local-segments` (4 by default): the `.log`, its `.idx`, and its `.sum`, verifying both byte length and CRC32 after each upload. If a cold codec is enabled, a segment waits for recompression first so S3 never receives an uncompressed copy.
+3. Writes a local `.s3` marker file and only then removes the local `.log` and `.idx`. The `.sum` file stays on disk so the broker can boot without downloading anything from S3.
 
-After a while, a tiered exchange looks like this on disk:
+Over time, a tiered exchange's directory looks like this:
 
 ```
 data/exchanges/orders/segments/
@@ -97,18 +97,18 @@ data/exchanges/orders/segments/
   00000000000000268544.log   # active segment
 ```
 
-**Each round processes at most 4 segments per broker** (per Raft group in Multi-Raft), across all exchanges. A recompression and an upload count separately. With the defaults (64 MiB segments, 30 s rounds), uploads keep up with about 8 MiB/s of new log, and about half that with a cold codec, since each segment costs two steps. A broker that writes faster piles up closed segments on local disk, so lower `--cold-compaction-interval-ms` for it.
+**Each background pass processes at most 4 segments per broker** (or per Raft group in Multi-Raft), shared across all exchanges. Recompression and upload count as separate steps. With the defaults (64 MiB segments and 30 s passes), uploads keep up with roughly 8 MiB/s of incoming log data — or about half that when cold compression is enabled, because each segment takes two steps. If your broker writes faster than that, closed segments will accumulate on local disk; lower `--cold-compaction-interval-ms` to let the background pass keep pace.
 
-**`--cold-compaction-interval-ms 0` turns the whole round off**: no recompression and no uploads. With S3 configured, segments then stay local.
+**Setting `--cold-compaction-interval-ms 0` disables the entire pass**: no cold recompression and no S3 uploads occur. Even if S3 flags are configured, segments remain on local disk.
 
-**Any S3-compatible storage works**: the client signs with AWS Signature V4 and uses path-style URLs (`<endpoint>/<bucket>/<key>`), so AWS S3, MinIO, Cloudflare R2 and other stores that accept both work. The broker creates the bucket if it is missing. For a bucket created beforehand, a key needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on its objects. Add `s3:ListBucket` on the bucket if you can: without it, AWS answers 403 instead of 404 for a missing object, so the broker cannot tell a lost object from a refused read. For Google Cloud Storage, use its XML API with an HMAC key:
+**Any S3-compatible object store works.** The client signs requests with AWS Signature V4 and uses path-style URLs (`<endpoint>/<bucket>/<key>`), which works with AWS S3, MinIO, Cloudflare R2, and other compatible stores. The broker creates the bucket if it is missing. For a pre-created bucket, the credentials need `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on its objects. Add `s3:ListBucket` on the bucket if you can: without it, AWS answers 403 instead of 404 for a missing object, so the broker cannot tell a lost object from a refused read. For Google Cloud Storage, point the client at its XML API with an HMAC key:
 
 ```bash
 guaramq --s3-endpoint https://storage.googleapis.com --s3-region auto \
   --s3-bucket my-bucket --s3-access-key GOOG1E... --s3-secret-key ...
 ```
 
-Create the bucket beforehand and give the HMAC key's service account `roles/storage.objectAdmin` on it. An organization policy `constraints/storage.restrictAuthTypes` can block HMAC keys.
+Create the bucket beforehand and grant the HMAC key's service account `roles/storage.objectAdmin` on it. Keep in mind that the organization policy `constraints/storage.restrictAuthTypes` can block HMAC keys.
 
 **Brokers and Raft nodes can share a bucket.** Each copy of a log uploads under its own prefix, `{exchange}/{log id}/`, where the id is random and kept in the exchange's data directory. In a Raft cluster, every node uploads its own copy, so S3 holds one per node. A second broker started from a copy of a data directory would reuse the ids: give it another bucket.
 
@@ -125,67 +125,67 @@ A request that gets no answer for 10 seconds (60 for an upload) is given up, and
 
 ### Reading tiered history
 
-Queue delivery, `x-replay-from`, aggregate reads and the console read events by offset. In a tiered segment, a read never writes the segment back as a `.log` file. Whatever is read, local disk holds the newest `--tiering-keep-local-segments` segments plus the cold cache below, at most `--tiering-cache-bytes`. Instead, it takes one of two paths, depending on its size:
+Queue deliveries, `x-replay-from` replays, aggregate reads, and the web console all look up events by offset. Reading from a tiered segment never rehydrates it back into a permanent `.log` file. Regardless of read volume, local disk only holds the newest `--tiering-keep-local-segments` segments plus the bounded cold cache (at most `--tiering-cache-bytes`). Instead, GuaraMQ picks one of two read strategies based on read size:
 
-| Read | Example | What comes from S3 |
+| Read | Example | What is fetched from S3 |
 |---|---|---|
-| Point read: 16 events or fewer | A queue delivery (each one reads its event by offset), an aggregate read from the API or the console | Only the batches it needs, with one range request. The segment's `.idx` gives their position (it is downloaded once and kept in memory, 64 MiB at most) |
-| Larger read | The pages read by an `x-replay-from` replay or by a paged-out queue backlog, a backup | The whole segment, once, into the cold cache |
+| Point read (16 events or fewer) | A queue delivery (reading a single event by offset), an aggregate lookup from the API or console | Only the specific batches needed, in a single range request. The segment's `.idx` gives their byte offsets (downloaded once and cached in memory, up to 64 MiB total) |
+| Larger read | Pages scanned by an `x-replay-from` replay, a paged-out queue backlog, or a backup | The full segment, downloaded once into the cold cache |
 
-**The cold cache** holds whole downloaded segments, so readers going through the same history do not download it again. It is shared by all exchanges of the broker and bounded by `--tiering-cache-bytes` (512 MiB), least recently used segments out first. Its segments are temporary files deleted as soon as they are created: the open handle keeps them readable, the space comes back when the cache and its last reader let go, and a crash leaves nothing behind. When the disk gets within 5 points of `--disk-circuit-breaker-pct`, the cache keeps only the segment it just downloaded, so reading history takes as little disk as it can.
+**The cold cache** stores whole downloaded segments so multiple readers scanning the same history do not download the same object repeatedly. It is shared across all exchanges on the broker and bounded by `--tiering-cache-bytes` (512 MiB by default), evicting least recently used segments first. Cached segments are stored as temporary files unlinked immediately after creation: the open file descriptor keeps them readable, disk space is reclaimed as soon as both the cache and the last active reader release the handle, and a crash leaves no orphaned files behind. When disk usage comes within 5 percentage points of `--disk-circuit-breaker-pct`, the cache shrinks to hold only the single segment it just downloaded, minimizing disk footprint during historical reads.
 
-**A segment that keeps getting point reads is downloaded whole.** After 8 point reads of the same segment, the next read downloads it into the cache: a consumer working through old history one event at a time would otherwise send one request per event.
+**Repeated point reads promote a segment to the cold cache.** After 8 point reads against the same tiered segment, the next read downloads the whole segment into the cache. This prevents a consumer stepping through old history one event at a time from issuing a separate S3 request for every event.
 
-**Every download is checked.** A whole segment is fetched in 4 MiB range requests and checked against the CRC32 in its `.s3` marker. A range read checks the CRC32 of every batch it gets.
+**Every download is checksum-verified.** Whole segments are fetched in 4 MiB range requests and verified against the CRC32 stored in the local `.s3` marker. Point range reads verify the CRC32 of every batch returned.
 
-**`--replay-io-limit-mbps` also paces S3.** Besides throttling replays, it caps the bytes the broker downloads from S3 for reads, shared by every reader.
+**`--replay-io-limit-mbps` also throttles S3 reads.** In addition to pacing local replays, it caps the aggregate S3 download rate across all concurrent readers.
 
-For example, reading the 3 latest events of an aggregate whose history is in old segments fetches a few KB per segment where the aggregate appears. Replaying 10 GiB of tiered history with the defaults downloads each 64 MiB segment once, and never has much more than 512 MiB of downloads on disk at the same time.
+To put this in perspective: fetching the 3 latest events of an aggregate scattered across old segments downloads only a few KB per segment where that aggregate appears. Replaying 10 GiB of tiered history under the defaults downloads each 64 MiB segment exactly once and rarely uses much more than 512 MiB of local disk space at a time.
 
-The cache is watched with the `broker_tiering_*` metrics (see [Monitoring](monitoring.html)). Rebuilding summaries and the aggregate index at boot streams tiered segments through the same kind of temporary file, one at a time, without the cache.
+Monitor cache behavior using the `broker_tiering_*` metrics (see [Monitoring](monitoring.html)). When rebuilding `.sum` files or aggregate indexes at boot, GuaraMQ streams tiered segments through the same unlinked temporary-file mechanism, one segment at a time, bypassing the cold cache.
 
-Retention deletes whole segments, including their copy on S3 (see [Retention](retention.html)).
+Retention deletes entire expired segments, removing their S3 objects as well (see [Retention](retention.html)).
 
 ### Batches in memory
 
-The log stores events in batches, up to thousands of events per write under load, while a queue delivers one event at a time. A delivery would otherwise read, check and decompress the whole batch again for each event.
+Exchange logs store events in batches — often hundreds or thousands of events per write under load — while queues deliver one event at a time. Without an in-memory cache, every single delivery would have to re-read, verify, and decompress its entire batch from disk.
 
-**Recent batches stay in memory, decompressed.** An append keeps the batch it just wrote, so consumers that keep up never read the disk. A read keeps the batch it had to fetch, so the next deliveries from it find it there. The events of one batch share its buffer: a delivery passes a slice of it to the socket, without copying the body.
+**Recent batches stay cached in memory, already decompressed.** Every append inserts the batch it just wrote into the cache, so consumers keeping up with live traffic never touch disk. When a read has to fetch an older batch from disk, it caches that batch as well so subsequent deliveries from the same batch hit memory. Events within a cached batch share a single backing buffer: delivering an event writes a slice straight to the socket without copying the payload.
 
-**`--batch-cache-bytes` (64 MiB) bounds it for the whole broker**, across all exchanges, least recently used batches out first. A batch larger than a quarter of the budget is not kept. `0` turns the cache off: every read goes to the log files, as before.
+**`--batch-cache-bytes` (64 MiB by default) caps the cache across the entire broker**, shared by all exchanges with least-recently-used eviction. Any single batch larger than one quarter of the budget is skipped. Setting it to `0` disables the cache so every read goes directly to the log files.
 
-The cache is lost on restart, which loses nothing: the log is the source of truth. Watch it with the `broker_batch_cache_*` metrics (see [Monitoring](monitoring.html)): hits well below deliveries mean consumers read history, or the budget is too small for the exchanges in use.
+Because the log is the source of truth, losing the cache on restart has no durability impact. Track its effectiveness with the `broker_batch_cache_*` metrics (see [Monitoring](monitoring.html)): a hit count well below your delivery count indicates that consumers are reading older history or that the cache budget is too small for your active exchanges.
 
 ### Writes, live reads and history
 
-A replay of a large history reads as fast as the machine allows. Without limits, a few dozen replays can take the CPU and the I/O threads that publishing needs. GuaraMQ keeps three lanes apart:
+Unthrottled historical replays read as fast as the disk and CPU allow. Left unchecked, a few dozen simultaneous replays can saturate the CPU and I/O threads that live publishing depends on. To protect publish latency, GuaraMQ isolates storage work into three separate lanes:
 
-| Lane | What runs there | Size |
+| Lane | Work that runs here | Concurrency limit |
 |---|---|---|
-| Writes | Appends and fsyncs of the log and the queue WAL, snapshots, truncation (the shared Raft log has its own writer thread) | Dedicated threads, started on demand, at most `--io-write-threads` (512). Never shared with reads |
-| Tail reads | Reads in the active segment or the newest closed one: deliveries of a queue that keeps up, idempotency lookups on the publish path, aggregate reads of 16 events or fewer | `--io-tail-reads` (128) reads at the same time |
-| Historical reads | Everything older: `x-replay-from` replays and their deliveries, backlog of a queue that fell behind, tiered segments (S3 downloads included), larger aggregate reads, the cold compaction round | `--io-historical-reads` (one per 4 CPUs, at least 1) reads at the same time |
+| Writes | Log appends and `fsync`s, queue WAL writes, snapshots, and truncation (the shared Raft log has its own dedicated writer thread) | Dedicated threads spawned on demand, up to `--io-write-threads` (512). Never shared with reads |
+| Tail reads | Reads targeting the active segment or the newest closed segment: deliveries for caught-up queues, publish-path idempotency lookups, and aggregate reads of 16 events or fewer | Up to `--io-tail-reads` (128) concurrent reads |
+| Historical reads | Everything older: `x-replay-from` replays and their deliveries, paged-out queue backlogs, tiered segments (including S3 downloads), larger aggregate reads, and the cold compaction pass | Up to `--io-historical-reads` (one per 4 CPUs, minimum 1) concurrent reads |
 
-**A read waits for a permit of its lane**, first come, first served, and holds it for that one read. A replay storm then queues behind the historical lane, while writes and tail deliveries go on. Replays get slower; publishing does not. `0` lifts the limit of a read lane.
+**Every read acquires a permit from its lane** in FIFO order and holds it for the duration of that single read. During a replay storm, historical readers queue neatly behind the historical lane while writes and live tail deliveries keep moving. Replays slow down, and publishing stays responsive. Setting either read lane flag to `0` removes its concurrency limit.
 
-**The budgets are per broker.** Every exchange shares them, and so does every Raft group of a Multi-Raft node. The CPU count honours the container's CPU limit: a pod limited to 2 CPUs gets 1 historical read at a time.
+**Lane budgets are broker-wide.** All exchanges — and all Raft groups on a Multi-Raft node — share the same pools. The default historical-read count respects container CPU limits: a pod capped at 2 CPUs defaults to 1 concurrent historical read.
 
-**`--replay-io-limit-mbps` still applies**: the lanes cap how many historical reads run at once, the throttle caps their bytes per second. Use both on a broker whose disk is the bottleneck.
+**`--replay-io-limit-mbps` still works alongside the lanes.** The lanes bound *concurrency* (how many historical reads run simultaneously), while the throttle bounds *throughput* (bytes per second). Use both when disk bandwidth itself is the bottleneck.
 
-The lanes are watched with the `broker_storage_*` metrics (see [Monitoring](monitoring.html)). `broker_storage_reads_waiting{lane="historical"}` above zero means replays are queuing; that is the lane doing its job. The same number on the tail lane means live deliveries wait: raise `--io-tail-reads`.
+Observe lane pressure with the `broker_storage_*` metrics (see [Monitoring](monitoring.html)). Seeing `broker_storage_reads_waiting{lane="historical"}` above zero means replays are queuing — which is the lane doing its job. If the same metric rises on the `tail` lane, live deliveries are waiting and you should raise `--io-tail-reads`.
 
-For example, on a 12-thread laptop publishing 1 KiB events with confirms, 64 consumers replaying 550k events cut publishing from 82k to 5k events/s, with p99 at 250 ms, before the lanes. With the lanes and their defaults (3 historical reads on that machine) it stays at about 47k events/s with p99 at 37 ms; with `--io-historical-reads 1`, at 66k events/s. Replays pay for it: together they deliver about 1.2k events/s instead of 4.5k (see `bench/replay_storm.py`).
+For a concrete reference, on a 12-thread laptop publishing 1 KiB events with confirms, 64 consumers replaying 550k events dropped publish throughput from 82k to 5k events/s (with p99 latency at 250 ms) before I/O lanes were introduced. With the lanes enabled at their defaults (3 historical reads on that machine), publish throughput held at ~47k events/s with p99 at 37 ms; lowering `--io-historical-reads` to `1` brought publishing back up to 66k events/s. Replays absorb the difference, delivering about 1.2k events/s combined instead of 4.5k (see `bench/replay_storm.py`).
 
 ## Mixing backends
 
-In single-node mode, each exchange can choose its own backend:
+In single-node mode, you do not have to commit the entire broker to one backend — each exchange can declare its own:
 
 ```python
 ch.exchange_declare("audit", "direct", durable=True, arguments={"x-storage-backend": "postgres"})
 ```
 
-`postgres` per exchange needs `--postgres-url`.
+Using `postgres` on a per-exchange basis requires starting the broker with `--postgres-url`.
 
 ## Disk full
 
-When disk usage passes `--disk-circuit-breaker-pct` (85%), publishes are refused until there is room again. Better a clear error than a corrupted log ;)
+When local disk usage crosses `--disk-circuit-breaker-pct` (85% by default), GuaraMQ refuses new publishes until space is freed. Better a clear error than a corrupted log ;)

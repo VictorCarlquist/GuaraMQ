@@ -57,47 +57,47 @@
   <main class="content">
     <div class="crumb">Operations</div>
     <article><h1 id="data-directory-and-volumes">Data directory and volumes<a class="anchor" href="#data-directory-and-volumes" title="Permanent link">#</a></h1>
-<p>Everything GuaraMQ stores lives in one directory: <code>--data-dir</code>, which is <code>/data</code> in the image. Lose it and you lose the broker's data. So in a container, <code>/data</code> must be a volume.</p>
+<p>Everything GuaraMQ persists locally lives inside a single directory configured by <code>--data-dir</code> (which defaults to <code>/data</code> in the container image). If that directory is lost, the broker's data is lost with it — so whenever you run GuaraMQ in a container, <code>/data</code> must be backed by a persistent volume.</p>
 <h2 id="what-is-inside">What is inside<a class="anchor" href="#what-is-inside" title="Permanent link">#</a></h2>
 <div class="hl"><pre><span></span><code>/data
-├── exchanges/&lt;name&gt;/segments/        the logs: every event, in order
+├── exchanges/&lt;name&gt;/segments/        event logs: every event, in order
 ├── exchanges/&lt;name&gt;/aggregate_idx/   index of aggregate versions
 ├── queues/                           queue state: pointers, acks, consumer group positions
-├── kv/                               exchanges on the embedded_kv backend
+├── kv/                               exchanges using the embedded_kv backend
 ├── cluster/                          topology (exchanges, queues, bindings) and epochs
-├── raft/                             Raft state machine, and the Raft log in raft/wal (raft mode)
-├── raft-wal/                         Raft log shared by every group (Multi-Raft)
-└── groups/&lt;n&gt;/                       one of the above per Raft group (Multi-Raft)
+├── raft/                             Raft state machine and Raft log in raft/wal (raft mode)
+├── raft-wal/                         shared Raft log across all groups (Multi-Raft)
+└── groups/&lt;n&gt;/                       per-group data directories (Multi-Raft)
 </code></pre></div>
 
-<p>Queues store pointers, not copies, so the size of the directory is basically the size of your exchange logs. Plan the disk from your publish rate × <a href="retention.html">retention</a>.</p>
+<p>Because queues store lightweight pointers into exchange logs rather than duplicating payloads, the size of <code>--data-dir</code> is almost entirely determined by your exchange logs. Size your disk from your expected publish rate × <a href="retention.html">retention</a>.</p>
 <blockquote>
-<p>in <code>postgres</code> mode the events live in PostgreSQL, so the broker pods need no volume.</p>
+<p>In <code>postgres</code> mode, events and state live in PostgreSQL, so broker pods do not need a persistent volume.</p>
 </blockquote>
 <h2 id="docker-on-your-laptop">Docker, on your laptop<a class="anchor" href="#docker-on-your-laptop" title="Permanent link">#</a></h2>
-<p>A named volume is the easy way:</p>
+<p>For local development, a Docker named volume is the simplest option:</p>
 <div class="hl"><pre><span></span><code>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>guaramq<span class="w"> </span>-p<span class="w"> </span><span class="m">5672</span>:5672<span class="w"> </span>-p<span class="w"> </span><span class="m">8080</span>:8080<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-v<span class="w"> </span>guaramq-data:/data<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:latest
 </code></pre></div>
 
-<p>Docker creates <code>guaramq-data</code> on the first run and keeps it when the container is removed. <code>docker rm guaramq</code> is safe; <code>docker volume rm guaramq-data</code> deletes the data.</p>
+<p>Docker creates <code>guaramq-data</code> on the first run and preserves it across container restarts and removals. Running <code>docker rm guaramq</code> leaves your data intact; <code>docker volume rm guaramq-data</code> deletes it.</p>
 <h3 id="a-host-directory">A host directory<a class="anchor" href="#a-host-directory" title="Permanent link">#</a></h3>
-<p>If you want the files in a directory you choose (a dedicated disk, for example), mind the owner. The image runs as uid <strong>65532</strong>, not root, so a directory created by you is not writable and the broker stops at start:</p>
+<p>If you prefer to store data in a specific host directory (such as a dedicated mount point), make sure its ownership matches the container user. The GuaraMQ image runs as non-root UID <strong>65532</strong>, so a directory owned by your user will not be writable and the broker will exit immediately on startup:</p>
 <div class="hl"><pre><span></span><code>ERROR guaramq: falha fatal: local_epoch.meta: Permission denied (os error 13)
 </code></pre></div>
 
-<p>Give the directory to that uid once:</p>
+<p>Transfer ownership of the directory to UID 65532 once before starting the container:</p>
 <div class="hl"><pre><span></span><code>sudo<span class="w"> </span>mkdir<span class="w"> </span>-p<span class="w"> </span>/srv/guaramq
 sudo<span class="w"> </span>chown<span class="w"> </span><span class="m">65532</span>:65532<span class="w"> </span>/srv/guaramq
 docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>-v<span class="w"> </span>/srv/guaramq:/data<span class="w"> </span>...<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:latest
 </code></pre></div>
 
-<p>Or run the container as the owner of the directory: <code>docker run --user "$(id -u):$(id -g)" -v "$PWD/data:/data" ...</code>.</p>
+<p>Alternatively, run the container under your own UID and GID so it matches the directory owner: <code>docker run --user "$(id -u):$(id -g)" -v "$PWD/data:/data" ...</code>.</p>
 <h2 id="docker-in-production">Docker in production<a class="anchor" href="#docker-in-production" title="Permanent link">#</a></h2>
-<p>A <code>compose.yaml</code> for one node:</p>
+<p>Here is a production-ready <code>compose.yaml</code> for a single node:</p>
 <div class="hl"><pre><span></span><code><span class="nt">services</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">guaramq</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/victorcarlquist/guaramq:0.3.1</span><span class="w">   </span><span class="c1"># a version, never :latest</span>
+<span class="w">    </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/victorcarlquist/guaramq:0.3.1</span><span class="w">   </span><span class="c1"># pin a version; avoid :latest</span>
 <span class="w">    </span><span class="nt">restart</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">unless-stopped</span>
 <span class="w">    </span><span class="nt">stop_grace_period</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30s</span>
 <span class="w">    </span><span class="nt">ports</span><span class="p">:</span>
@@ -121,16 +121,16 @@ docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </sp
 <span class="w">  </span><span class="nt">guaramq-data</span><span class="p">:</span>
 </code></pre></div>
 
-<p>What each line is for:</p>
+<p>Why each setting matters:</p>
 <ul>
-<li><strong><code>ulimits.nofile</code></strong>: every connection and every open segment is a file descriptor. The broker logs its limit at start (<code>file descriptor limit nofile=1048576</code>) and warns when it is low.</li>
-<li><strong><code>stop_grace_period</code></strong>: on <code>SIGTERM</code> the broker stops cleanly. Everything confirmed is already on disk, so a kill is safe too, just slower to recover.</li>
-<li><strong><code>GUARAMQ_USERS_FILE</code></strong>: without it the broker runs in development mode, with <code>guest</code>/<code>guest</code> and an open admin port. See <a href="security.html">Users, permissions and TLS</a>.</li>
-<li><strong>No <code>healthcheck</code></strong>: the image has no shell and no <code>curl</code> to run one. Check <code>GET /health</code> on port 8080 from outside (your load balancer or monitoring).</li>
+<li><strong><code>ulimits.nofile</code></strong>: every client connection and every open segment consumes a file descriptor. The broker logs its effective limit at startup (<code>file descriptor limit nofile=1048576</code>) and warns if the limit is too low.</li>
+<li><strong><code>stop_grace_period</code></strong>: gives the broker time to flush state and shut down cleanly on <code>SIGTERM</code>. Everything already confirmed is safely on disk, so an abrupt kill will not lose confirmed messages — it just makes startup recovery slower.</li>
+<li><strong><code>GUARAMQ_USERS_FILE</code></strong>: without a users file, GuaraMQ starts in development mode with <code>guest</code>/<code>guest</code> and an unauthenticated admin port. See <a href="security.html">Users, permissions and TLS</a>.</li>
+<li><strong>No container <code>healthcheck</code></strong>: the image is minimal and includes neither a shell nor <code>curl</code>. Probe <code>GET /health</code> on port 8080 externally from your load balancer or monitoring stack.</li>
 </ul>
-<p>To keep the data on a disk of your own, swap the named volume for the host directory from the previous section (with the <code>chown</code>).</p>
+<p>To store data on a dedicated host disk, replace the named volume with a bind mount to your host directory (with <code>chown 65532:65532</code> applied as shown above).</p>
 <h2 id="kubernetes">Kubernetes<a class="anchor" href="#kubernetes" title="Permanent link">#</a></h2>
-<p>Use a <strong>StatefulSet</strong> with a <code>volumeClaimTemplate</code>: each pod gets its own PersistentVolumeClaim, and keeps it (with its identity) when it is rescheduled. A Deployment with a shared volume is wrong for GuaraMQ.</p>
+<p>Deploy GuaraMQ as a <strong>StatefulSet</strong> with a <code>volumeClaimTemplate</code>. Each pod receives its own dedicated PersistentVolumeClaim and reattaches to the same volume (with the same network identity) whenever it is rescheduled. Never use a Deployment with a shared volume for GuaraMQ.</p>
 <div class="hl"><pre><span></span><code><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">apps/v1</span>
 <span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">StatefulSet</span>
 <span class="nt">metadata</span><span class="p">:</span>
@@ -147,7 +147,7 @@ docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </sp
 <span class="w">      </span><span class="nt">terminationGracePeriodSeconds</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30</span>
 <span class="w">      </span><span class="nt">securityContext</span><span class="p">:</span>
 <span class="w">        </span><span class="nt">runAsNonRoot</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<span class="w">        </span><span class="nt">fsGroup</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">65532</span><span class="w">          </span><span class="c1"># makes the volume writable for the image&#39;s user</span>
+<span class="w">        </span><span class="nt">fsGroup</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">65532</span><span class="w">          </span><span class="c1"># grants the container user write access to the volume</span>
 <span class="w">      </span><span class="nt">containers</span><span class="p">:</span>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">guaramq</span>
 <span class="w">          </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/victorcarlquist/guaramq:0.3.1</span>
@@ -166,26 +166,26 @@ docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </sp
 <span class="w">        </span><span class="nt">resources</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> requests</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> storage</span><span class="p">:</span><span class="w"> </span><span class="nv">200Gi</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
 
-<p>The full example, with the XFS StorageClass, the <code>vm.max_map_count</code> init container and the credentials Secret, is <a href="https://github.com/VictorCarlquist/GuaraMQ/blob/main/deploy/kubernetes/guaramq-single-node.yaml"><code>deploy/kubernetes/guaramq-single-node.yaml</code></a>.</p>
-<p>What matters here:</p>
+<p>A complete manifest — including the XFS <code>StorageClass</code>, the <code>vm.max_map_count</code> init container, and the credentials <code>Secret</code> — is available in <a href="https://github.com/VictorCarlquist/GuaraMQ/blob/main/deploy/kubernetes/guaramq-single-node.yaml"><code>deploy/kubernetes/guaramq-single-node.yaml</code></a>.</p>
+<p>Key points for Kubernetes deployments:</p>
 <ul>
-<li><strong><code>fsGroup: 65532</code></strong>: Kubernetes gives the volume to that group, so the broker can write to it. Without it, the pod fails with the same <code>Permission denied</code> as the Docker example.</li>
-<li><strong><code>ReadWriteOnce</code></strong>: one pod per volume. Never mount the same volume in two pods.</li>
-<li><strong>The StorageClass</strong>: in the example it is XFS on gp3 (<code>ebs.csi.aws.com</code>); change the provisioner to yours. Set <code>reclaimPolicy: Retain</code> on it if deleting the PVC by mistake must not delete the disk.</li>
-<li><strong>Raft and Multi-Raft</strong>: the same template with <code>replicas: 3</code> (or 5). Each node keeps its own copy of the data in its own PVC; a node that comes back with an empty volume rejoins and <a href="membership.html">resyncs</a> from the others.</li>
-<li><strong>Growing the disk</strong>: if the StorageClass has <code>allowVolumeExpansion: true</code>, edit the PVC's <code>storage</code> request; most CSI drivers grow it online.</li>
+<li><strong><code>fsGroup: 65532</code></strong>: tells Kubernetes to make the mounted volume writable by group 65532. Without it, the pod fails at startup with the same <code>Permission denied</code> error seen in the Docker bind-mount example.</li>
+<li><strong><code>ReadWriteOnce</code></strong>: each volume must belong exclusively to one pod. Never mount the same volume in two pods simultaneously.</li>
+<li><strong>StorageClass</strong>: the example uses XFS on AWS gp3 (<code>ebs.csi.aws.com</code>); adjust the provisioner for your cloud or cluster. Set <code>reclaimPolicy: Retain</code> so an accidental PVC deletion does not destroy the underlying disk.</li>
+<li><strong>Raft and Multi-Raft</strong>: reuse the same StatefulSet pattern with <code>replicas: 3</code> (or <code>5</code>). Each node keeps its own copy of the data in its own PVC; if a node returns with an empty volume, it rejoins the cluster and <a href="membership.html">resyncs</a> automatically from its peers.</li>
+<li><strong>Growing the disk</strong>: when your <code>StorageClass</code> sets <code>allowVolumeExpansion: true</code>, increase the PVC's <code>storage</code> request — most CSI drivers expand the volume online without downtime.</li>
 </ul>
 <h2 id="the-disk">The disk<a class="anchor" href="#the-disk" title="Permanent link">#</a></h2>
 <ul>
-<li><strong>Local block storage</strong>: SSD or NVMe, or cloud block volumes (EBS, Persistent Disk, Azure Disk). Every confirm waits for an fsync, so disk latency is publish latency.</li>
-<li><strong>XFS</strong> is the recommended filesystem (dynamic inodes, good with large append-only files); ext4 works too.</li>
-<li><strong>No network filesystems</strong> (NFS, EFS, SMB): fsync on them is slow, and their locking and consistency are not what a log expects.</li>
-<li><strong>One broker per directory.</strong> Two brokers on the same data directory corrupt it, and nothing stops you from doing it.</li>
-<li><strong>Leave room</strong>: above 85% disk usage (<code>--disk-circuit-breaker-pct</code>) publishes are refused until there is space again. Alert on <code>broker_disk_usage_pct</code> (see <a href="monitoring.html">Monitoring</a>).</li>
-<li><strong>Set a memory limit</strong>: each queue keeps up to <code>--queue-resident-limit</code> pending pointers in RAM (the rest is read back from the log). With a container memory limit, publishes are refused at 80% of it instead of the broker being OOM-killed (see <a href="queues.html#memory">Memory</a>).</li>
+<li><strong>Use local or cloud block storage</strong>: local SSD/NVMe or cloud block volumes (EBS, Persistent Disk, Azure Disk). Because every publisher confirm waits for an <code>fsync</code>, disk latency directly determines publish latency.</li>
+<li><strong>Prefer XFS</strong>: XFS handles dynamic inodes and large append-only files well; <code>ext4</code> is also supported.</li>
+<li><strong>Avoid network filesystems (NFS, EFS, SMB)</strong>: their <code>fsync</code> latency is high, and their locking and consistency semantics do not match what an append-only log requires.</li>
+<li><strong>One broker per data directory</strong>: running two brokers against the same <code>--data-dir</code> will corrupt it, and nothing prevents you from misconfiguring it that way.</li>
+<li><strong>Keep headroom on disk</strong>: once usage exceeds 85% (<code>--disk-circuit-breaker-pct</code>), publishes are refused until space is reclaimed. Alert early on <code>broker_disk_usage_pct</code> (see <a href="monitoring.html">Monitoring</a>).</li>
+<li><strong>Set a container memory limit</strong>: each queue keeps up to <code>--queue-resident-limit</code> pending pointers in RAM and pages any excess back from the log. When a container memory limit is set, GuaraMQ refuses publishes at 80% of that limit rather than letting the kernel OOM-kill the process (see <a href="queues.html#memory">Memory</a>).</li>
 </ul>
 <h2 id="backups">Backups<a class="anchor" href="#backups" title="Permanent link">#</a></h2>
-<p>A copy of the volume taken while the broker runs is not a consistent backup. Use the broker's own <a href="backup.html">backup</a> (incremental, with point-in-time restore) to a separate directory or volume, or snapshot the volume with the broker stopped.</p></article>
+<p>Copying the data volume while the broker is running does not produce a consistent backup. Instead, use GuaraMQ's built-in <a href="backup.html">backup</a> (incremental, with point-in-time restore) pointed at a separate directory or volume, or take a filesystem/volume snapshot only after stopping the broker cleanly.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/data.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="storage.html"><span>Previous</span>Storage backends</a><a class="next" href="security.html"><span>Next</span>Users, permissions and TLS</a></nav>
   </main>

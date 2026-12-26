@@ -57,42 +57,44 @@
   <main class="content">
     <div class="crumb">Concepts</div>
     <article><h1 id="exchanges-are-logs">Exchanges are logs<a class="anchor" href="#exchanges-are-logs" title="Permanent link">#</a></h1>
-<p>In RabbitMQ an exchange is a router: it decides where a message goes and forgets it. In GuaraMQ the exchange <strong>owns the data</strong>. Every exchange (direct, fanout, topic or headers) has an append-only log, and that log is the source of truth.</p>
+<p>In RabbitMQ, an exchange is a stateless router: it decides where a message should go and immediately forgets it. In GuaraMQ, the exchange <strong>owns the data</strong>. Every exchange (<code>direct</code>, <code>fanout</code>, <code>topic</code>, or <code>headers</code>) is backed by an append-only log, and that log is the single source of truth for its events.</p>
 <h2 id="what-happens-on-publish">What happens on publish<a class="anchor" href="#what-happens-on-publish" title="Permanent link">#</a></h2>
+<p>When a publisher sends an event to an exchange, the broker runs through five steps in order:</p>
 <ol>
-<li>The exchange checks <code>x-expected-version</code> against the aggregate's current version (if you sent one).</li>
-<li>It checks whether this is a retry of something already written (see <a href="idempotency.html">Idempotent publishing</a>).</li>
-<li>It appends the event to the log, grouping up to 512 publishes per <code>fsync</code> (group commit).</li>
-<li>It routes: the matching queues get a pointer to the event, its offset in the log.</li>
-<li>Only then the publisher gets the confirm.</li>
+<li>If you provided <code>x-expected-version</code>, the exchange verifies it against the aggregate's current version.</li>
+<li>It checks whether this publish is a retry of an event that was already written (see <a href="idempotency.html">Idempotent publishing</a>).</li>
+<li>It appends the event to the log, batching up to 512 publishes into a single <code>fsync</code> (group commit).</li>
+<li>It routes the event: every matching queue receives a lightweight pointer — the event's offset in the log — rather than a copy of the payload.</li>
+<li>Only then does the publisher receive confirmation.</li>
 </ol>
-<p>So when your <code>basic.publish</code> is confirmed, the event is durable. Not "in memory, flushed later". On disk, or committed by the cluster quorum.</p>
+<p>As a result, once your <code>basic.publish</code> is confirmed, the event is safely persisted — never buffered in memory to be flushed later, but committed to disk or replicated across a cluster quorum.</p>
 <h2 id="declaring">Declaring<a class="anchor" href="#declaring" title="Permanent link">#</a></h2>
-<p>Every exchange is durable. Since it holds the events that queues point to, it is never dropped on restart or when its last binding goes away: <code>durable=false</code> and <code>auto_delete=true</code> are accepted (many clients send them by default) and ignored. Remove an exchange with <code>exchange.delete</code>. That deletes its events, also the ones still pending in queues. Declared again with the same name, it is a new exchange: offsets start at 1, and queues have to be bound again.</p>
-<p>Declaring an exchange that exists is a no-op when it matches, and fails with <code>PRECONDITION_FAILED</code> (406, "inequivalent ...") when the type or an argument differs, for example a different <code>x-partitions</code> or <code>x-storage-backend</code>, or one missing. Integers and booleans compare by value, whatever encoding the client uses.</p>
-<p>The arguments you can change at runtime with <code>PATCH /admin/exchanges/{x}/config</code> (codecs, <code>x-segment-max-bytes</code>, <code>x-retention-*</code>) are the exception: a redeclaration with another value keeps the current one and logs a warning, so an application that redeclares its exchanges at start keeps working after an operator tuned them. To change them, use the <code>PATCH</code>.</p>
+<p>Every exchange in GuaraMQ is durable. Because an exchange stores the events that queues point to, it is never dropped on a broker restart or when its last binding is removed. For compatibility with standard AMQP clients that send them by default, <code>durable=false</code> and <code>auto_delete=true</code> are accepted and ignored. To remove an exchange, call <code>exchange.delete</code> explicitly. That also deletes its events, including those still pending in queues. If you declare it again with the same name, it is a new exchange: offsets start at 1, and queues have to be bound again.</p>
+<p>Redeclaring an existing exchange is a no-op when its type and arguments match the existing definition. If the type or an argument differs — for example, a mismatched or missing <code>x-partitions</code> or <code>x-storage-backend</code> — the broker rejects the call with <code>PRECONDITION_FAILED</code> (406, <code>"inequivalent ..."</code>). Integers and booleans are compared by value, regardless of the AMQP encoding the client uses.</p>
+<p>Arguments that can be changed at runtime via <code>PATCH /admin/exchanges/{x}/config</code> (codecs, <code>x-segment-max-bytes</code>, and <code>x-retention-*</code>) are the one exception: redeclaring an exchange with a different value for these arguments keeps the active runtime configuration and logs a warning. This lets applications keep redeclaring their exchanges on startup without breaking after an operator tunes storage or retention settings. To change those settings, use the <code>PATCH</code> endpoint.</p>
 <h2 id="offsets">Offsets<a class="anchor" href="#offsets" title="Permanent link">#</a></h2>
-<p>Every event gets a <code>global_offset</code>: 1, 2, 3, ... per exchange. It never changes and it is never reused, not even after <a href="retention.html">retention</a> deletes old events. Deliveries carry it in the <code>x-global-offset</code> header, and you can use it to:</p>
+<p>Every event appended to an exchange receives a monotonically increasing <code>global_offset</code> (<code>1, 2, 3, ...</code>), scoped to that exchange. Offsets never change and are never reused, even after <a href="retention.html">retention</a> deletes older events. Every delivery carries its offset in the <code>x-global-offset</code> header, which lets you:</p>
 <ul>
-<li>replay history into a new queue: bind with <code>x-replay-from: &lt;offset&gt;</code>;</li>
-<li>read the exchange directly as a stream, from any offset or time (see <a href="streams.html">Streams</a>);</li>
-<li>jump to an event in the <a href="console.html">web console</a>.</li>
+<li>replay history into a new queue by binding with <code>x-replay-from: &lt;offset&gt;</code>;</li>
+<li>read the exchange directly as a stream from any offset or timestamp (see <a href="streams.html">Streams</a>);</li>
+<li>jump directly to a specific event in the <a href="console.html">web console</a>.</li>
 </ul>
 <h2 id="versions">Versions<a class="anchor" href="#versions" title="Permanent link">#</a></h2>
-<p>Events with an <code>x-aggregate-id</code> get a version per aggregate: 1, 2, 3, ... The exchange is the single writer of its log, so versions are always contiguous. Publish with <code>x-expected-version: N</code> and the broker accepts the event only if the aggregate is at version N right now (it becomes N+1). It is optimistic concurrency, Event Sourcing style, without an extra database.</p>
+<p>Events that carry an <code>x-aggregate-id</code> also receive a per-aggregate version (<code>1, 2, 3, ...</code>). Because the exchange is the single writer for its log, aggregate versions are always contiguous with no gaps.</p>
+<p>Include <code>x-expected-version: N</code> when publishing, and the broker accepts the event only if the aggregate is currently at version <code>N</code> (advancing it to <code>N+1</code>). This gives you Event Sourcing–style optimistic concurrency right in the broker, without needing an external database:</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">basic_publish</span><span class="p">(</span><span class="s2">&quot;accounts&quot;</span><span class="p">,</span> <span class="s2">&quot;deposit&quot;</span><span class="p">,</span> <span class="n">body</span><span class="p">,</span>
     <span class="n">pika</span><span class="o">.</span><span class="n">BasicProperties</span><span class="p">(</span><span class="n">headers</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">:</span> <span class="s2">&quot;acc-7&quot;</span><span class="p">,</span> <span class="s2">&quot;x-expected-version&quot;</span><span class="p">:</span> <span class="mi">41</span><span class="p">}))</span>
 </code></pre></div>
 
-<p>If another writer got to version 42 first, this publish is refused. Read the aggregate again and retry.</p>
+<p>If another writer already committed version 42, this publish is rejected. Reload the aggregate's latest state and retry.</p>
 <h2 id="reading-an-aggregate">Reading an aggregate<a class="anchor" href="#reading-an-aggregate" title="Permanent link">#</a></h2>
-<p>The broker keeps an index of the events of each aggregate, so you can rebuild one without scanning the log:</p>
+<p>The broker maintains a per-aggregate index of events, so you can rebuild an aggregate's state directly without scanning the entire log:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span><span class="s2">&quot;localhost:8080/admin/exchanges/accounts/aggregates/acc-7?from_version=1&amp;limit=100&quot;</span>
 </code></pre></div>
 
-<p>Aggregates can also have a snapshot (<code>PUT /admin/exchanges/{x}/aggregates/{id}/snapshot</code>): reading returns the latest snapshot plus the events after it. Snapshots are a cache: you can always rebuild them from the events. Request and response formats: <a href="admin-api.html#aggregate-snapshots">aggregate snapshots</a>.</p>
+<p>Aggregates can also store snapshots via <code>PUT /admin/exchanges/{x}/aggregates/{id}/snapshot</code>. When a snapshot exists, reading the aggregate returns the latest snapshot followed by the events written after it. Snapshots are purely an optimization cache — you can always reconstruct the aggregate from its raw events. See <a href="admin-api.html#aggregate-snapshots">aggregate snapshots</a> for request and response formats.</p>
 <h2 id="storage-options-per-exchange">Storage options per exchange<a class="anchor" href="#storage-options-per-exchange" title="Permanent link">#</a></h2>
-<p>These are exchange arguments (set them on <code>exchange.declare</code>):</p>
+<p>Configure per-exchange storage behavior by passing these arguments to <code>exchange.declare</code>:</p>
 <table>
 <thead>
 <tr>
@@ -103,31 +105,31 @@
 <tbody>
 <tr>
 <td><code>x-storage-backend</code></td>
-<td><code>fs_log</code>, <code>embedded_kv</code> or <code>postgres</code> for this exchange (default: the broker's mode)</td>
+<td>Storage backend (<code>fs_log</code>, <code>embedded_kv</code>, or <code>postgres</code>) for this exchange (default: the broker's mode)</td>
 </tr>
 <tr>
 <td><code>x-segment-max-bytes</code></td>
-<td>Size of each log segment file (default 64 MiB)</td>
+<td>Maximum size of each log segment file (default: 64 MiB)</td>
 </tr>
 <tr>
 <td><code>x-compression-codec</code></td>
-<td><code>none</code> (default), <code>lz4</code> or <code>zstd</code> for new batches</td>
+<td>Compression codec (<code>none</code> by default, <code>lz4</code>, or <code>zstd</code>) for newly written batches</td>
 </tr>
 <tr>
 <td><code>x-cold-compression-codec</code></td>
-<td><code>none</code> (default), <code>lz4</code> or <code>zstd</code>: recompress closed segments in the background, before they go to S3</td>
+<td>Compression codec (<code>none</code> by default, <code>lz4</code>, or <code>zstd</code>) used to recompress closed segments in the background before uploading them to S3</td>
 </tr>
 <tr>
 <td><code>x-partitions</code></td>
-<td>Split the exchange into N logs (see <a href="partitions.html">Partitions</a>)</td>
+<td>Splits the exchange into <code>N</code> independent logs (see <a href="partitions.html">Partitions</a>)</td>
 </tr>
 <tr>
 <td><code>x-retention-ms</code>, <code>x-retention-bytes</code></td>
-<td>Delete old events (see <a href="retention.html">Retention</a>)</td>
+<td>Automatically deletes old events by age or size (see <a href="retention.html">Retention</a>)</td>
 </tr>
 </tbody>
 </table>
-<p>Codec and segment settings can change at runtime, with no downtime, through <code>PATCH /admin/exchanges/{name}/config</code>. Events are never rewritten: a new hot codec applies to new batches, and a new cold codec re-encodes the closed segments still on local disk (same events, smaller files). See <a href="storage.html#compression">Compression</a>.</p>
+<p>Codec and segment settings can be updated at runtime with zero downtime via <code>PATCH /admin/exchanges/{name}/config</code>. Existing events are never mutated: changing the hot codec applies to new batches going forward, while changing the cold codec re-encodes closed segments still on local disk into smaller files containing the exact same events. See <a href="storage.html#compression">Compression</a> for details.</p>
 <p>Next: <a href="queues.html">queues and aggregates</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/exchanges.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="architecture.html"><span>Previous</span>Architecture (interactive)</a><a class="next" href="queues.html"><span>Next</span>Queues and aggregates</a></nav>

@@ -57,14 +57,14 @@
   <main class="content">
     <div class="crumb">Clients and protocols</div>
     <article><h1 id="python-consumer-middleware">Python consumer middleware<a class="anchor" href="#python-consumer-middleware" title="Permanent link">#</a></h1>
-<p>The repository ships a small consumer wrapper, <code>clients/python/guaramq_consumer.py</code>, for the common case: a consumer that updates a projection in a SQL database. It takes care of the boring and dangerous parts so your handler only does business logic.</p>
+<p>Writing a reliable consumer that updates a SQL projection means handling duplicate deliveries, stale or out-of-order messages, atomic commits, and clean shutdowns. To keep that boilerplate out of your application code, the repository ships a small reference wrapper at <code>clients/python/guaramq_consumer.py</code> so your handler only needs to focus on business logic.</p>
 <h2 id="what-it-guarantees">What it guarantees<a class="anchor" href="#what-it-guarantees" title="Permanent link">#</a></h2>
-<p>Inside your projection's own SQL transaction:</p>
+<p>Inside the same SQL transaction as your projection update, the middleware enforces:</p>
 <ol>
-<li><strong>Idempotency</strong>: <code>(queue, aggregate_id, event_version)</code> is recorded in <code>processed_events</code>; a duplicate is acked and skipped.</li>
-<li><strong>Monotonic versions and fencing</strong>: an event older than the last one processed, or with an older <code>x-lock-epoch</code>, is rejected as stale (a zombie delivery).</li>
-<li><strong>Ack only after commit</strong>: the ack goes out only after your transaction commits.</li>
-<li><strong>Graceful shutdown</strong>: on <code>SIGTERM</code> it cancels the consumer, drains what is in flight and closes cleanly (good for Kubernetes).</li>
+<li><strong>Idempotency</strong>: Records <code>(queue, aggregate_id, event_version)</code> in <code>processed_events</code>; duplicate deliveries are acknowledged and skipped automatically.</li>
+<li><strong>Monotonic versions and fencing</strong>: Rejects events older than the last processed version, or carrying an older <code>x-lock-epoch</code>, protecting your projection against stale zombie deliveries.</li>
+<li><strong>Ack only after commit</strong>: Sends the AMQP <code>ack</code> only after your SQL transaction commits, so a crash mid-transaction never loses an event.</li>
+<li><strong>Graceful shutdown</strong>: On <code>SIGTERM</code>, cancels the consumer, drains in-flight messages, and closes cleanly — ideal for Kubernetes rollouts.</li>
 </ol>
 <h2 id="using-it">Using it<a class="anchor" href="#using-it" title="Permanent link">#</a></h2>
 <div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">sqlite3</span>
@@ -77,15 +77,17 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">handler</span><span class="p">(</span><span class="n">cursor</span><span class="p">,</span> <span class="n">aggregate_id</span><span class="p">,</span> <span class="n">version</span><span class="p">,</span> <span class="n">props</span><span class="p">,</span> <span class="n">body</span><span class="p">):</span>
     <span class="c1"># Runs inside the same transaction as the idempotency bookkeeping.</span>
-    <span class="n">cursor</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">&quot;INSERT OR REPLACE INTO orders(id, status) VALUES (?, ?)&quot;</span><span class="p">,</span>
-                   <span class="p">(</span><span class="n">aggregate_id</span><span class="p">,</span> <span class="n">body</span><span class="o">.</span><span class="n">decode</span><span class="p">()))</span>
+    <span class="n">cursor</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span>
+        <span class="s2">&quot;INSERT OR REPLACE INTO orders(id, status) VALUES (?, ?)&quot;</span><span class="p">,</span>
+        <span class="p">(</span><span class="n">aggregate_id</span><span class="p">,</span> <span class="n">body</span><span class="o">.</span><span class="n">decode</span><span class="p">()),</span>
+    <span class="p">)</span>
 
 <span class="n">GuaraConsumer</span><span class="p">(</span><span class="n">conn</span><span class="o">.</span><span class="n">channel</span><span class="p">(),</span> <span class="s2">&quot;billing&quot;</span><span class="p">,</span> <span class="n">db</span><span class="p">,</span> <span class="n">handler</span><span class="p">,</span> <span class="n">prefetch</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span><span class="o">.</span><span class="n">run</span><span class="p">()</span>
 </code></pre></div>
 
-<p>The handler gets the cursor of the open transaction, the aggregate, the version, the AMQP properties and the body. For events without an aggregate (lock-free lane), <code>aggregate_id</code> and <code>version</code> are <code>None</code>. If the handler raises, the transaction is rolled back and the event is nacked with requeue.</p>
-<p>The wrapper drives the connection itself (<code>process_data_events</code>), so it takes a channel of a <code>pika.BlockingConnection</code>. Pika 1.5 deprecates that class and it still works until Pika 2.0; the wrapper will move to <code>pika.Connection</code> before then.</p>
-<p>It works with any DB-API 2.0 connection. For psycopg, pass <code>paramstyle="%s"</code>. For fanout consumers that must see every version without gaps, pass <code>contiguous=True</code>. The file is short and meant to be read and adapted.</p>
+<p>Your handler receives the open transaction's <code>cursor</code>, the <code>aggregate_id</code>, the <code>version</code>, the AMQP message <code>props</code>, and the raw <code>body</code>. For events without an aggregate (processed through the lock-free lane), <code>aggregate_id</code> and <code>version</code> are <code>None</code>. If the handler raises an exception, the wrapper rolls back the SQL transaction and nacks the event with requeue.</p>
+<p>Because the wrapper drives the connection loop itself via <code>process_data_events</code>, it expects a channel from <code>pika.BlockingConnection</code>. Pika 1.5 deprecates <code>BlockingConnection</code>, though it continues to work until Pika 2.0; the wrapper will migrate to <code>pika.Connection</code> before then.</p>
+<p>The wrapper works with any Python DB-API 2.0 connection. When using drivers such as <code>psycopg</code>, pass <code>paramstyle="%s"</code>. For fanout consumers that must see every version without gaps, pass <code>contiguous=True</code>. The source file is intentionally short and designed to be read and adapted to your own stack.</p>
 <p>Next: <a href="configuration.html">configuration</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/consumer-middleware.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="amqp10.html"><span>Previous</span>AMQP 1.0</a><a class="next" href="configuration.html"><span>Next</span>Configuration</a></nav>

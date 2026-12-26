@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Diretório de dados e volumes | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/data.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/data.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/data.html">
@@ -57,47 +57,47 @@
   <main class="content">
     <div class="crumb">Operação</div>
     <article><h1 id="data-directory-and-volumes">Diretório de dados e volumes<a class="anchor" href="#data-directory-and-volumes" title="Permanent link">#</a></h1>
-<p>Tudo o que o GuaraMQ guarda fica em um diretório: <code>--data-dir</code>, que é <code>/data</code> na imagem. Perca-o e você perde os dados do broker. Por isso, num contêiner, <code>/data</code> precisa ser um volume.</p>
-<h2 id="what-is-inside">O que tem dentro<a class="anchor" href="#what-is-inside" title="Permanent link">#</a></h2>
+<p>Tudo o que o GuaraMQ persiste localmente fica em um único diretório, definido por <code>--data-dir</code> (cujo padrão na imagem de contêiner é <code>/data</code>). Se esse diretório for perdido, os dados do broker vão embora junto — por isso, ao rodar em contêiner, <code>/data</code> precisa ser montado em um volume persistente.</p>
+<h2 id="what-is-inside">O que há dentro<a class="anchor" href="#what-is-inside" title="Permanent link">#</a></h2>
 <div class="hl"><pre><span></span><code>/data
-├── exchanges/&lt;name&gt;/segments/        the logs: every event, in order
-├── exchanges/&lt;name&gt;/aggregate_idx/   index of aggregate versions
-├── queues/                           queue state: pointers, acks, consumer group positions
-├── kv/                               exchanges on the embedded_kv backend
-├── cluster/                          topology (exchanges, queues, bindings) and epochs
-├── raft/                             Raft state machine, and the Raft log in raft/wal (raft mode)
-├── raft-wal/                         Raft log shared by every group (Multi-Raft)
-└── groups/&lt;n&gt;/                       one of the above per Raft group (Multi-Raft)
+├── exchanges/&lt;name&gt;/segments/        logs de eventos: cada evento, em ordem
+├── exchanges/&lt;name&gt;/aggregate_idx/   índice de versões por agregado
+├── queues/                           estado das filas: ponteiros, acks e posições de grupos de consumidores
+├── kv/                               exchanges usando o backend embedded_kv
+├── cluster/                          topologia (exchanges, filas, bindings) e épocas
+├── raft/                             máquina de estados do Raft e log Raft em raft/wal (modo raft)
+├── raft-wal/                         log Raft compartilhado por todos os grupos (Multi-Raft)
+└── groups/&lt;n&gt;/                       diretórios equivalentes para cada grupo Raft (Multi-Raft)
 </code></pre></div>
 
-<p>As filas guardam ponteiros, não cópias, então o tamanho do diretório é basicamente o tamanho dos logs das suas exchanges. Planeje o disco a partir da sua taxa de publicação × <a href="retention.html">retenção</a>.</p>
+<p>Como as filas guardam apenas ponteiros leves para os logs das exchanges — em vez de duplicar payloads —, o espaço ocupado em <code>--data-dir</code> corresponde basicamente ao tamanho dos logs das exchanges. Dimensione o disco multiplicando sua taxa esperada de publicação pela janela de <a href="retention.html">retenção</a>.</p>
 <blockquote>
-<p>no modo <code>postgres</code>, os eventos ficam no PostgreSQL, então os pods do broker não precisam de volume.</p>
+<p>No modo <code>postgres</code>, os eventos e o estado ficam no PostgreSQL, então os pods do broker não precisam de volume persistente.</p>
 </blockquote>
-<h2 id="docker-on-your-laptop">Docker, no seu notebook<a class="anchor" href="#docker-on-your-laptop" title="Permanent link">#</a></h2>
-<p>Um volume nomeado é o jeito fácil:</p>
+<h2 id="docker-on-your-laptop">Docker no seu notebook<a class="anchor" href="#docker-on-your-laptop" title="Permanent link">#</a></h2>
+<p>Para desenvolvimento local, um volume nomeado do Docker é o caminho mais simples:</p>
 <div class="hl"><pre><span></span><code>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>guaramq<span class="w"> </span>-p<span class="w"> </span><span class="m">5672</span>:5672<span class="w"> </span>-p<span class="w"> </span><span class="m">8080</span>:8080<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-v<span class="w"> </span>guaramq-data:/data<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:latest
 </code></pre></div>
 
-<p>O Docker cria <code>guaramq-data</code> na primeira execução e o mantém quando o contêiner é removido. <code>docker rm guaramq</code> é seguro; <code>docker volume rm guaramq-data</code> apaga os dados.</p>
-<h3 id="a-host-directory">Um diretório do host<a class="anchor" href="#a-host-directory" title="Permanent link">#</a></h3>
-<p>Se você quer os arquivos num diretório que você escolhe (um disco dedicado, por exemplo), cuidado com o dono. A imagem roda com o uid <strong>65532</strong>, não como root, então um diretório criado por você não tem permissão de escrita e o broker para ao iniciar:</p>
+<p>O Docker cria <code>guaramq-data</code> na primeira execução e preserva os dados mesmo se o contêiner for removido. Executar <code>docker rm guaramq</code> mantém os dados intactos; apenas <code>docker volume rm guaramq-data</code> os apaga.</p>
+<h3 id="a-host-directory">Usando um diretório do host<a class="anchor" href="#a-host-directory" title="Permanent link">#</a></h3>
+<p>Se você preferir salvar os arquivos em um diretório específico do host (um disco dedicado, por exemplo), fique atento à propriedade do diretório. A imagem roda como usuário não-root com UID <strong>65532</strong>, então um diretório criado pelo seu usuário não terá permissão de escrita e o broker encerrará imediatamente ao iniciar:</p>
 <div class="hl"><pre><span></span><code>ERROR guaramq: falha fatal: local_epoch.meta: Permission denied (os error 13)
 </code></pre></div>
 
-<p>Passe o diretório para esse uid uma vez:</p>
+<p>Atribua a propriedade do diretório ao UID 65532 uma única vez antes de subir o contêiner:</p>
 <div class="hl"><pre><span></span><code>sudo<span class="w"> </span>mkdir<span class="w"> </span>-p<span class="w"> </span>/srv/guaramq
 sudo<span class="w"> </span>chown<span class="w"> </span><span class="m">65532</span>:65532<span class="w"> </span>/srv/guaramq
 docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>-v<span class="w"> </span>/srv/guaramq:/data<span class="w"> </span>...<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:latest
 </code></pre></div>
 
-<p>Ou rode o contêiner como o dono do diretório: <code>docker run --user "$(id -u):$(id -g)" -v "$PWD/data:/data" ...</code>.</p>
+<p>Outra opção é executar o contêiner com o seu próprio UID e GID para coincidir com o dono do diretório: <code>docker run --user "$(id -u):$(id -g)" -v "$PWD/data:/data" ...</code>.</p>
 <h2 id="docker-in-production">Docker em produção<a class="anchor" href="#docker-in-production" title="Permanent link">#</a></h2>
-<p>Um <code>compose.yaml</code> para um nó:</p>
+<p>Exemplo de <code>compose.yaml</code> pronto para produção em nó único:</p>
 <div class="hl"><pre><span></span><code><span class="nt">services</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">guaramq</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/victorcarlquist/guaramq:0.3.1</span><span class="w">   </span><span class="c1"># a version, never :latest</span>
+<span class="w">    </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/victorcarlquist/guaramq:0.3.1</span><span class="w">   </span><span class="c1"># fixe uma versão; evite :latest</span>
 <span class="w">    </span><span class="nt">restart</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">unless-stopped</span>
 <span class="w">    </span><span class="nt">stop_grace_period</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30s</span>
 <span class="w">    </span><span class="nt">ports</span><span class="p">:</span>
@@ -115,22 +115,22 @@ docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </sp
 
 <span class="nt">configs</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">users</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./users.json</span><span class="w">   </span><span class="c1"># see Users, permissions and TLS</span>
+<span class="w">    </span><span class="nt">file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./users.json</span><span class="w">   </span><span class="c1"># veja Usuários, permissões e TLS</span>
 
 <span class="nt">volumes</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">guaramq-data</span><span class="p">:</span>
 </code></pre></div>
 
-<p>Para que serve cada linha:</p>
+<p>Por que cada configuração importa:</p>
 <ul>
-<li><strong><code>ulimits.nofile</code></strong>: cada conexão e cada segmento aberto é um descritor de arquivo. O broker registra o seu limite ao iniciar (<code>file descriptor limit nofile=1048576</code>) e avisa quando ele está baixo.</li>
-<li><strong><code>stop_grace_period</code></strong>: no <code>SIGTERM</code>, o broker para de forma limpa. Tudo o que foi confirmado já está em disco, então um kill também é seguro, só que a recuperação demora mais.</li>
-<li><strong><code>GUARAMQ_USERS_FILE</code></strong>: sem ele, o broker roda em modo de desenvolvimento, com <code>guest</code>/<code>guest</code> e a porta de administração aberta. Veja <a href="security.html">Usuários, permissões e TLS</a>.</li>
-<li><strong>Sem <code>healthcheck</code></strong>: a imagem não tem shell nem <code>curl</code> para rodar um. Verifique <code>GET /health</code> na porta 8080 de fora (pelo seu load balancer ou monitoramento).</li>
+<li><strong><code>ulimits.nofile</code></strong>: cada conexão de cliente e cada segmento aberto consome um descritor de arquivo. O broker registra o limite efetivo ao iniciar (<code>file descriptor limit nofile=1048576</code>) e emite um aviso se ele estiver baixo.</li>
+<li><strong><code>stop_grace_period</code></strong>: dá tempo ao broker para concluir o desligamento limpo ao receber <code>SIGTERM</code>. Tudo o que já foi confirmado está garantido em disco, então um encerramento abrupto também não perde mensagens confirmadas — apenas deixa a recuperação no próximo boot mais lenta.</li>
+<li><strong><code>GUARAMQ_USERS_FILE</code></strong>: sem um arquivo de usuários, o broker inicia em modo de desenvolvimento, com <code>guest</code>/<code>guest</code> e a porta de administração sem autenticação. Veja <a href="security.html">Usuários, permissões e TLS</a>.</li>
+<li><strong>Sem <code>healthcheck</code> no contêiner</strong>: a imagem é mínima e não inclui shell nem <code>curl</code>. Faça a verificação externa em <code>GET /health</code> na porta 8080 pelo seu load balancer ou sistema de monitoramento.</li>
 </ul>
-<p>Para guardar os dados num disco seu, troque o volume nomeado pelo diretório do host da seção anterior (com o <code>chown</code>).</p>
+<p>Para gravar os dados em um disco dedicado do host, troque o volume nomeado pelo bind mount do diretório do host da seção anterior (aplicando <code>chown 65532:65532</code>).</p>
 <h2 id="kubernetes">Kubernetes<a class="anchor" href="#kubernetes" title="Permanent link">#</a></h2>
-<p>Use um <strong>StatefulSet</strong> com um <code>volumeClaimTemplate</code>: cada pod ganha o seu próprio PersistentVolumeClaim, e o mantém (junto com a sua identidade) quando é reagendado. Um Deployment com um volume compartilhado é errado para o GuaraMQ.</p>
+<p>Use um <strong>StatefulSet</strong> com <code>volumeClaimTemplate</code>. Assim, cada pod recebe o próprio PersistentVolumeClaim e volta a montar o mesmo volume (mantendo sua identidade de rede) sempre que for reagendado. Nunca use um Deployment com volume compartilhado para o GuaraMQ.</p>
 <div class="hl"><pre><span></span><code><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">apps/v1</span>
 <span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">StatefulSet</span>
 <span class="nt">metadata</span><span class="p">:</span>
@@ -147,7 +147,7 @@ docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </sp
 <span class="w">      </span><span class="nt">terminationGracePeriodSeconds</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30</span>
 <span class="w">      </span><span class="nt">securityContext</span><span class="p">:</span>
 <span class="w">        </span><span class="nt">runAsNonRoot</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<span class="w">        </span><span class="nt">fsGroup</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">65532</span><span class="w">          </span><span class="c1"># makes the volume writable for the image&#39;s user</span>
+<span class="w">        </span><span class="nt">fsGroup</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">65532</span><span class="w">          </span><span class="c1"># concede permissão de escrita ao usuário da imagem</span>
 <span class="w">      </span><span class="nt">containers</span><span class="p">:</span>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">guaramq</span>
 <span class="w">          </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ghcr.io/victorcarlquist/guaramq:0.3.1</span>
@@ -166,30 +166,30 @@ docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </sp
 <span class="w">        </span><span class="nt">resources</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> requests</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> storage</span><span class="p">:</span><span class="w"> </span><span class="nv">200Gi</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
 
-<p>O exemplo completo, com a StorageClass XFS, o init container de <code>vm.max_map_count</code> e o Secret de credenciais, está em <a href="https://github.com/VictorCarlquist/GuaraMQ/blob/main/deploy/kubernetes/guaramq-single-node.yaml"><code>deploy/kubernetes/guaramq-single-node.yaml</code></a>.</p>
-<p>O que importa aqui:</p>
+<p>O manifesto completo — incluindo a <code>StorageClass</code> XFS, o init container de <code>vm.max_map_count</code> e o <code>Secret</code> de credenciais — está em <a href="https://github.com/VictorCarlquist/GuaraMQ/blob/main/deploy/kubernetes/guaramq-single-node.yaml"><code>deploy/kubernetes/guaramq-single-node.yaml</code></a>.</p>
+<p>Pontos importantes no Kubernetes:</p>
 <ul>
-<li><strong><code>fsGroup: 65532</code></strong>: o Kubernetes entrega o volume a esse grupo, para o broker conseguir gravar nele. Sem isso, o pod falha com o mesmo <code>Permission denied</code> do exemplo do Docker.</li>
-<li><strong><code>ReadWriteOnce</code></strong>: um pod por volume. Nunca monte o mesmo volume em dois pods.</li>
-<li><strong>A StorageClass</strong>: no exemplo, é XFS em gp3 (<code>ebs.csi.aws.com</code>); troque o provisioner pelo seu. Defina <code>reclaimPolicy: Retain</code> nela se apagar o PVC por engano não pode apagar o disco.</li>
-<li><strong>Raft e Multi-Raft</strong>: o mesmo template com <code>replicas: 3</code> (ou 5). Cada nó guarda a própria cópia dos dados no próprio PVC; um nó que volta com o volume vazio entra de novo no cluster e se <a href="membership.html">ressincroniza</a> a partir dos outros.</li>
-<li><strong>Aumentando o disco</strong>: se a StorageClass tiver <code>allowVolumeExpansion: true</code>, edite o pedido <code>storage</code> do PVC; a maioria dos drivers CSI aumenta o volume online.</li>
+<li><strong><code>fsGroup: 65532</code></strong>: faz o Kubernetes conceder permissão de escrita no volume ao grupo 65532. Sem isso, o pod falha na inicialização com o mesmo erro <code>Permission denied</code> do exemplo com Docker.</li>
+<li><strong><code>ReadWriteOnce</code></strong>: cada volume pertence exclusivamente a um pod. Nunca monte o mesmo volume em dois pods ao mesmo tempo.</li>
+<li><strong>StorageClass</strong>: o exemplo usa XFS em volumes gp3 da AWS (<code>ebs.csi.aws.com</code>); ajuste o provisioner para o seu ambiente. Configure <code>reclaimPolicy: Retain</code> para que a exclusão acidental de um PVC não apague o disco subjacente.</li>
+<li><strong>Raft e Multi-Raft</strong>: use o mesmo padrão de StatefulSet com <code>replicas: 3</code> (ou <code>5</code>). Cada nó mantém a própria cópia dos dados no seu PVC; se um nó voltar com o volume vazio, ele reingressa no cluster e se <a href="membership.html">ressincroniza</a> automaticamente com os demais.</li>
+<li><strong>Expandindo o disco</strong>: quando a <code>StorageClass</code> tem <code>allowVolumeExpansion: true</code>, basta aumentar o campo <code>storage</code> do PVC; a maioria dos drivers CSI expande o volume online, sem parada.</li>
 </ul>
 <h2 id="the-disk">O disco<a class="anchor" href="#the-disk" title="Permanent link">#</a></h2>
 <ul>
-<li><strong>Armazenamento em bloco local</strong>: SSD ou NVMe, ou volumes de bloco na nuvem (EBS, Persistent Disk, Azure Disk). Cada confirmação espera um fsync, então a latência do disco é a latência da publicação.</li>
-<li><strong>XFS</strong> é o sistema de arquivos recomendado (inodes dinâmicos, bom com arquivos grandes append-only); ext4 também funciona.</li>
-<li><strong>Nada de sistemas de arquivos de rede</strong> (NFS, EFS, SMB): o fsync neles é lento, e o travamento e a consistência deles não são o que um log espera.</li>
-<li><strong>Um broker por diretório.</strong> Dois brokers no mesmo diretório de dados o corrompem, e nada impede você de fazer isso.</li>
-<li><strong>Deixe espaço</strong>: acima de 85% de uso do disco (<code>--disk-circuit-breaker-pct</code>), as publicações são recusadas até haver espaço de novo. Crie um alerta para <code>broker_disk_usage_pct</code> (veja <a href="monitoring.html">Monitoramento</a>).</li>
-<li><strong>Defina um limite de memória</strong>: cada fila mantém até <code>--queue-resident-limit</code> ponteiros pendentes na RAM (o resto é lido de volta do log). Com um limite de memória no contêiner, as publicações são recusadas a 80% dele, em vez de o broker ser morto por OOM (veja <a href="queues.html#memory">Memória</a>).</li>
+<li><strong>Use armazenamento em bloco local ou na nuvem</strong>: SSD/NVMe local ou volumes de bloco na nuvem (EBS, Persistent Disk, Azure Disk). Como cada publisher confirm aguarda um <code>fsync</code>, a latência do disco define diretamente a latência de publicação.</li>
+<li><strong>Prefira XFS</strong>: o XFS lida muito bem com inodes dinâmicos e arquivos grandes append-only; <code>ext4</code> também funciona bem.</li>
+<li><strong>Evite sistemas de arquivos de rede (NFS, EFS, SMB)</strong>: a latência de <code>fsync</code> é alta, e a semântica de locks e consistência não atende ao que um log sequencial exige.</li>
+<li><strong>Um broker por diretório de dados</strong>: apontar dois brokers para o mesmo <code>--data-dir</code> corrompe os arquivos, e nada impede você de fazer essa configuração por engano.</li>
+<li><strong>Mantenha folga em disco</strong>: acima de 85% de uso (<code>--disk-circuit-breaker-pct</code>), as publicações são recusadas até que haja espaço novamente. Configure alertas para <code>broker_disk_usage_pct</code> (veja <a href="monitoring.html">Monitoramento</a>).</li>
+<li><strong>Defina um limite de memória no contêiner</strong>: cada fila mantém até <code>--queue-resident-limit</code> ponteiros pendentes em RAM e relê o excedente do log. Com um limite de memória configurado no contêiner, o GuaraMQ recusa publicações ao atingir 80% do limite em vez de deixar o kernel encerrar o processo pelo OOM killer (veja <a href="queues.html#memory">Memória</a>).</li>
 </ul>
 <h2 id="backups">Backups<a class="anchor" href="#backups" title="Permanent link">#</a></h2>
-<p>Uma cópia do volume feita com o broker rodando não é um backup consistente. Use o <a href="backup.html">backup</a> do próprio broker (incremental, com restauração para um ponto no tempo) para um diretório ou volume separado, ou tire um snapshot do volume com o broker parado.</p></article>
+<p>Copiar o volume com o broker em execução não gera um backup consistente. Use o <a href="backup.html">backup</a> nativo do GuaraMQ (incremental e com restauração para um ponto no tempo) apontado para outro diretório ou volume, ou tire um snapshot do volume somente com o broker parado de forma limpa.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/data.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="storage.html"><span>Anterior</span>Backends de armazenamento</a><a class="next" href="security.html"><span>Próxima</span>Usuários, permissões e TLS</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#what-is-inside">O que tem dentro</a></li><li><a href="#docker-on-your-laptop">Docker, no seu notebook</a></li><li class="sub"><a href="#a-host-directory">Um diretório do host</a></li><li><a href="#docker-in-production">Docker em produção</a></li><li><a href="#kubernetes">Kubernetes</a></li><li><a href="#the-disk">O disco</a></li><li><a href="#backups">Backups</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#what-is-inside">O que há dentro</a></li><li><a href="#docker-on-your-laptop">Docker no seu notebook</a></li><li class="sub"><a href="#a-host-directory">Usando um diretório do host</a></li><li><a href="#docker-in-production">Docker em produção</a></li><li><a href="#kubernetes">Kubernetes</a></li><li><a href="#the-disk">O disco</a></li><li><a href="#backups">Backups</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Transações | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/transactions.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/transactions.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/transactions.html">
@@ -57,7 +57,8 @@
   <main class="content">
     <div class="crumb">Recursos</div>
     <article><h1 id="transactions">Transações<a class="anchor" href="#transactions" title="Permanent link">#</a></h1>
-<p>O problema clássico: você consome um evento, faz um trabalho, publica o resultado e confirma a entrada. Se cair entre a publicação e o ack, a entrada volta: o resultado é publicado duas vezes. Se cair antes da publicação, você precisa que a entrada volte. As transações AMQP resolvem isso: as publicações e os acks de um canal são aplicados juntos, no <code>tx.commit</code>.</p>
+<p>Considere o problema clássico de consumir, processar e publicar: seu serviço lê um evento, executa uma lógica de negócio, publica o resultado e confirma a entrada com um ack. Se o processo cair entre a publicação e o ack, o evento de entrada volta a ser entregue e o resultado acaba sendo publicado duas vezes. Já se cair antes da publicação, a entrada <em>precisa</em> voltar para que o trabalho não se perca.</p>
+<p>As transações AMQP resolvem isso aplicando todas as publicações e acks de um canal de forma atômica no momento do <code>tx.commit</code>:</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">tx_select</span><span class="p">()</span>
 <span class="k">for</span> <span class="n">method</span><span class="p">,</span> <span class="n">props</span><span class="p">,</span> <span class="n">body</span> <span class="ow">in</span> <span class="n">ch</span><span class="o">.</span><span class="n">consume</span><span class="p">(</span><span class="s2">&quot;orders.in&quot;</span><span class="p">,</span> <span class="n">inactivity_timeout</span><span class="o">=</span><span class="mi">1</span><span class="p">):</span>
     <span class="k">if</span> <span class="n">method</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
@@ -65,17 +66,18 @@
     <span class="n">ch</span><span class="o">.</span><span class="n">basic_publish</span><span class="p">(</span><span class="s2">&quot;invoices&quot;</span><span class="p">,</span> <span class="s2">&quot;created&quot;</span><span class="p">,</span> <span class="n">make_invoice</span><span class="p">(</span><span class="n">body</span><span class="p">),</span>
                      <span class="n">pika</span><span class="o">.</span><span class="n">BasicProperties</span><span class="p">(</span><span class="n">headers</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">:</span> <span class="n">props</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">]}))</span>
     <span class="n">ch</span><span class="o">.</span><span class="n">basic_ack</span><span class="p">(</span><span class="n">method</span><span class="o">.</span><span class="n">delivery_tag</span><span class="p">)</span>
-    <span class="n">ch</span><span class="o">.</span><span class="n">tx_commit</span><span class="p">()</span>          <span class="c1"># or ch.tx_rollback(): nothing published, the input stays pending</span>
+    <span class="n">ch</span><span class="o">.</span><span class="n">tx_commit</span><span class="p">()</span>          <span class="c1"># ou ch.tx_rollback(): nada é publicado e a entrada continua pendente</span>
 </code></pre></div>
 
 <p>Consumir → processar → publicar, <strong>exatamente uma vez</strong>.</p>
 <h2 id="what-commit-does">O que o commit faz<a class="anchor" href="#what-commit-does" title="Permanent link">#</a></h2>
+<p>Quando <code>tx.commit</code> é chamado, o GuaraMQ executa um protocolo de seis etapas para garantir atomicidade mesmo em caso de falhas:</p>
 <ol>
-<li>Confere se cada entrega confirmada ainda é sua (a trava dela não expirou).</li>
-<li>Dá um message id a cada publicação que não tem um.</li>
-<li>Grava uma <em>intenção</em> (as publicações mais a identidade das entregas confirmadas) num log interno, <code>amq.gmq.tx</code>.</li>
-<li>Aplica as publicações e espera que fiquem duráveis.</li>
-<li>Só então aplica os acks.</li>
+<li>Verifica se cada entrega confirmada ainda pertence a este consumidor (ou seja, se o lock da entrega não expirou).</li>
+<li>Atribui um message id a cada publicação que ainda não tenha um, permitindo deduplicação segura durante uma eventual recuperação.</li>
+<li>Grava uma <em>intenção</em> — contendo as publicações e a identidade das entregas confirmadas — em um log interno, o <code>amq.gmq.tx</code>.</li>
+<li>Aplica as publicações e aguarda até que sejam persistidas com segurança.</li>
+<li>Somente depois que as publicações já estão persistidas, aplica os acks.</li>
 <li>Marca a intenção como concluída.</li>
 </ol>
 <h2 id="if-something-breaks">Se algo quebrar<a class="anchor" href="#if-something-breaks" title="Permanent link">#</a></h2>
@@ -89,32 +91,32 @@
 <tbody>
 <tr>
 <td>Queda antes do passo 3</td>
-<td>Nada aconteceu: a entrada é entregue de novo, nada foi publicado</td>
+<td>Nada aconteceu: nenhuma publicação foi feita e a entrada é entregue novamente</td>
 </tr>
 <tr>
 <td>Queda depois do passo 3</td>
-<td>A próxima inicialização (ou o próximo líder Raft) termina o commit antes de aceitar clientes. As publicações são deduplicadas, os acks são idempotentes</td>
+<td>Na recuperação, a próxima inicialização (ou o próximo líder Raft) conclui o commit antes de aceitar clientes. As publicações são deduplicadas e os acks são idempotentes</td>
 </tr>
 <tr>
-<td>Uma publicação é recusada (ex. um conflito de versão)</td>
-<td>Os acks não são aplicados: a entrada volta. Nunca há perda; no pior caso, at-least-once</td>
+<td>Uma publicação é recusada (ex.: conflito de versão)</td>
+<td>Os acks não são aplicados e a entrada volta para a fila. Nunca há perda de dados — no pior caso, o comportamento cai para <em>at-least-once</em></td>
 </tr>
 <tr>
-<td>A trava da entrada expirou (<code>x-ack-timeout-ms</code>)</td>
-<td>O commit falha (o canal fecha com 406) e nada é publicado</td>
+<td>O lock da entrada expirou (<code>x-ack-timeout-ms</code>)</td>
+<td>O commit falha (o canal fecha com erro <code>406</code>) e nada é publicado</td>
 </tr>
 <tr>
 <td><code>tx_rollback()</code></td>
-<td>As publicações em buffer são descartadas, as entregas confirmadas voltam a ficar sem ack</td>
+<td>As publicações acumuladas na transação são descartadas e as entregas confirmadas voltam ao estado sem ack</td>
 </tr>
 </tbody>
 </table>
 <h2 id="rules">Regras<a class="anchor" href="#rules" title="Permanent link">#</a></h2>
 <ul>
-<li><code>tx.select</code> e <code>confirm.select</code> não podem ser usados no mesmo canal (como no AMQP).</li>
-<li>Nacks e rejects dentro de uma transação são aplicados depois do commit.</li>
-<li>No <a href="multi-raft.html">Multi-Raft</a>, toda exchange e fila de uma transação precisa estar no mesmo grupo (mesma hash tag).</li>
-<li>A visibilidade é por exchange: outro consumidor pode ver a primeira publicação de um commit um instante antes da segunda.</li>
+<li><code>tx.select</code> e <code>confirm.select</code> não podem ser usados no mesmo canal (regra padrão do AMQP).</li>
+<li>Nacks e rejects emitidos dentro de uma transação são aplicados depois do commit.</li>
+<li>No <a href="multi-raft.html">Multi-Raft</a>, todas as exchanges e filas envolvidas em uma transação precisam estar no mesmo grupo Raft (compartilhar a mesma hash tag).</li>
+<li>A visibilidade é por exchange: outro consumidor pode enxergar a primeira publicação de um commit um instante antes de a segunda aparecer.</li>
 </ul>
 <p>Próximo: <a href="amqp091.html">AMQP 0-9-1 (Pika)</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/transactions.md">Editar esta página no GitHub</a></div>

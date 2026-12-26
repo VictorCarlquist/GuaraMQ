@@ -1,7 +1,7 @@
-<!-- source: 9b030399545d -->
+<!-- source: b511e65407ea -->
 # AMQP 1.0 {#amqp-10}
 
-Clientes AMQP 1.0 (Qpid Proton, SDKs do Azure, .NET AMQP Lite e companhia) se conectam na mesma porta 5672. Os dois protocolos compartilham as mesmas exchanges, filas, agregados e DLQ: publique com AMQP 1.0, consuma com Pika, tudo funciona.
+Clientes AMQP 1.0 — como Qpid Proton, SDKs do Azure e .NET AMQP Lite — se conectam na mesma porta `5672` usada pelo AMQP 0-9-1. Os dois protocolos compartilham exatamente as mesmas exchanges, filas, agregados e DLQs, funcionando de forma totalmente interoperável: você pode publicar eventos via AMQP 1.0 e consumi-los com Pika, ou vice-versa.
 
 ```python
 from proton import Message
@@ -9,7 +9,7 @@ from proton.utils import BlockingConnection
 
 conn = BlockingConnection("amqp://guest:guest@localhost:5672", heartbeat=10)
 sender = conn.create_sender("/exchanges/orders/order.paid")
-# group_sequence is the expected version: 0 for the first event of the aggregate.
+# group_sequence define a versão esperada: 0 para o primeiro evento do agregado.
 sender.send(Message(body=b'{"status": "created"}', group_id="order-42", group_sequence=0))
 
 receiver = conn.create_receiver("/queues/billing")
@@ -18,28 +18,32 @@ receiver.accept()
 conn.close()
 ```
 
-## Como os conceitos se correspondem {#how-the-concepts-map}
+## Mapeamento de conceitos {#how-the-concepts-map}
 
-| GuaraMQ | AMQP 1.0 |
+Diferente do AMQP 0-9-1, o AMQP 1.0 organiza a comunicação em torno de links, endereços e propriedades da mensagem. A tabela abaixo mostra como cada conceito do GuaraMQ é representado no AMQP 1.0:
+
+| Conceito no GuaraMQ | Equivalente no AMQP 1.0 |
 |---|---|
-| Publicar numa exchange | Link sender para `/exchanges/{name}` ou `/exchanges/{name}/{routing-key}` (também `/queues/{name}`) |
-| Routing key | `subject` |
-| Agregado / versão esperada / message id | `group_id` / `group_sequence` / `message_id`, ou `application_properties` `x-aggregate-id` / `x-expected-version` / `x-message-id` (as propriedades nativas vencem quando as duas estão presentes) |
-| Headers de negócio | `application_properties` (chaves `x-` são metadados de controle) |
-| Consumir | Link receiver de `/queues/{name}` (criada quando o link é `dynamic`) |
-| Prefetch | `link-credit` (crédito 0 pausa as entregas) |
-| Ack / nova tentativa / dead letter | `Accepted` / `Released` ou `Modified` / `Rejected` |
-| Resultado da publicação | `Accepted`, ou `Rejected` com um motivo (ex. `guaramq:version-conflict`) |
+| Publicar em uma exchange | Link sender para `/exchanges/{name}` ou `/exchanges/{name}/{routing-key}` (ou diretamente para `/queues/{name}`) |
+| Routing key | Propriedade `subject` da mensagem |
+| Agregado / versão esperada / message ID | Propriedades nativas `group_id` / `group_sequence` / `message_id`, ou `application_properties` `x-aggregate-id` / `x-expected-version` / `x-message-id` (as propriedades nativas têm prioridade quando ambas estão presentes) |
+| Headers de negócio | `application_properties` (chaves com prefixo `x-` são reservadas para metadados de controle) |
+| Consumir | Link receiver em `/queues/{name}` (a fila é criada automaticamente quando o link é `dynamic`) |
+| Prefetch | `link-credit` (crédito `0` pausa as entregas) |
+| Ack / nova tentativa / dead-letter | `Accepted` / `Released` ou `Modified` / `Rejected` |
+| Resultado da publicação | `Accepted`, ou `Rejected` com um motivo de erro (por exemplo, `guaramq:version-conflict`) |
 | Token de fencing | `application_properties["x-lock-epoch"]` |
-| Topologia | O nó `$management` |
+| Topologia | Nó `$management` |
 
 ## Regras {#rules}
 
-- SASL `PLAIN` (ou `ANONYMOUS` com as credenciais guest padrão no modo de desenvolvimento).
-- O cliente precisa enviar um `idle-time-out` maior que zero (heartbeats).
-- Links de consumidor pré-confirmados (pre-settled) são recusados: o GuaraMQ sempre quer acks.
-- Uma propriedade de controle que não pode ser lida é recusada (`Rejected`, `amqp:precondition-failed`), nunca ignorada: `x-expected-version` precisa ser um inteiro ≥ 0 (uma string numérica como `"5"` é aceita), `x-aggregate-id` e `group_id` uma string não vazia. As mesmas regras do AMQP 0-9-1.
+Leve em conta estes requisitos e regras de validação ao conectar clientes AMQP 1.0:
 
-Transações e offsets de stream são só do AMQP 0-9-1, por enquanto.
+- **Autenticação**: SASL `PLAIN` (ou `ANONYMOUS` com as credenciais padrão `guest` no modo de desenvolvimento).
+- **Heartbeats**: o cliente deve informar um `idle-time-out` maior que zero.
+- **Confirmação explícita**: links de consumidor *pre-settled* (pré-confirmados) são recusados — o GuaraMQ exige acks explícitos.
+- **Validação estrita de propriedades de controle**: propriedades de controle inválidas nunca são ignoradas; a publicação é recusada com `Rejected` (`amqp:precondition-failed`), seguindo as mesmas regras do AMQP 0-9-1. Especificamente, `x-expected-version` deve ser um inteiro ≥ 0 (strings numéricas como `"5"` são aceitas), e `x-aggregate-id` e `group_id` devem ser strings não vazias.
 
-Próximo: [middleware de consumidor em Python](consumer-middleware.html).
+Transações e offsets de stream são suportados apenas via AMQP 0-9-1 por enquanto.
+
+Próximo: [Middleware de consumidor em Python](consumer-middleware.html).

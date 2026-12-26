@@ -57,68 +57,72 @@
   <main class="content">
     <div class="crumb">Getting started</div>
     <article><h1 id="installation">Installation<a class="anchor" href="#installation" title="Permanent link">#</a></h1>
-<p>GuaraMQ is a single binary written in Rust. No JVM, no Erlang, no external database (unless you want one).</p>
+<p>GuaraMQ ships as a single binary written in Rust. You don't need a JVM, an Erlang runtime, or an external database (unless you choose to run it backed by PostgreSQL).</p>
 <h2 id="build-from-source">Build from source<a class="anchor" href="#build-from-source" title="Permanent link">#</a></h2>
-<p>You need a recent Rust toolchain (<a href="https://rustup.rs">rustup</a> is the easiest way).</p>
+<p>You only need a recent Rust toolchain — installing it via <a href="https://rustup.rs">rustup</a> is the easiest option.</p>
 <div class="hl"><pre><span></span><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/VictorCarlquist/GuaraMQ.git
 <span class="nb">cd</span><span class="w"> </span>GuaraMQ
 cargo<span class="w"> </span>build<span class="w"> </span>--release
 ./target/release/guaramq<span class="w"> </span>--data-dir<span class="w"> </span>./data
 </code></pre></div>
 
-<p>That is it: a single node using the <code>fs_log</code> storage, listening on the default ports.</p>
+<p>That starts a single-node broker using the default <code>fs_log</code> storage backend, listening on the standard ports.</p>
 <h2 id="docker">Docker<a class="anchor" href="#docker" title="Permanent link">#</a></h2>
+<p>If you prefer not to compile from source, run the official container image directly:</p>
 <div class="hl"><pre><span></span><code>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>guaramq<span class="w"> </span>-p<span class="w"> </span><span class="m">5672</span>:5672<span class="w"> </span>-p<span class="w"> </span><span class="m">8080</span>:8080<span class="w"> </span>-v<span class="w"> </span>guaramq-data:/data<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:latest
-docker<span class="w"> </span>logs<span class="w"> </span>-f<span class="w"> </span>guaramq<span class="w">   </span><span class="c1"># wait for &quot;GuaraMQ v0.3.1 pronto&quot;; Ctrl+C stops following, not the broker</span>
+docker<span class="w"> </span>logs<span class="w"> </span>-f<span class="w"> </span>guaramq<span class="w">   </span><span class="c1"># wait for &quot;GuaraMQ v0.3.1 pronto&quot;; Ctrl+C stops following logs, not the broker</span>
 </code></pre></div>
 
-<p><code>docker stop guaramq</code> stops it and <code>docker start guaramq</code> brings it back with the same data. Without <code>-d</code> the broker runs in the foreground of that terminal, which is fine too: just open another one for the <a href="tutorial.html">tutorial</a>.</p>
-<p>The image keeps its data in <code>/data</code>, so mount a volume there if you want it to survive the container. A host directory needs <code>chown 65532:65532</code> first (the image does not run as root); the details, a production <code>compose.yaml</code> and the Kubernetes setup are in <a href="data.html">Data directory and volumes</a>. It is distroless (no shell), runs as a non-root user and is signed; pin a version in production. Tags and verification: <a href="releases.html">Releases and upgrades</a>.</p>
-<p>To build it yourself: <code>docker build -t guaramq .</code></p>
+<p>Use <code>docker stop guaramq</code> to stop the broker and <code>docker start guaramq</code> to bring it back with the same data. If you omit <code>-d</code>, GuaraMQ runs in the foreground of your current terminal — just open a second terminal to run the <a href="tutorial.html">tutorial</a>.</p>
+<p>The container stores all data under <code>/data</code>, so always mount a persistent volume there if you want your events to survive container restarts. If you bind-mount a directory from the host instead of a named Docker volume, change its ownership with <code>chown 65532:65532</code> first because the image runs as a non-root user. For host-directory details, a production-ready <code>compose.yaml</code>, and Kubernetes manifests, see <a href="data.html">Data directory and volumes</a>.</p>
+<p>The image is distroless (it includes no shell), runs as non-root, and is cryptographically signed. Always pin a specific version tag in production — see <a href="releases.html">Releases and upgrades</a> for available tags and image signature verification.</p>
+<p>To build the image yourself locally, run: <code>docker build -t guaramq .</code></p>
 <div class="admonition note">
 <p class="admonition-title">File descriptors</p>
-<p>Every connection and every open segment uses a file descriptor. The broker raises its soft <code>RLIMIT_NOFILE</code> to the hard limit of the container and logs it at start (<code>file descriptor limit</code>). If it warns that the limit is low, raise it in the runtime: <code>docker run --ulimit nofile=1048576:1048576 ...</code>.</p>
+<p>Every client connection and every open log segment consumes a file descriptor. On startup, GuaraMQ automatically raises its soft <code>RLIMIT_NOFILE</code> up to the container's hard limit and logs the resulting value (<code>file descriptor limit</code>). If it warns that the limit is low, raise it in your container runtime, for example: <code>docker run --ulimit nofile=1048576:1048576 ...</code>.</p>
 </div>
 <h2 id="ports">Ports<a class="anchor" href="#ports" title="Permanent link">#</a></h2>
 <table>
 <thead>
 <tr>
 <th>Port</th>
-<th>What</th>
+<th>Purpose</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>5672</td>
-<td>AMQP 0-9-1 and AMQP 1.0 (the broker detects the protocol)</td>
+<td>AMQP 0-9-1 and AMQP 1.0 (the broker auto-detects the protocol)</td>
 </tr>
 <tr>
 <td>5671</td>
-<td>AMQPS, when TLS is on (see <a href="security.html">Security</a>)</td>
+<td>AMQPS when TLS is enabled (see <a href="security.html">Security</a>)</td>
 </tr>
 <tr>
 <td>8080</td>
-<td>Admin API, <a href="console.html">web console</a>, Prometheus <code>/metrics</code>, KEDA HTTP scaler</td>
+<td>Admin HTTP API, <a href="console.html">web console</a>, Prometheus <code>/metrics</code>, and KEDA HTTP scaler</td>
 </tr>
 <tr>
 <td>9090</td>
-<td>KEDA External Scaler (gRPC); pass an empty <code>--grpc-addr</code> to turn it off</td>
+<td>KEDA External Scaler (gRPC); pass an empty <code>--grpc-addr</code> to disable it</td>
 </tr>
 </tbody>
 </table>
 <h2 id="every-option">Every option<a class="anchor" href="#every-option" title="Permanent link">#</a></h2>
+<p>To see all available command-line flags, run:</p>
 <div class="hl"><pre><span></span><code>./target/release/guaramq<span class="w"> </span>--help
 </code></pre></div>
 
-<p>Every option also works as an environment variable: <code>--data-dir</code> becomes <code>GUARAMQ_DATA_DIR</code>, <code>--storage-backend</code> becomes <code>GUARAMQ_STORAGE_BACKEND</code>, and so on. Command line wins over the environment. The full list is in <a href="configuration.html">Configuration</a>.</p>
+<p>Every CLI flag can also be configured through an environment variable: <code>--data-dir</code> maps to <code>GUARAMQ_DATA_DIR</code>, <code>--storage-backend</code> maps to <code>GUARAMQ_STORAGE_BACKEND</code>, and so on. When both are set, command-line flags take precedence over environment variables. See <a href="configuration.html">Configuration</a> for the full reference.</p>
 <h2 id="check-that-it-is-alive">Check that it is alive<a class="anchor" href="#check-that-it-is-alive" title="Permanent link">#</a></h2>
-<div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/health<span class="w">          </span><span class="c1"># ok</span>
-open<span class="w"> </span>http://localhost:8080/ui<span class="w">       </span><span class="c1"># the web console</span>
+<p>Verify that the broker is healthy and open the web console:</p>
+<div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/health<span class="w">          </span><span class="c1"># returns &quot;ok&quot;</span>
+open<span class="w"> </span>http://localhost:8080/ui<span class="w">       </span><span class="c1"># opens the web console</span>
 </code></pre></div>
 
 <div class="admonition tip">
 <p class="admonition-title">Tip</p>
-<p>Without <code>--users-file</code> the broker runs in development mode: one user (<code>guest</code>/<code>guest</code>) with full access and an open admin port. Fine on your laptop, not in production. See <a href="security.html">Users, permissions and TLS</a>.</p>
+<p>When started without <code>--users-file</code>, GuaraMQ runs in development mode with a single user (<code>guest</code>/<code>guest</code>) that has full permissions and an unauthenticated admin port. That is convenient on your laptop, but never use it in production — see <a href="security.html">Users, permissions and TLS</a>.</p>
 </div>
 <p>Next: <a href="tutorial.html">publish and consume your first events</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/install.md">Edit this page on GitHub</a></div>

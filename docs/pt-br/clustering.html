@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Visão geral do cluster | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/clustering.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/clustering.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/clustering.html">
@@ -56,8 +56,8 @@
   <aside class="sidebar" id="sidebar"><details><summary>Primeiros passos</summary><ul><li><a href="index.html">Visão geral</a></li><li><a href="install.html">Instalação</a></li><li><a href="tutorial.html">Tutorial: sua primeira aplicação</a></li></ul></details><details><summary>Conceitos</summary><ul><li><a href="architecture.html">Arquitetura (interativa)</a></li><li><a href="exchanges.html">Exchanges são logs</a></li><li><a href="queues.html">Filas e agregados</a></li><li><a href="delivery.html">Entrega e confirmações (acks)</a></li><li><a href="dead-letters.html">Dead letters e redrive</a></li><li><a href="idempotency.html">Publicação idempotente</a></li></ul></details><details><summary>Recursos</summary><ul><li><a href="routing.html">Tipos de exchange e roteamento</a></li><li><a href="partitions.html">Partições</a></li><li><a href="retention.html">Retenção</a></li><li><a href="streams.html">Streams e grupos de consumidores</a></li><li><a href="transactions.html">Transações</a></li></ul></details><details><summary>Clientes e protocolos</summary><ul><li><a href="amqp091.html">AMQP 0-9-1 (Pika)</a></li><li><a href="amqp10.html">AMQP 1.0</a></li><li><a href="consumer-middleware.html">Middleware de consumidor em Python</a></li></ul></details><details><summary>Operação</summary><ul><li><a href="configuration.html">Configuração</a></li><li><a href="storage.html">Backends de armazenamento</a></li><li><a href="data.html">Diretório de dados e volumes</a></li><li><a href="security.html">Usuários, permissões e TLS</a></li><li><a href="console.html">Console web</a></li><li><a href="monitoring.html">Monitoramento e autoscaling</a></li><li><a href="backup.html">Backup e restauração</a></li><li><a href="integrity.html">Integridade do log</a></li><li><a href="kubernetes.html">Kubernetes</a></li><li><a href="releases.html">Versões e atualizações</a></li></ul></details><details open><summary>Cluster</summary><ul><li><a href="clustering.html" class="on" aria-current="page">Visão geral do cluster</a></li><li><a href="raft.html">Raft</a></li><li><a href="multi-raft.html">Multi-Raft</a></li><li><a href="membership.html">Membros e ressincronização</a></li></ul></details><details><summary>Referência</summary><ul><li><a href="arguments.html">Argumentos e headers</a></li><li><a href="admin-api.html">API HTTP de administração</a></li></ul></details></aside>
   <main class="content">
     <div class="crumb">Cluster</div>
-    <article><h1 id="clustering-overview">Visão geral do cluster<a class="anchor" href="#clustering-overview" title="Permanent link">#</a></h1>
-<p>Um nó é ótimo até deixar de ser. O GuaraMQ tem três jeitos de rodar em cluster, e em todos eles uma escrita só é confirmada depois de estar durável no lado replicado.</p>
+    <article><h1 id="clustering-overview">Visão geral de clustering<a class="anchor" href="#clustering-overview" title="Permanent link">#</a></h1>
+<p>Um único nó do GuaraMQ é simples e rápido de operar, mas cargas de produção acabam precisando de alta disponibilidade ou de mais vazão de escrita do que uma única máquina consegue entregar. O GuaraMQ oferece três modos de cluster, e em todos eles vale a mesma garantia fundamental: uma escrita só é confirmada ao cliente depois de estar durável no lado replicado.</p>
 <table>
 <thead>
 <tr>
@@ -70,53 +70,54 @@
 <tbody>
 <tr>
 <td>Nó único (<code>fs_log</code>, <code>embedded_kv</code>, <code>hybrid</code>)</td>
-<td>Nenhuma (fsync local)</td>
+<td>Nenhuma (<code>fsync</code> local)</td>
 <td>—</td>
-<td>Desenvolvimento, edge, um único host</td>
+<td>Desenvolvimento, edge, host único</td>
 </tr>
 <tr>
-<td>Lease no PostgreSQL (<code>--storage-backend postgres</code>)</td>
-<td>O seu PostgreSQL HA</td>
-<td>Um lease com época de fencing</td>
-<td>Times que já rodam PostgreSQL HA</td>
+<td>Lease com PostgreSQL (<code>--storage-backend postgres</code>)</td>
+<td>Seu PostgreSQL em HA</td>
+<td>Lease com época de fencing</td>
+<td>Times que já operam PostgreSQL em HA</td>
 </tr>
 <tr>
 <td><a href="raft.html">Raft</a> (<code>--storage-backend raft</code>)</td>
 <td>Raft sobre armazenamento local</td>
-<td>Pre-Vote, timeouts aleatórios</td>
+<td>Pre-Vote e timeouts aleatórios</td>
 <td>3 a 5 nós, sem banco externo</td>
 </tr>
 <tr>
 <td><a href="multi-raft.html">Multi-Raft</a> (<code>--raft-groups N</code>)</td>
-<td>N grupos Raft numa porta</td>
-<td>Por grupo, líderes balanceados</td>
-<td>3 a 5 nós, escritas espalhadas entre os nós</td>
+<td>N grupos Raft na mesma porta</td>
+<td>Por grupo, com líderes balanceados</td>
+<td>3 a 5 nós, escritas distribuídas entre os nós</td>
 </tr>
 </tbody>
 </table>
-<h2 id="things-that-are-the-same-everywhere">O que é igual em todos<a class="anchor" href="#things-that-are-the-same-everywhere" title="Permanent link">#</a></h2>
+<h2 id="things-that-are-the-same-everywhere">Garantias comuns a todos os modos<a class="anchor" href="#things-that-are-the-same-everywhere" title="Permanent link">#</a></h2>
+<p>Mesmo mudando o mecanismo de armazenamento e consenso entre um modo e outro, o comportamento percebido pelos clientes permanece o mesmo:</p>
 <ul>
-<li><strong>Um líder roda os atores.</strong> Em cada grupo, o líder é dono das exchanges e das filas. Os outros nós encaminham os clientes para ele, então você pode se conectar a qualquer nó.</li>
-<li><strong>As escritas são confirmadas depois da replicação.</strong> Uma confirmação significa gravado pelo PostgreSQL ou pelo quórum do Raft.</li>
-<li><strong>Líderes zumbis não conseguem escrever.</strong> Um nó que não consegue provar que é o líder é isolado (fencing): ele para de atender e recusa toda escrita. As entregas trazem <code>x-lock-epoch</code>, derivado do termo do líder, então os acks dos consumidores de um líder antigo são ignorados.</li>
-<li><strong>Os consumidores seguem o líder.</strong> Quando a liderança muda, os consumidores são cancelados no líder antigo e se inscrevem de novo no novo.</li>
+<li><strong>Um único líder executa os atores.</strong> Em cada grupo, um líder é responsável pelas exchanges e filas. Os outros nós encaminham o tráfego dos clientes automaticamente para ele, permitindo que a aplicação se conecte a qualquer nó do cluster.</li>
+<li><strong>Escritas só são confirmadas após a replicação.</strong> Uma confirmação de publicação (confirm) significa que a escrita foi efetivada pelo PostgreSQL ou pelo quórum do Raft — nunca apenas aceita na memória de um único nó.</li>
+<li><strong>Líderes zumbis não conseguem escrever.</strong> Se um nó não consegue mais provar que ainda detém a liderança, ele sofre fencing: para de atender requisições e recusa qualquer escrita. Além disso, as entregas carregam o cabeçalho <code>x-lock-epoch</code>, derivado do termo do líder, garantindo que acks vindos de consumidores ligados a um líder antigo sejam ignorados.</li>
+<li><strong>Consumidores acompanham as mudanças de liderança.</strong> Quando a liderança muda de nó, os consumidores são cancelados no líder antigo e se reinscrevem automaticamente no novo líder.</li>
 </ul>
-<h2 id="postgresql-lease-mode">Modo lease no PostgreSQL<a class="anchor" href="#postgresql-lease-mode" title="Permanent link">#</a></h2>
+<h2 id="postgresql-lease-mode">Modo lease com PostgreSQL<a class="anchor" href="#postgresql-lease-mode" title="Permanent link">#</a></h2>
+<p>No modo lease com PostgreSQL, <code>N</code> brokers sem estado compartilham a mesma instância (ou cluster) do PostgreSQL. Um broker mantém o lease ativo e executa os atores, enquanto os demais fazem proxy do tráfego dos clientes para ele e assumem automaticamente caso o lease expire (<code>--lease-ttl-ms</code>, padrão de 10 s). Toda a replicação e durabilidade ficam a cargo do PostgreSQL.</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>--storage-backend<span class="w"> </span>postgres<span class="w"> </span>--postgres-url<span class="w"> </span>postgres://...<span class="w"> </span><span class="se">\</span>
 <span class="w">        </span>--node-id<span class="w"> </span>broker-1<span class="w"> </span>--advertise-amqp<span class="w"> </span><span class="m">10</span>.0.0.1:5672<span class="w"> </span>--advertise-admin<span class="w"> </span><span class="m">10</span>.0.0.1:8080
 </code></pre></div>
 
-<p>N brokers sem estado compartilham um PostgreSQL. Um segura o lease e roda os atores; os outros fazem proxy para ele e assumem quando o lease expira (<code>--lease-ttl-ms</code>, 10 s). Replicação e durabilidade são trabalho do PostgreSQL.</p>
-<h2 id="which-one">Qual escolher?<a class="anchor" href="#which-one" title="Permanent link">#</a></h2>
+<h2 id="which-one">Qual modo escolher?<a class="anchor" href="#which-one" title="Permanent link">#</a></h2>
 <ul>
-<li>Já tem um PostgreSQL HA em que confia? O modo lease é o que tem menos peças móveis.</li>
-<li>Não quer nenhuma dependência externa? <a href="raft.html">Raft</a>.</li>
-<li>Um único líder Raft é o seu gargalo? O <a href="multi-raft.html">Multi-Raft</a> espalha os líderes entre os nós.</li>
+<li><strong>Já opera um PostgreSQL em HA no qual confia?</strong> O modo lease oferece failover com a menor quantidade de componentes extras.</li>
+<li><strong>Prefere não depender de nenhum banco externo?</strong> Use o <a href="raft.html">Raft</a> para ter consenso nativo sobre disco local.</li>
+<li><strong>Um único líder Raft virou gargalo de escrita?</strong> Use o <a href="multi-raft.html">Multi-Raft</a> para particionar os dados em vários grupos e distribuir os líderes entre os nós.</li>
 </ul></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/clustering.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="releases.html"><span>Anterior</span>Versões e atualizações</a><a class="next" href="raft.html"><span>Próxima</span>Raft</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#things-that-are-the-same-everywhere">O que é igual em todos</a></li><li><a href="#postgresql-lease-mode">Modo lease no PostgreSQL</a></li><li><a href="#which-one">Qual escolher?</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#things-that-are-the-same-everywhere">Garantias comuns a todos os modos</a></li><li><a href="#postgresql-lease-mode">Modo lease com PostgreSQL</a></li><li><a href="#which-one">Qual modo escolher?</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

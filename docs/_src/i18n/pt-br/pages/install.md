@@ -1,11 +1,11 @@
-<!-- source: f15f8d6862d1 -->
+<!-- source: a633057288b7 -->
 # Instalação {#installation}
 
-O GuaraMQ é um único binário escrito em Rust. Sem JVM, sem Erlang, sem banco de dados externo (a menos que você queira um).
+O GuaraMQ é distribuído como um único binário escrito em Rust. Ele não exige JVM, runtime Erlang nem banco de dados externo (a menos que você opte por usá-lo com PostgreSQL).
 
 ## Compilar a partir do código-fonte {#build-from-source}
 
-Você precisa de um toolchain recente de Rust (o [rustup](https://rustup.rs) é o jeito mais fácil).
+Você só precisa de uma versão recente do toolchain Rust — o caminho mais simples é instalá-lo via [rustup](https://rustup.rs).
 
 ```bash
 git clone https://github.com/VictorCarlquist/GuaraMQ.git
@@ -14,49 +14,57 @@ cargo build --release
 ./target/release/guaramq --data-dir ./data
 ```
 
-É isso: um nó único usando o armazenamento `fs_log`, ouvindo nas portas padrão.
+Pronto: isso sobe um broker de nó único usando o backend padrão `fs_log`, escutando nas portas padrão.
 
 ## Docker {#docker}
 
+Se preferir não compilar localmente, você pode rodar a imagem oficial diretamente:
+
 ```bash
 docker run -d --name guaramq -p 5672:5672 -p 8080:8080 -v guaramq-data:/data ghcr.io/victorcarlquist/guaramq:latest
-docker logs -f guaramq   # wait for "GuaraMQ v0.3.1 pronto"; Ctrl+C stops following, not the broker
+docker logs -f guaramq   # aguarde "GuaraMQ v0.3.1 pronto"; Ctrl+C interrompe apenas os logs, não o broker
 ```
 
-`docker stop guaramq` para o broker e `docker start guaramq` o traz de volta com os mesmos dados. Sem `-d`, o broker roda em primeiro plano naquele terminal, o que também serve: é só abrir outro para o [tutorial](tutorial.html).
+Use `docker stop guaramq` para parar o broker e `docker start guaramq` para iniciá-lo novamente mantendo todos os dados. Se omitir `-d`, o GuaraMQ roda em primeiro plano no terminal atual — basta abrir outro terminal para acompanhar o [tutorial](tutorial.html).
 
-A imagem guarda os dados em `/data`, então monte um volume ali se quiser que eles sobrevivam ao contêiner. Um diretório do host precisa de `chown 65532:65532` antes (a imagem não roda como root); os detalhes, um `compose.yaml` de produção e a configuração no Kubernetes estão em [Diretório de dados e volumes](data.html). Ela é distroless (sem shell), roda como usuário não root e é assinada; fixe uma versão em produção. Tags e verificação: [Versões e atualizações](releases.html).
+O contêiner grava seus dados em `/data`, portanto monte sempre um volume persistente nesse caminho para preservar os eventos ao recriar o contêiner. Se você montar um diretório do host (bind mount) em vez de um volume nomeado do Docker, ajuste as permissões antes com `chown 65532:65532`, pois a imagem roda como usuário não root. Para ver mais detalhes sobre diretórios do host, um `compose.yaml` de produção e a configuração no Kubernetes, consulte [Diretório de dados e volumes](data.html).
 
-Para compilar a imagem você mesmo: `docker build -t guaramq .`
+A imagem é *distroless* (não contém shell), executa como usuário não root e é assinada criptograficamente. Em produção, fixe sempre uma versão específica — veja as tags disponíveis e como verificar a assinatura em [Versões e atualizações](releases.html).
+
+Para gerar a imagem localmente a partir do código-fonte, execute: `docker build -t guaramq .`
 
 !!! note "Descritores de arquivo"
-    Cada conexão e cada segmento aberto usam um descritor de arquivo. O broker eleva o seu `RLIMIT_NOFILE` soft até o limite hard do contêiner e registra isso no log ao iniciar (`file descriptor limit`). Se ele avisar que o limite está baixo, aumente-o no runtime: `docker run --ulimit nofile=1048576:1048576 ...`.
+    Cada conexão de cliente e cada segmento de log aberto consomem um descritor de arquivo. Ao iniciar, o GuaraMQ eleva automaticamente seu limite *soft* de `RLIMIT_NOFILE` até o limite *hard* do contêiner e registra esse valor no log (`file descriptor limit`). Caso apareça um aviso indicando que o limite está baixo, aumente-o no runtime do contêiner, por exemplo: `docker run --ulimit nofile=1048576:1048576 ...`.
 
 ## Portas {#ports}
 
-| Porta | O quê |
+| Porta | Finalidade |
 |---|---|
-| 5672 | AMQP 0-9-1 e AMQP 1.0 (o broker detecta o protocolo) |
-| 5671 | AMQPS, quando o TLS está ligado (veja [Segurança](security.html)) |
-| 8080 | API de administração, [console web](console.html), Prometheus `/metrics`, scaler HTTP do KEDA |
-| 9090 | KEDA External Scaler (gRPC); passe um `--grpc-addr` vazio para desligá-lo |
+| 5672 | AMQP 0-9-1 e AMQP 1.0 (o broker detecta o protocolo automaticamente) |
+| 5671 | AMQPS quando o TLS está habilitado (veja [Segurança](security.html)) |
+| 8080 | API HTTP de administração, [console web](console.html), Prometheus `/metrics` e scaler HTTP do KEDA |
+| 9090 | KEDA External Scaler (gRPC); passe um `--grpc-addr` vazio para desativá-lo |
 
 ## Todas as opções {#every-option}
+
+Para listar todas as opções disponíveis na linha de comando, execute:
 
 ```bash
 ./target/release/guaramq --help
 ```
 
-Toda opção também funciona como variável de ambiente: `--data-dir` vira `GUARAMQ_DATA_DIR`, `--storage-backend` vira `GUARAMQ_STORAGE_BACKEND`, e assim por diante. A linha de comando vence o ambiente. A lista completa está em [Configuração](configuration.html).
+Toda flag de linha de comando também pode ser definida por variável de ambiente: `--data-dir` corresponde a `GUARAMQ_DATA_DIR`, `--storage-backend` corresponde a `GUARAMQ_STORAGE_BACKEND`, e assim por diante. Quando ambas são informadas, a linha de comando tem prioridade sobre a variável de ambiente. Confira a lista completa em [Configuração](configuration.html).
 
-## Confira se está de pé {#check-that-it-is-alive}
+## Verificando se o broker está no ar {#check-that-it-is-alive}
+
+Confirme que o broker responde corretamente e abra o console web:
 
 ```bash
-curl localhost:8080/health          # ok
-open http://localhost:8080/ui       # the web console
+curl localhost:8080/health          # retorna "ok"
+open http://localhost:8080/ui       # abre o console web
 ```
 
 !!! tip "Dica"
-    Sem `--users-file`, o broker roda em modo de desenvolvimento: um usuário (`guest`/`guest`) com acesso total e a porta de administração aberta. Tudo bem no seu notebook, não em produção. Veja [Usuários, permissões e TLS](security.html).
+    Quando iniciado sem `--users-file`, o GuaraMQ roda em modo de desenvolvimento com um único usuário (`guest`/`guest`) com acesso total e a porta de administração aberta. Isso é prático para testes locais, mas não deve ser usado em produção — veja [Usuários, permissões e TLS](security.html).
 
-Próximo: [publique e consuma os seus primeiros eventos](tutorial.html).
+Próximo: [publique e consuma seus primeiros eventos](tutorial.html).

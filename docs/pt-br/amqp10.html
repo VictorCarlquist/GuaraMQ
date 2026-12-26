@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AMQP 1.0 | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/amqp10.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/amqp10.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/amqp10.html">
@@ -57,13 +57,13 @@
   <main class="content">
     <div class="crumb">Clientes e protocolos</div>
     <article><h1 id="amqp-10">AMQP 1.0<a class="anchor" href="#amqp-10" title="Permanent link">#</a></h1>
-<p>Clientes AMQP 1.0 (Qpid Proton, SDKs do Azure, .NET AMQP Lite e companhia) se conectam na mesma porta 5672. Os dois protocolos compartilham as mesmas exchanges, filas, agregados e DLQ: publique com AMQP 1.0, consuma com Pika, tudo funciona.</p>
+<p>Clientes AMQP 1.0 — como Qpid Proton, SDKs do Azure e .NET AMQP Lite — se conectam na mesma porta <code>5672</code> usada pelo AMQP 0-9-1. Os dois protocolos compartilham exatamente as mesmas exchanges, filas, agregados e DLQs, funcionando de forma totalmente interoperável: você pode publicar eventos via AMQP 1.0 e consumi-los com Pika, ou vice-versa.</p>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">proton</span><span class="w"> </span><span class="kn">import</span> <span class="n">Message</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">proton.utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">BlockingConnection</span>
 
 <span class="n">conn</span> <span class="o">=</span> <span class="n">BlockingConnection</span><span class="p">(</span><span class="s2">&quot;amqp://guest:guest@localhost:5672&quot;</span><span class="p">,</span> <span class="n">heartbeat</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>
 <span class="n">sender</span> <span class="o">=</span> <span class="n">conn</span><span class="o">.</span><span class="n">create_sender</span><span class="p">(</span><span class="s2">&quot;/exchanges/orders/order.paid&quot;</span><span class="p">)</span>
-<span class="c1"># group_sequence is the expected version: 0 for the first event of the aggregate.</span>
+<span class="c1"># group_sequence define a versão esperada: 0 para o primeiro evento do agregado.</span>
 <span class="n">sender</span><span class="o">.</span><span class="n">send</span><span class="p">(</span><span class="n">Message</span><span class="p">(</span><span class="n">body</span><span class="o">=</span><span class="sa">b</span><span class="s1">&#39;{&quot;status&quot;: &quot;created&quot;}&#39;</span><span class="p">,</span> <span class="n">group_id</span><span class="o">=</span><span class="s2">&quot;order-42&quot;</span><span class="p">,</span> <span class="n">group_sequence</span><span class="o">=</span><span class="mi">0</span><span class="p">))</span>
 
 <span class="n">receiver</span> <span class="o">=</span> <span class="n">conn</span><span class="o">.</span><span class="n">create_receiver</span><span class="p">(</span><span class="s2">&quot;/queues/billing&quot;</span><span class="p">)</span>
@@ -72,46 +72,47 @@
 <span class="n">conn</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
 </code></pre></div>
 
-<h2 id="how-the-concepts-map">Como os conceitos se correspondem<a class="anchor" href="#how-the-concepts-map" title="Permanent link">#</a></h2>
+<h2 id="how-the-concepts-map">Mapeamento de conceitos<a class="anchor" href="#how-the-concepts-map" title="Permanent link">#</a></h2>
+<p>Diferente do AMQP 0-9-1, o AMQP 1.0 organiza a comunicação em torno de links, endereços e propriedades da mensagem. A tabela abaixo mostra como cada conceito do GuaraMQ é representado no AMQP 1.0:</p>
 <table>
 <thead>
 <tr>
-<th>GuaraMQ</th>
-<th>AMQP 1.0</th>
+<th>Conceito no GuaraMQ</th>
+<th>Equivalente no AMQP 1.0</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Publicar numa exchange</td>
-<td>Link sender para <code>/exchanges/{name}</code> ou <code>/exchanges/{name}/{routing-key}</code> (também <code>/queues/{name}</code>)</td>
+<td>Publicar em uma exchange</td>
+<td>Link sender para <code>/exchanges/{name}</code> ou <code>/exchanges/{name}/{routing-key}</code> (ou diretamente para <code>/queues/{name}</code>)</td>
 </tr>
 <tr>
 <td>Routing key</td>
-<td><code>subject</code></td>
+<td>Propriedade <code>subject</code> da mensagem</td>
 </tr>
 <tr>
-<td>Agregado / versão esperada / message id</td>
-<td><code>group_id</code> / <code>group_sequence</code> / <code>message_id</code>, ou <code>application_properties</code> <code>x-aggregate-id</code> / <code>x-expected-version</code> / <code>x-message-id</code> (as propriedades nativas vencem quando as duas estão presentes)</td>
+<td>Agregado / versão esperada / message ID</td>
+<td>Propriedades nativas <code>group_id</code> / <code>group_sequence</code> / <code>message_id</code>, ou <code>application_properties</code> <code>x-aggregate-id</code> / <code>x-expected-version</code> / <code>x-message-id</code> (as propriedades nativas têm prioridade quando ambas estão presentes)</td>
 </tr>
 <tr>
 <td>Headers de negócio</td>
-<td><code>application_properties</code> (chaves <code>x-</code> são metadados de controle)</td>
+<td><code>application_properties</code> (chaves com prefixo <code>x-</code> são reservadas para metadados de controle)</td>
 </tr>
 <tr>
 <td>Consumir</td>
-<td>Link receiver de <code>/queues/{name}</code> (criada quando o link é <code>dynamic</code>)</td>
+<td>Link receiver em <code>/queues/{name}</code> (a fila é criada automaticamente quando o link é <code>dynamic</code>)</td>
 </tr>
 <tr>
 <td>Prefetch</td>
-<td><code>link-credit</code> (crédito 0 pausa as entregas)</td>
+<td><code>link-credit</code> (crédito <code>0</code> pausa as entregas)</td>
 </tr>
 <tr>
-<td>Ack / nova tentativa / dead letter</td>
+<td>Ack / nova tentativa / dead-letter</td>
 <td><code>Accepted</code> / <code>Released</code> ou <code>Modified</code> / <code>Rejected</code></td>
 </tr>
 <tr>
 <td>Resultado da publicação</td>
-<td><code>Accepted</code>, ou <code>Rejected</code> com um motivo (ex. <code>guaramq:version-conflict</code>)</td>
+<td><code>Accepted</code>, ou <code>Rejected</code> com um motivo de erro (por exemplo, <code>guaramq:version-conflict</code>)</td>
 </tr>
 <tr>
 <td>Token de fencing</td>
@@ -119,23 +120,24 @@
 </tr>
 <tr>
 <td>Topologia</td>
-<td>O nó <code>$management</code></td>
+<td>Nó <code>$management</code></td>
 </tr>
 </tbody>
 </table>
 <h2 id="rules">Regras<a class="anchor" href="#rules" title="Permanent link">#</a></h2>
+<p>Leve em conta estes requisitos e regras de validação ao conectar clientes AMQP 1.0:</p>
 <ul>
-<li>SASL <code>PLAIN</code> (ou <code>ANONYMOUS</code> com as credenciais guest padrão no modo de desenvolvimento).</li>
-<li>O cliente precisa enviar um <code>idle-time-out</code> maior que zero (heartbeats).</li>
-<li>Links de consumidor pré-confirmados (pre-settled) são recusados: o GuaraMQ sempre quer acks.</li>
-<li>Uma propriedade de controle que não pode ser lida é recusada (<code>Rejected</code>, <code>amqp:precondition-failed</code>), nunca ignorada: <code>x-expected-version</code> precisa ser um inteiro ≥ 0 (uma string numérica como <code>"5"</code> é aceita), <code>x-aggregate-id</code> e <code>group_id</code> uma string não vazia. As mesmas regras do AMQP 0-9-1.</li>
+<li><strong>Autenticação</strong>: SASL <code>PLAIN</code> (ou <code>ANONYMOUS</code> com as credenciais padrão <code>guest</code> no modo de desenvolvimento).</li>
+<li><strong>Heartbeats</strong>: o cliente deve informar um <code>idle-time-out</code> maior que zero.</li>
+<li><strong>Confirmação explícita</strong>: links de consumidor <em>pre-settled</em> (pré-confirmados) são recusados — o GuaraMQ exige acks explícitos.</li>
+<li><strong>Validação estrita de propriedades de controle</strong>: propriedades de controle inválidas nunca são ignoradas; a publicação é recusada com <code>Rejected</code> (<code>amqp:precondition-failed</code>), seguindo as mesmas regras do AMQP 0-9-1. Especificamente, <code>x-expected-version</code> deve ser um inteiro ≥ 0 (strings numéricas como <code>"5"</code> são aceitas), e <code>x-aggregate-id</code> e <code>group_id</code> devem ser strings não vazias.</li>
 </ul>
-<p>Transações e offsets de stream são só do AMQP 0-9-1, por enquanto.</p>
-<p>Próximo: <a href="consumer-middleware.html">middleware de consumidor em Python</a>.</p></article>
+<p>Transações e offsets de stream são suportados apenas via AMQP 0-9-1 por enquanto.</p>
+<p>Próximo: <a href="consumer-middleware.html">Middleware de consumidor em Python</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/amqp10.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="amqp091.html"><span>Anterior</span>AMQP 0-9-1 (Pika)</a><a class="next" href="consumer-middleware.html"><span>Próxima</span>Middleware de consumidor em Python</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#how-the-concepts-map">Como os conceitos se correspondem</a></li><li><a href="#rules">Regras</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#how-the-concepts-map">Mapeamento de conceitos</a></li><li><a href="#rules">Regras</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

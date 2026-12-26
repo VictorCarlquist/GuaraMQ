@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Documentação do GuaraMQ | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/">
@@ -58,43 +58,43 @@
     <div class="crumb">Primeiros passos</div>
     <article><div class="hero"><img src="../assets/logo-full.png" alt="Logo do GuaraMQ"><div>
 <h1>Documentação do GuaraMQ</h1>
-<p class="lead">Um broker de mensagens focado em Event Sourcing, compatível com <strong>Pika (AMQP 0-9-1)</strong> e <strong>AMQP 1.0</strong>.</p>
+<p class="lead">Um broker de mensagens voltado para Event Sourcing, compatível com <strong>Pika (AMQP 0-9-1)</strong> e <strong>AMQP 1.0</strong>.</p>
 </div></div>
 
-<p>O GuaraMQ é inspirado no RabbitMQ e no Kafka. As exchanges guardam cada mensagem como um log, e as filas são ponteiros para os dados guardados na exchange.</p>
+<p>O GuaraMQ reúne o modelo familiar de mensageria do RabbitMQ com o armazenamento em log do Kafka. Cada exchange grava os eventos em um log <em>append-only</em>, enquanto as filas guardam apenas ponteiros leves (offsets) para esse log.</p>
 <blockquote>
-<p>sim, os dados não são duplicados em cada fila como num fanout ;)</p>
+<p>Ou seja: rotear um evento para dez filas não duplica o payload dez vezes em disco.</p>
 </blockquote>
-<p>Ele também gerencia agregados para você: eventos do mesmo agregado (um pedido, uma conta, um usuário) são entregues em ordem, um de cada vez, enquanto agregados diferentes são processados em paralelo por quantos consumidores você quiser.</p>
-<h2 id="why-guaramq">Por que o GuaraMQ<a class="anchor" href="#why-guaramq" title="Permanent link">#</a></h2>
+<p>Ele também gerencia <strong>agregados</strong> automaticamente: eventos do mesmo agregado (como um pedido, uma conta ou um usuário) são entregues estritamente em ordem, um de cada vez, enquanto agregados diferentes são processados em paralelo por quantos consumidores você precisar.</p>
+<h2 id="why-guaramq">Por que escolher o GuaraMQ<a class="anchor" href="#why-guaramq" title="Permanent link">#</a></h2>
 <ul>
-<li><strong>O seu cliente RabbitMQ já funciona.</strong> Pika, qualquer cliente AMQP 0-9-1 e clientes AMQP 1.0 se conectam na mesma porta.</li>
-<li><strong>Toda exchange é um log.</strong> Faça replay do histórico numa fila nova, navegue por eventos antigos, leia a exchange como um stream, como no Kafka.</li>
-<li><strong>Ordem por agregado, paralelismo entre agregados.</strong> Chega de "um consumidor por fila para a ordem não quebrar".</li>
-<li><strong>Versionamento otimista embutido.</strong> Publique com <code>x-expected-version</code> e o broker recusa uma escrita desatualizada.</li>
-<li><strong>Processamento exactly-once quando você precisa.</strong> Transações AMQP tornam consumir → processar → publicar atômico.</li>
-<li><strong>Roda sozinho ou em cluster.</strong> Um único binário no seu notebook, ou Raft / Multi-Raft com 3 a 5 nós.</li>
+<li><strong>Seu cliente RabbitMQ já funciona.</strong> Pika, qualquer cliente AMQP 0-9-1 e clientes AMQP 1.0 se conectam na mesma porta.</li>
+<li><strong>Toda exchange é um log durável.</strong> Faça replay do histórico para uma fila nova, inspecione eventos antigos ou leia a exchange diretamente como um stream no estilo Kafka.</li>
+<li><strong>Ordem garantida por agregado, paralelismo total entre agregados.</strong> Chega de limitar uma fila a um único consumidor só para não quebrar a ordem das mensagens.</li>
+<li><strong>Controle de concorrência otimista nativo.</strong> Publique com <code>x-expected-version</code> e o broker recusa escritas desatualizadas antes mesmo de gravá-las no log.</li>
+<li><strong>Processamento <em>exactly-once</em> quando necessário.</strong> Transações AMQP tornam o ciclo consumir → processar → publicar totalmente atômico.</li>
+<li><strong>Simples no desenvolvimento, robusto em produção.</strong> Rode um único binário no seu computador ou suba um cluster Raft / Multi-Raft com 3 a 5 nós.</li>
 </ul>
 <h2 id="where-to-start">Por onde começar<a class="anchor" href="#where-to-start" title="Permanent link">#</a></h2>
 <div class="cards">
-<a class="card" href="install.html"><strong>Instalação</strong><span>Compile, rode, abra as portas.</span></a>
-<a class="card" href="tutorial.html"><strong>Tutorial</strong><span>Publique e consuma os seus primeiros eventos com Python.</span></a>
-<a class="card" href="exchanges.html"><strong>Conceitos</strong><span>Exchanges como logs, filas como ponteiros, agregados.</span></a>
-<a class="card" href="streams.html"><strong>Streams</strong><span>Grupos de consumidores com offsets guardados pelo servidor.</span></a>
-<a class="card" href="clustering.html"><strong>Cluster</strong><span>Lease no PostgreSQL, Raft e Multi-Raft.</span></a>
-<a class="card" href="arguments.html"><strong>Referência</strong><span>Todos os argumentos, headers e endpoints.</span></a>
+<a class="card" href="install.html"><strong>Instalação</strong><span>Compile do código-fonte, rode com Docker e confira as portas padrão.</span></a>
+<a class="card" href="tutorial.html"><strong>Tutorial</strong><span>Publique e consuma seus primeiros eventos com Python.</span></a>
+<a class="card" href="exchanges.html"><strong>Conceitos</strong><span>Entenda exchanges como logs e filas como ponteiros organizados por agregado.</span></a>
+<a class="card" href="streams.html"><strong>Streams</strong><span>Leia exchanges com grupos de consumidores gerenciados pelo servidor.</span></a>
+<a class="card" href="clustering.html"><strong>Cluster</strong><span>Alta disponibilidade com lease no PostgreSQL, Raft e Multi-Raft.</span></a>
+<a class="card" href="arguments.html"><strong>Referência</strong><span>Referência completa de argumentos AMQP, headers e endpoints HTTP.</span></a>
 </div>
 
-<h2 id="the-30-second-version">A versão de 30 segundos<a class="anchor" href="#the-30-second-version" title="Permanent link">#</a></h2>
-<div class="arch" id="flow30"><noscript>Esta animação precisa de JavaScript. Em resumo: a exchange grava cada evento uma vez no seu log, as filas guardam só offsets agrupados por agregado, e os consumidores escalam com o número de agregados ativos.</noscript></div>
+<h2 id="the-30-second-version">A versão em 30 segundos<a class="anchor" href="#the-30-second-version" title="Permanent link">#</a></h2>
+<div class="arch" id="flow30"><noscript>Esta animação precisa de JavaScript. Em resumo: a exchange grava cada evento uma única vez no seu log, as filas guardam apenas offsets agrupados por agregado e os consumidores escalam conforme o número de agregados ativos.</noscript></div>
 <script src="../assets/flow.js"></script>
 
-<p>O publicador envia o evento para a exchange, que o grava no log (com fsync) e só então confirma. As filas guardam só o offset do evento no log; na hora da entrega, o evento é lido direto do arquivo. É por isso que uma mensagem roteada para 10 filas ocupa espaço uma vez só.</p>
-<p>Portas: <strong>5672</strong> AMQP, <strong>8080</strong> admin, console web, KEDA e Prometheus, <strong>9090</strong> KEDA External Scaler (gRPC).</p></article>
+<p>Quando um publicador envia um evento, a exchange grava os dados no log, garante a persistência em disco com <code>fsync</code> e só então confirma a publicação. As filas armazenam apenas o offset do evento, sem copiar o payload; na hora da entrega, o GuaraMQ lê o conteúdo diretamente do arquivo de log. É por isso que um evento roteado para dez filas ocupa espaço uma única vez.</p>
+<p><strong>Portas padrão:</strong> <strong>5672</strong> para AMQP (0-9-1 e 1.0), <strong>8080</strong> para a API de administração, console web, scaler HTTP do KEDA e métricas do Prometheus, e <strong>9090</strong> para o KEDA External Scaler (gRPC).</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/index.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><span></span><a class="next" href="install.html"><span>Próxima</span>Instalação</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#why-guaramq">Por que o GuaraMQ</a></li><li><a href="#where-to-start">Por onde começar</a></li><li><a href="#the-30-second-version">A versão de 30 segundos</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#why-guaramq">Por que escolher o GuaraMQ</a></li><li><a href="#where-to-start">Por onde começar</a></li><li><a href="#the-30-second-version">A versão em 30 segundos</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

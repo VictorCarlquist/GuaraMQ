@@ -57,8 +57,9 @@
   <main class="content">
     <div class="crumb">Operations</div>
     <article><h1 id="users-permissions-and-tls">Users, permissions and TLS<a class="anchor" href="#users-permissions-and-tls" title="Permanent link">#</a></h1>
-<p>Out of the box GuaraMQ runs in development mode: one user (<code>guest</code>/<code>guest</code>) with full access and an open admin port. For anything shared, give it a users file.</p>
+<p>Out of the box, GuaraMQ runs in development mode: a single built-in user (<code>guest</code>/<code>guest</code>) has full permissions and the admin HTTP port requires no authentication. For any shared or production environment, enable access control by supplying a users file.</p>
 <h2 id="users-file">Users file<a class="anchor" href="#users-file" title="Permanent link">#</a></h2>
+<p>Define users, salted password hashes, admin tags, and per-resource permissions in a JSON file:</p>
 <div class="hl"><pre><span></span><code><span class="p">{</span><span class="nt">&quot;users&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">  </span><span class="p">{</span><span class="nt">&quot;name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;admin&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;password_hash&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&lt;output of guaramq hash-password&gt;&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;tags&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;administrator&quot;</span><span class="p">],</span>
 <span class="w">   </span><span class="nt">&quot;permissions&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">&quot;configure&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;.*&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;write&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;.*&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;read&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;.*&quot;</span><span class="p">}},</span>
@@ -67,13 +68,14 @@
 <span class="p">]}</span>
 </code></pre></div>
 
+<p>Generate each password hash with <code>guaramq hash-password</code> and start the broker pointing at the file:</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>hash-password<span class="w"> </span><span class="s1">&#39;my secret&#39;</span><span class="w">             </span><span class="c1"># PBKDF2-SHA256 with salt</span>
 guaramq<span class="w"> </span>--users-file<span class="w"> </span>users.json<span class="w"> </span>...
 </code></pre></div>
 
-<p>The file is reloaded by itself when it changes. No restart.</p>
+<p>GuaraMQ watches the file and reloads it automatically whenever it changes — no broker restart is required.</p>
 <h2 id="permissions">Permissions<a class="anchor" href="#permissions" title="Permanent link">#</a></h2>
-<p>The same model as RabbitMQ: three regular expressions over resource names (the default exchange is <code>amq.default</code>).</p>
+<p>GuaraMQ uses the same permission model as RabbitMQ: three regular expressions matched against exchange and queue names (the default exchange is named <code>amq.default</code>).</p>
 <table>
 <thead>
 <tr>
@@ -92,26 +94,32 @@ guaramq<span class="w"> </span>--users-file<span class="w"> </span>users.json<sp
 </tr>
 <tr>
 <td><code>read</code></td>
-<td>Consume and purge a queue; bind <em>from</em> an exchange</td>
+<td>Consume from and purge a queue; bind <em>from</em> an exchange</td>
 </tr>
 </tbody>
 </table>
-<p>They apply to AMQP 0-9-1, AMQP 1.0 (SASL PLAIN) and every cluster mode.</p>
+<p>These rules are enforced consistently across AMQP 0-9-1, AMQP 1.0 (SASL PLAIN), and every clustering mode.</p>
 <h2 id="admin-and-console">Admin and console<a class="anchor" href="#admin-and-console" title="Permanent link">#</a></h2>
-<p>The admin port asks for HTTP Basic login. Users tagged <code>monitoring</code> can read; <code>administrator</code> can act (redrive, purge, configure, backup, membership). Every administrative action and every refusal is logged with the <code>audit</code> target (user, route, result). <code>/health</code> stays open for probes.</p>
+<p>When <code>--users-file</code> is active, the admin port requires HTTP Basic authentication, and access is governed by user tags:</p>
+<ul>
+<li><strong><code>monitoring</code></strong>: read-only access to the Admin API, metrics, and web console.</li>
+<li><strong><code>administrator</code></strong>: full operational access, including redrive, purge, runtime configuration changes, backups, and cluster membership operations.</li>
+</ul>
+<p>Every administrative action and every access denial is logged under the <code>audit</code> target (recording user, route, and outcome). The <code>/health</code> endpoint remains unauthenticated so load balancers and orchestrator probes can reach it freely.</p>
 <h2 id="tls">TLS<a class="anchor" href="#tls" title="Permanent link">#</a></h2>
+<p>Provide a PEM certificate and private key to enable transport encryption:</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>--tls-cert<span class="w"> </span>server.pem<span class="w"> </span>--tls-key<span class="w"> </span>server-key.pem<span class="w"> </span>...
 </code></pre></div>
 
 <ul>
-<li>AMQPS on <code>--amqps-addr</code> (<code>0.0.0.0:5671</code>), admin and console over HTTPS.</li>
-<li><code>--tls-client-ca ca.pem</code> requires client certificates (mutual TLS). Authorization still comes from the user credentials.</li>
-<li><code>--amqp-plain false</code> closes the plain AMQP port.</li>
-<li>S3 tiering accepts <code>https://</code> endpoints, validated against <code>--s3-ca-file</code> or the system CAs.</li>
+<li>Opens AMQPS on <code>--amqps-addr</code> (<code>0.0.0.0:5671</code>) and serves the Admin API and web console over HTTPS.</li>
+<li>Pass <code>--tls-client-ca ca.pem</code> to require and validate client certificates (mutual TLS). Authorization still comes from the authenticated user's credentials and permissions.</li>
+<li>Pass <code>--amqp-plain false</code> to close the unencrypted AMQP listener once clients have moved to AMQPS.</li>
+<li>S3 tiering supports <code>https://</code> endpoints, validated against <code>--s3-ca-file</code> or the host's system CAs.</li>
 </ul>
 <div class="admonition warning">
 <p class="admonition-title">Warning</p>
-<p>Traffic between cluster nodes (Raft and the internal bus) and the KEDA gRPC scaler are not encrypted yet. Keep them on an internal network.</p>
+<p>Inter-node cluster traffic (Raft and the internal bus) and the KEDA gRPC scaler are not encrypted yet. Keep them on a private, isolated network.</p>
 </div></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/security.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="data.html"><span>Previous</span>Data directory and volumes</a><a class="next" href="console.html"><span>Next</span>Web console</a></nav>

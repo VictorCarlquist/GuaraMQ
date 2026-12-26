@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Entrega e confirmações (acks) | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/delivery.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/delivery.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/delivery.html">
@@ -57,81 +57,83 @@
   <main class="content">
     <div class="crumb">Conceitos</div>
     <article><h1 id="delivery-and-acknowledgements">Entrega e confirmações (acks)<a class="anchor" href="#delivery-and-acknowledgements" title="Permanent link">#</a></h1>
-<p>O GuaraMQ é <strong>at-least-once</strong>. Um evento pode ser entregue de novo depois da queda de um consumidor, de um ack perdido, de um timeout da trava ou de uma troca de líder. Isso é normal, e o broker avisa quando acontece.</p>
+<p>O GuaraMQ oferece garantia de entrega <strong>at-least-once</strong> (pelo menos uma vez). Um mesmo evento pode ser entregue novamente após a queda de um consumidor, a perda de um <code>ack</code> na rede, o vencimento do timeout de processamento ou uma troca de líder no cluster. Esse comportamento é esperado em sistemas distribuídos, e o broker fornece os metadados necessários para lidar com reentregas com segurança.</p>
 <h2 id="acks-nacks-and-timeouts">Acks, nacks e timeouts<a class="anchor" href="#acks-nacks-and-timeouts" title="Permanent link">#</a></h2>
 <table>
 <thead>
 <tr>
-<th>Você faz</th>
-<th>O broker faz</th>
+<th>Ação do consumidor</th>
+<th>Comportamento do broker</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>basic.ack</code></td>
-<td>Avança o agregado; o próximo evento dele pode ser entregue</td>
+<td>Avança o agregado e libera o próximo evento para entrega</td>
 </tr>
 <tr>
 <td><code>basic.nack(requeue=True)</code></td>
-<td>Entrega o evento de novo (conta como nova tentativa)</td>
+<td>Reenfileira e reentrega o evento (conta como nova tentativa)</td>
 </tr>
 <tr>
 <td><code>basic.nack(requeue=False)</code> / <code>basic.reject</code></td>
-<td>Manda o evento para as dead letters na hora</td>
+<td>Envia o evento imediatamente para a DLQ</td>
 </tr>
 <tr>
-<td>Nada durante <code>x-ack-timeout-ms</code></td>
-<td>Pega o evento de volta e o entrega de novo (conta como nova tentativa)</td>
+<td>Nenhuma resposta em <code>x-ack-timeout-ms</code></td>
+<td>Retoma o evento e o reentrega (conta como nova tentativa)</td>
 </tr>
 <tr>
-<td>O canal ou a conexão fecha</td>
-<td>Os eventos sem ack voltam na hora</td>
+<td>Fechamento do canal ou da conexão</td>
+<td>Devolve imediatamente à fila todos os eventos sem <code>ack</code></td>
 </tr>
 </tbody>
 </table>
-<p>Depois de <code>x-max-retries</code> entregas, o evento vira dead letter (veja <a href="dead-letters.html">Dead letters e redrive</a>).</p>
+<p>Após ultrapassar <code>x-max-retries</code> tentativas de entrega, o evento é movido para a dead-letter queue (veja <a href="dead-letters.html">Dead letters e redrive</a>).</p>
 <h2 id="headers-on-every-delivery">Headers em toda entrega<a class="anchor" href="#headers-on-every-delivery" title="Permanent link">#</a></h2>
+<p>Toda entrega inclui os seguintes headers AMQP:</p>
 <table>
 <thead>
 <tr>
 <th>Header</th>
-<th>O que é</th>
+<th>Descrição</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>x-aggregate-id</code></td>
-<td>O agregado</td>
+<td>Identificador do agregado ao qual o evento pertence</td>
 </tr>
 <tr>
 <td><code>x-event-version</code></td>
-<td>A versão do evento dentro do agregado</td>
+<td>Versão sequencial do evento dentro do agregado</td>
 </tr>
 <tr>
 <td><code>x-global-offset</code></td>
-<td>A posição do evento no log da exchange</td>
+<td>Posição do evento no log da exchange</td>
 </tr>
 <tr>
 <td><code>x-lock-epoch</code></td>
-<td>Token de fencing desta entrega (veja abaixo)</td>
+<td>Token de <em>fencing</em> desta entrega (veja abaixo)</td>
 </tr>
 </tbody>
 </table>
-<p>Uma entrega que é nova tentativa vem com a flag AMQP <code>redelivered</code> ligada.</p>
+<p>Quando a entrega é uma nova tentativa, a flag AMQP <code>redelivered</code> também vem marcada como <code>true</code>.</p>
 <h2 id="zombie-consumers-and-x-lock-epoch">Consumidores zumbis e <code>x-lock-epoch</code><a class="anchor" href="#zombie-consumers-and-x-lock-epoch" title="Permanent link">#</a></h2>
-<p>Imagine: um consumidor congela numa pausa longa de GC, a trava dele expira, o evento vai para outro consumidor, e então o primeiro acorda e manda o ack. Quem vence?</p>
-<p>Cada entrega traz um token de fencing, <code>x-lock-epoch = (leader_epoch &lt;&lt; 32) | sequence</code>. Um ack com um token antigo é ignorado, então um consumidor zumbi não consegue concluir um trabalho que não é mais dele. Se o seu consumidor grava num banco de dados, guarde o token junto com o seu progresso e recuse escritas com um token mais antigo. O <a href="consumer-middleware.html">middleware de consumidor em Python</a> faz exatamente isso.</p>
+<p>Considere um cenário clássico de sistemas distribuídos: um consumidor congela durante uma pausa longa de GC, o timeout de <code>ack</code> expira e o broker reentrega o evento para outro consumidor. Pouco depois, o primeiro consumidor acorda e tenta enviar o <code>ack</code> — ou concluir uma escrita no banco de dados. Quem deve vencer?</p>
+<p>Para impedir que consumidores defasados corrompam o estado, toda entrega carrega um token de <em>fencing</em> crescente: <code>x-lock-epoch = (leader_epoch &lt;&lt; 32) | sequence</code>. O broker ignora qualquer <code>ack</code> com um token antigo, garantindo que um consumidor zumbi não consiga confirmar um trabalho que não lhe pertence mais.</p>
+<p>Se o seu consumidor grava dados em um banco externo, salve o <code>x-lock-epoch</code> junto com o progresso do agregado e recuse escritas que cheguem com um token anterior. O <a href="consumer-middleware.html">middleware de consumidor em Python</a> já implementa essa proteção automaticamente.</p>
 <h2 id="deduplicating-on-the-consumer-side">Deduplicando no consumidor<a class="anchor" href="#deduplicating-on-the-consumer-side" title="Permanent link">#</a></h2>
-<p>Como a ordem é por agregado, deduplicar é barato: guarde a última versão processada de cada agregado e ignore tudo com versão menor ou igual a ela.</p>
+<p>Como o GuaraMQ entrega os eventos estritamente em ordem dentro de cada agregado, deduplicar no consumidor é simples e barato: basta guardar a última versão processada de cada agregado e ignorar qualquer entrega com versão menor ou igual a ela.</p>
 <div class="hl"><pre><span></span><code><span class="n">last</span> <span class="o">=</span> <span class="n">db</span><span class="o">.</span><span class="n">last_version</span><span class="p">(</span><span class="n">props</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">])</span>
 <span class="k">if</span> <span class="n">props</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">&quot;x-event-version&quot;</span><span class="p">]</span> <span class="o">&lt;=</span> <span class="n">last</span><span class="p">:</span>
-    <span class="n">ch</span><span class="o">.</span><span class="n">basic_ack</span><span class="p">(</span><span class="n">method</span><span class="o">.</span><span class="n">delivery_tag</span><span class="p">)</span>   <span class="c1"># already done, just ack</span>
+    <span class="n">ch</span><span class="o">.</span><span class="n">basic_ack</span><span class="p">(</span><span class="n">method</span><span class="o">.</span><span class="n">delivery_tag</span><span class="p">)</span>   <span class="c1"># já processado, basta confirmar e ignorar</span>
     <span class="k">return</span>
 </code></pre></div>
 
 <div class="admonition tip">
 <p class="admonition-title">Dica</p>
-<p>Se você precisa que o resultado do processamento seja publicado exatamente uma vez (consumir → processar → publicar), use <a href="transactions.html">transações</a> em vez de deduplicar mais adiante.</p>
+<p>Se você precisa que o resultado do processamento seja publicado exatamente uma vez (em fluxos de consumir → processar → publicar), use <a href="transactions.html">transações</a> em vez de depender de deduplicação nos serviços seguintes.</p>
 </div>
 <p>Próximo: <a href="dead-letters.html">dead letters e redrive</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/delivery.md">Editar esta página no GitHub</a></div>

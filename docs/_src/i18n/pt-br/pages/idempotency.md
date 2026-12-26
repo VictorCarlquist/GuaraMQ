@@ -1,49 +1,53 @@
-<!-- source: a2c4f478f9b6 -->
+<!-- source: 938a7c4647f1 -->
 # Publicação idempotente {#idempotent-publishing}
 
-Um publicador envia um evento e a conexão cai antes de a confirmação chegar. Ele foi gravado? Você não sabe, então envia de novo. Com o GuaraMQ, reenviar é seguro: dê ao evento um `x-message-id` e o reenvio é reconhecido e confirmado sem gravar duas vezes. Mesmo depois de um restart, de um `SIGKILL` ou de um failover.
+Imagine que um publicador envia um evento e a conexão cai antes de a confirmação chegar. Sem saber se o broker gravou o evento ou se ele se perdeu no caminho, a única saída segura é reenviar.
+
+Com o GuaraMQ, reenviar é seguro. Basta atribuir um identificador único (`x-message-id` ou a propriedade AMQP `message_id`) a cada evento: o broker reconhece o reenvio e o confirma sem gravar duplicatas — mesmo após uma reinicialização, um `SIGKILL` ou um failover do cluster.
 
 ```python
 import uuid
 
-msg_id = str(uuid.uuid4())   # generate once, reuse on every retry
+msg_id = str(uuid.uuid4())   # gere uma vez e reutilize em cada tentativa de reenvio
 ch.basic_publish("orders", "order.paid", body,
     pika.BasicProperties(message_id=msg_id, headers={"x-aggregate-id": "order-42"}))
 ```
 
-A propriedade AMQP `message_id` funciona, e o header `x-message-id` também.
+Tanto a propriedade AMQP `message_id` quanto o header `x-message-id` são aceitos.
 
 ## Como um reenvio é reconhecido {#how-a-retry-is-recognized}
 
-| Reenvio | Como | Por quanto tempo |
-|---|---|---|
-| Com `x-expected-version` | O evento do agregado na versão `expected + 1` tem o mesmo message id | O log inteiro |
-| Sem `x-expected-version` | Um índice persistente de message ids | `x-idempotency-window-ms` (padrão 1 hora) |
+O mecanismo de detecção de reenvios depende de você usar ou não concorrência otimista (`x-expected-version`):
 
-Com `x-expected-version` é o mais robusto: a própria checagem de versão distingue o reenvio de um conflito de verdade, para sempre. Um message id diferente com a mesma versão desatualizada continua sendo um conflito.
+| Modo de publicação | Como o reenvio é detectado | Alcance da verificação |
+|---|---|---|
+| Com `x-expected-version` | Verifica se o evento do agregado na versão `expected + 1` tem o mesmo message ID | O log inteiro |
+| Sem `x-expected-version` | Consulta um índice persistente de message IDs | `x-idempotency-window-ms` (padrão: 1 hora) |
+
+Publicar com `x-expected-version` oferece a garantia mais forte: a própria verificação de versão distingue um reenvio legítimo de um conflito real durante toda a vida do log. Um message ID *diferente* enviado com a mesma versão desatualizada continua sendo recusado como conflito.
 
 ## A janela {#the-window}
 
-O índice de message ids é limpo por tempo, então o tamanho dele acompanha vazão × janela, não o tamanho do log. Defina a janela por exchange:
+Para publicações sem `x-expected-version`, o índice persistente de message IDs expira entradas por tempo, fazendo seu tamanho acompanhar `vazão × janela` em vez do tamanho total do log. Defina a janela por exchange na declaração:
 
 ```python
 ch.exchange_declare("orders", "direct", durable=True,
                     arguments={"x-idempotency-window-ms": 24 * 3600 * 1000})
 ```
 
-`0` a desliga. Na frente do índice há um cache em memória por exchange (`--idempotency-cache-capacity`, 100000 ids por padrão).
+Definir `x-idempotency-window-ms` como `0` desativa esse índice persistente. Na frente do índice, cada exchange mantém também um cache em memória (`--idempotency-cache-capacity`, com `100000` IDs por padrão) para manter as consultas rápidas.
 
 ## Um id, um evento {#one-id-one-event}
 
-Um message id identifica um evento. Reutilizá-lo no mesmo agregado para um evento *novo* (outro `x-expected-version`, ou sem versão depois da janela) é um bug do produtor, e o broker o recusa com um nack (`PRECONDITION_FAILED`, "x-message-id ... already used by version N of aggregate ..."). Só essa publicação falha; as outras do mesmo group commit são gravadas normalmente.
+Cada message ID identifica um único evento. Reutilizar o mesmo ID no mesmo agregado para um evento *novo* — seja com outro `x-expected-version`, seja sem versão após o vencimento da janela — é um bug do produtor. Quando detectado, o broker recusa a publicação com um `nack` (`PRECONDITION_FAILED`, `"x-message-id ... already used by version N of aggregate ..."`). Apenas essa publicação falha; as demais do mesmo group commit são gravadas normalmente.
 
-Por quanto tempo o broker consegue pegar uma reutilização depende do conector:
+O tempo durante o qual o broker detecta reutilizações indevidas varia conforme o conector de armazenamento:
 
-| Conector | Reutilização recusada |
+| Conector | Detecção de reutilização |
 |---|---|
-| PostgreSQL | Sempre (uma constraint `UNIQUE (exchange, aggregate_id, message_id)`) |
-| fs_log, embedded_kv, hybrid | Enquanto o id está no cache em memória ou, para publicações sem `x-expected-version`, na janela. Depois disso, é gravado como um evento novo |
+| PostgreSQL | Sempre aplicada, por meio de uma constraint `UNIQUE (exchange, aggregate_id, message_id)` |
+| `fs_log`, `embedded_kv`, `hybrid` | Detectada enquanto o ID estiver no cache em memória ou, para publicações sem `x-expected-version`, dentro da janela de idempotência; depois disso, o evento é gravado como novo |
 
-Use um id novo (um UUID) para cada evento novo, e o mesmo id só para reenviá-lo.
+Gere sempre um ID inédito (como um UUID) para cada novo evento e reutilize-o exclusivamente ao reenviar a mesma publicação.
 
 Próximo: [tipos de exchange e roteamento](routing.html).

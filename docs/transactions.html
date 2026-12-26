@@ -57,7 +57,8 @@
   <main class="content">
     <div class="crumb">Features</div>
     <article><h1 id="transactions">Transactions<a class="anchor" href="#transactions" title="Permanent link">#</a></h1>
-<p>The classic problem: you consume an event, do some work, publish the result and ack the input. Crash between the publish and the ack, and the input comes back: the result is published twice. Crash before the publish, and you need the input to come back. AMQP transactions solve it: the publishes and the acks of a channel are applied together, on <code>tx.commit</code>.</p>
+<p>Consider the classic consume-process-publish problem: your service reads an event, runs some business logic, publishes a resulting event, and acknowledges the input. If the process crashes between publishing and acking, the input is redelivered and the result gets published twice. If it crashes before publishing, the input <em>must</em> be redelivered so no work is lost.</p>
+<p>AMQP transactions solve this by applying all publishes and acks on a channel atomically when you call <code>tx.commit</code>:</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">tx_select</span><span class="p">()</span>
 <span class="k">for</span> <span class="n">method</span><span class="p">,</span> <span class="n">props</span><span class="p">,</span> <span class="n">body</span> <span class="ow">in</span> <span class="n">ch</span><span class="o">.</span><span class="n">consume</span><span class="p">(</span><span class="s2">&quot;orders.in&quot;</span><span class="p">,</span> <span class="n">inactivity_timeout</span><span class="o">=</span><span class="mi">1</span><span class="p">):</span>
     <span class="k">if</span> <span class="n">method</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
@@ -65,17 +66,18 @@
     <span class="n">ch</span><span class="o">.</span><span class="n">basic_publish</span><span class="p">(</span><span class="s2">&quot;invoices&quot;</span><span class="p">,</span> <span class="s2">&quot;created&quot;</span><span class="p">,</span> <span class="n">make_invoice</span><span class="p">(</span><span class="n">body</span><span class="p">),</span>
                      <span class="n">pika</span><span class="o">.</span><span class="n">BasicProperties</span><span class="p">(</span><span class="n">headers</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">:</span> <span class="n">props</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">]}))</span>
     <span class="n">ch</span><span class="o">.</span><span class="n">basic_ack</span><span class="p">(</span><span class="n">method</span><span class="o">.</span><span class="n">delivery_tag</span><span class="p">)</span>
-    <span class="n">ch</span><span class="o">.</span><span class="n">tx_commit</span><span class="p">()</span>          <span class="c1"># or ch.tx_rollback(): nothing published, the input stays pending</span>
+    <span class="n">ch</span><span class="o">.</span><span class="n">tx_commit</span><span class="p">()</span>          <span class="c1"># or ch.tx_rollback(): nothing is published, and the input stays pending</span>
 </code></pre></div>
 
 <p>Consume → process → publish, <strong>exactly once</strong>.</p>
 <h2 id="what-commit-does">What commit does<a class="anchor" href="#what-commit-does" title="Permanent link">#</a></h2>
+<p>When <code>tx.commit</code> runs, GuaraMQ executes a six-step protocol to guarantee atomicity even across crashes:</p>
 <ol>
-<li>Checks that every acked delivery is still yours (its lock has not expired).</li>
-<li>Gives each publish a message id, if it has none.</li>
-<li>Writes an <em>intent</em> (the publishes plus the identity of the acked deliveries) to an internal log, <code>amq.gmq.tx</code>.</li>
-<li>Applies the publishes and waits for them to be durable.</li>
-<li>Only then applies the acks.</li>
+<li>Verifies that every acked delivery still belongs to this consumer (its lock has not expired).</li>
+<li>Assigns a message ID to every publish that does not already have one, enabling safe deduplication during recovery.</li>
+<li>Writes an <em>intent</em>—containing the publishes and the identity of the acked deliveries—to an internal log, <code>amq.gmq.tx</code>.</li>
+<li>Applies the publishes and waits until they are durably persisted.</li>
+<li>Only after the publishes are durable, applies the acks.</li>
 <li>Marks the intent as done.</li>
 </ol>
 <h2 id="if-something-breaks">If something breaks<a class="anchor" href="#if-something-breaks" title="Permanent link">#</a></h2>
@@ -89,32 +91,32 @@
 <tbody>
 <tr>
 <td>Crash before step 3</td>
-<td>Nothing happened: the input is delivered again, nothing was published</td>
+<td>Nothing took effect: nothing was published, and the input is delivered again</td>
 </tr>
 <tr>
 <td>Crash after step 3</td>
-<td>The next start (or the next Raft leader) finishes the commit before accepting clients. Publishes are deduplicated, acks are idempotent</td>
+<td>On recovery, the next startup (or the next Raft leader) completes the commit before accepting clients. Publishes are deduplicated, and acks are idempotent</td>
 </tr>
 <tr>
 <td>A publish is refused (e.g. a version conflict)</td>
-<td>Acks are not applied: the input comes back. Never loss, at worst at-least-once</td>
+<td>Acks are not applied, so the input comes back. Data is never lost—at worst you fall back to at-least-once</td>
 </tr>
 <tr>
 <td>The input's lock expired (<code>x-ack-timeout-ms</code>)</td>
-<td>The commit fails (the channel closes with 406) and nothing is published</td>
+<td>The commit fails (the channel closes with <code>406</code>) and nothing is published</td>
 </tr>
 <tr>
 <td><code>tx_rollback()</code></td>
-<td>Buffered publishes are dropped, acked deliveries are unacked again</td>
+<td>Buffered publishes are discarded, and acked deliveries return to the unacked state</td>
 </tr>
 </tbody>
 </table>
 <h2 id="rules">Rules<a class="anchor" href="#rules" title="Permanent link">#</a></h2>
 <ul>
-<li><code>tx.select</code> and <code>confirm.select</code> cannot be used on the same channel (as in AMQP).</li>
-<li>Nacks and rejects inside a transaction are applied after the commit.</li>
-<li>In <a href="multi-raft.html">Multi-Raft</a>, every exchange and queue of a transaction must be in the same group (same hash tag).</li>
-<li>Visibility is per exchange: another consumer may see the first publish of a commit a moment before the second one.</li>
+<li><code>tx.select</code> and <code>confirm.select</code> cannot be used on the same channel (standard AMQP behavior).</li>
+<li>Nacks and rejects issued inside a transaction are applied after the commit.</li>
+<li>In <a href="multi-raft.html">Multi-Raft</a>, every exchange and queue participating in a transaction must reside in the same Raft group (share the same hash tag).</li>
+<li>Visibility is per exchange: another consumer may observe the first publish of a commit a brief moment before the second one appears.</li>
 </ul>
 <p>Next: <a href="amqp091.html">AMQP 0-9-1 (Pika)</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/transactions.md">Edit this page on GitHub</a></div>

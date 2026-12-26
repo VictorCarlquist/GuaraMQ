@@ -57,10 +57,12 @@
   <main class="content">
     <div class="crumb">Operations</div>
     <article><h1 id="log-integrity">Log integrity<a class="anchor" href="#log-integrity" title="Permanent link">#</a></h1>
-<p>Disks fail, files get deleted by mistake, an S3 bucket loses an object. GuaraMQ does not pretend it did not happen, and it does not refuse to start either: it tells you what is missing and keeps serving what it can.</p>
+<p>Disks fail, files get deleted by mistake, and even S3 buckets can lose an object. Instead of silently ignoring missing data — or refusing to boot the entire broker — GuaraMQ pinpoints exactly what is missing, protects version integrity where needed, and keeps serving everything that remains intact.</p>
 <h2 id="segment-summaries">Segment summaries<a class="anchor" href="#segment-summaries" title="Permanent link">#</a></h2>
-<p>Every closed segment of <code>fs_log</code> gets a small summary file, <code>{base}.sum</code>: offsets, number of events, time range and, per aggregate, the first and last version. Summaries live on local disk and on S3 next to their segment. Boot and index rebuilds read only the summaries, so a huge log on S3 is never downloaded just to start.</p>
+<p>Every closed segment in <code>fs_log</code> gets a compact summary file named <code>{base}.sum</code>. It records the offset range, event count, time span, and the first and last version of every aggregate contained in that segment.</p>
+<p>Summaries live both on local disk and on S3 alongside their segments. Because startup and index rebuilds only need to read summaries, a broker with a large tiered history on S3 never has to download old segments just to boot.</p>
 <h2 id="what-happens-when-something-is-missing">What happens when something is missing<a class="anchor" href="#what-happens-when-something-is-missing" title="Permanent link">#</a></h2>
+<p>When GuaraMQ starts up and detects missing or corrupted files, its behavior depends on which metadata is still intact:</p>
 <table>
 <thead>
 <tr>
@@ -71,36 +73,41 @@
 <tbody>
 <tr>
 <td>Summary missing or corrupt</td>
-<td>Regenerated in the background (from S3 or from the segment)</td>
+<td>Regenerated in the background from S3 or from the local segment</td>
 </tr>
 <tr>
 <td>Local copy of an S3 segment lost</td>
-<td>Recreated from the S3 object</td>
+<td>Recreated automatically from the S3 object</td>
 </tr>
 <tr>
 <td>Segment lost, summary present</td>
-<td><code>degraded</code>: versions are preserved by the summary, writes continue; reads in the hole answer <code>DATA_LOSS</code></td>
-</tr>
-<tr>
-<td>Object missing from the bucket</td>
-<td>Found when the segment is read: <code>degraded</code>, with <code>object_missing</code> in the report; its events are skipped, the rest is delivered</td>
+<td><code>degraded</code>: aggregate versions remain protected by the summary and writes continue; reads inside the gap return <code>DATA_LOSS</code></td>
 </tr>
 <tr>
 <td>Segment and summary lost</td>
-<td><code>degraded</code> if the aggregate index covers the hole; otherwise <code>writes_blocked</code> until an operator decides</td>
+<td><code>degraded</code> if the aggregate index covers the gap; otherwise <code>writes_blocked</code> until an operator decides</td>
+</tr>
+<tr>
+<td>Object missing from the bucket</td>
+<td>Detected when the segment is read: <code>degraded</code>, with <code>object_missing</code> in the report; its events are skipped and the rest is delivered</td>
 </tr>
 </tbody>
 </table>
-<p><code>writes_blocked</code> exists because without the versions of the missing events, the broker cannot guarantee it will not reuse a version. It stops instead of guessing.</p>
+<p>The <code>writes_blocked</code> state exists to guarantee per-aggregate version monotonicity: without knowing the versions of the missing events, the broker cannot guarantee that a new publish won't reuse an earlier version. Rather than guessing, it pauses writes to that exchange until an operator intervenes.</p>
 <h2 id="checking-and-deciding">Checking and deciding<a class="anchor" href="#checking-and-deciding" title="Permanent link">#</a></h2>
+<p>Use the admin API to inspect an exchange's storage integrity and, after reviewing the impact, explicitly acknowledge the lost range:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span>localhost:8080/admin/exchanges/orders/storage
 curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:8080/admin/exchanges/orders/storage/accept-loss
 </code></pre></div>
 
-<p>The first shows the state and the lost ranges. The second is the operator saying "I know, move on": reads skip the range and writes are unblocked. The state is saved in <code>lost_ranges.json</code> and survives restarts. Queues positioned in a hole skip the missing events with an error in the log, so they do not block boot or the rest of the delivery.</p>
+<ul>
+<li><code>GET /admin/exchanges/orders/storage</code> reports the exchange's current state and lists any lost offset ranges.</li>
+<li><code>POST /admin/exchanges/orders/storage/accept-loss</code> tells the broker that you acknowledge the gap and want to proceed: reads skip over the missing range and writes are unblocked.</li>
+</ul>
+<p>This decision is persisted in <code>lost_ranges.json</code> and survives restarts. Any queue positioned inside a gap logs an error and skips past the missing events so it neither blocks startup nor stalls delivery for the rest of the log.</p>
 <h2 id="in-a-cluster">In a cluster<a class="anchor" href="#in-a-cluster" title="Permanent link">#</a></h2>
-<p>A replica with a hole does not need any of this: it asks to be removed, wipes its copy and comes back with a fresh snapshot from the others (see <a href="membership.html">Membership and resync</a>). An object missing from S3 does not start this: with a wrong bucket in the configuration, every replica would wipe itself.</p>
-<p>Metrics: <code>broker_exchange_lost_ranges</code>, <code>broker_exchange_writes_blocked</code>, <code>broker_exchange_summaries_pending</code>.</p></article>
+<p>In a Raft or Multi-Raft cluster, a replica with a gap in its log does not need manual intervention: it requests removal from the group, wipes its damaged local copy, and rejoins with a fresh snapshot from the healthy peers (see <a href="membership.html">Membership and resync</a>). An object missing from S3 does not trigger this: with a wrong bucket in the configuration, every replica would wipe itself.</p>
+<p>You can monitor storage integrity in Prometheus via <code>broker_exchange_lost_ranges</code>, <code>broker_exchange_writes_blocked</code>, and <code>broker_exchange_summaries_pending</code>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/integrity.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="backup.html"><span>Previous</span>Backup and restore</a><a class="next" href="kubernetes.html"><span>Next</span>Kubernetes</a></nav>
   </main>

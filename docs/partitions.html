@@ -57,28 +57,29 @@
   <main class="content">
     <div class="crumb">Features</div>
     <article><h1 id="partitions">Partitions<a class="anchor" href="#partitions" title="Permanent link">#</a></h1>
-<p>One exchange has one writer, its log. That is what makes versions contiguous and ordering simple, and it is fast (group commit), but at some point a single log is the bottleneck. Partitions split it.</p>
+<p>By default, every exchange is backed by a single log with a single writer. That design keeps aggregate versions contiguous and ordering straightforward, and group commit makes a single writer very fast—but eventually, one log becomes a throughput bottleneck. Partitions solve this by splitting an exchange across multiple parallel logs.</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">exchange_declare</span><span class="p">(</span><span class="s2">&quot;orders&quot;</span><span class="p">,</span> <span class="s2">&quot;direct&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">arguments</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-partitions&quot;</span><span class="p">:</span> <span class="mi">8</span><span class="p">})</span>
 </code></pre></div>
 
-<p>Now <code>orders</code> is a logical exchange backed by 8 physical logs (<code>orders~p0</code> ... <code>orders~p7</code>), each with its own writer. Clients only see <code>orders</code>: you publish to it, bind to it, consume from queues bound to it. Nothing changes in your code.</p>
+<p>With this declaration, <code>orders</code> becomes a logical exchange backed by 8 physical logs (<code>orders~p0</code> through <code>orders~p7</code>), each with its own independent writer. Your application code only ever interacts with <code>orders</code>—you publish to it, bind queues to it, and consume from those queues without changing anything else.</p>
 <h2 id="how-events-are-split">How events are split<a class="anchor" href="#how-events-are-split" title="Permanent link">#</a></h2>
-<p>By a stable hash of the <code>x-aggregate-id</code>. An aggregate always lands on the same partition, so its ordering and its version control stay exactly the same. Events without an aggregate are spread by message id, or round robin when they have none.</p>
+<p>GuaraMQ routes each event to a partition using a stable hash of its <code>x-aggregate-id</code>. Because every event for a given aggregate always lands on the same partition, per-aggregate ordering and optimistic version control behave identically to an unpartitioned exchange.</p>
+<p>Events without an <code>x-aggregate-id</code> are distributed by hashing their message ID, or spread round-robin when no message ID is present.</p>
 <h2 id="what-changes">What changes<a class="anchor" href="#what-changes" title="Permanent link">#</a></h2>
 <ul>
-<li>Offsets are per partition: <code>x-global-offset</code> is the position inside that partition's log.</li>
-<li><a href="streams.html">Stream consumer groups</a> split partitions among their members, like Kafka.</li>
-<li>The <a href="console.html">web console</a> shows each partition separately.</li>
+<li><strong>Per-partition offsets:</strong> <code>x-global-offset</code> represents the event's position within its partition's log, rather than across the entire exchange.</li>
+<li><strong>Parallel stream consumption:</strong> <a href="streams.html">Stream consumer groups</a> distribute partitions among their members, just like Kafka.</li>
+<li><strong>Observability:</strong> The <a href="console.html">web console</a> displays metrics and log state for each partition individually.</li>
 </ul>
 <h2 id="rules">Rules<a class="anchor" href="#rules" title="Permanent link">#</a></h2>
 <ul>
-<li><code>x-partitions</code> is set at declare time (1 to 256) and does not change later.</li>
-<li>Partition names (<code>orders~p3</code>) are internal: deleting, configuring or binding them directly is refused. Always use the logical name.</li>
-<li>Retention, compression and storage options apply to every partition.</li>
+<li><code>x-partitions</code> is set at declaration time (between 1 and 256) and cannot be changed afterward.</li>
+<li>Physical partition names (such as <code>orders~p3</code>) are internal: attempting to delete, configure, or bind them directly is rejected. Always target the logical exchange name.</li>
+<li>Retention, compression, and storage settings apply uniformly to every partition.</li>
 </ul>
 <div class="admonition tip">
 <p class="admonition-title">Tip</p>
-<p>Partitions scale writes inside one node or one Raft group. To spread work across nodes, see <a href="multi-raft.html">Multi-Raft</a>.</p>
+<p>Partitions scale write throughput within a single node or a single Raft group. To spread work across multiple nodes, see <a href="multi-raft.html">Multi-Raft</a>.</p>
 </div>
 <p>Next: <a href="retention.html">retention</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/partitions.md">Edit this page on GitHub</a></div>

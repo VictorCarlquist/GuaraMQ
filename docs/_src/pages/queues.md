@@ -1,14 +1,14 @@
 # Queues and aggregates
 
-A queue in GuaraMQ is a set of pointers into exchange logs. It does not store payloads: when it is time to deliver, the event is read from the log. A message routed to 10 queues takes up space once.
+In GuaraMQ, a queue is a collection of lightweight pointers into exchange logs rather than a copy of the data. Queues never duplicate payloads: when it is time to deliver a message, the broker reads the event directly from the exchange log. An event routed to 10 queues is stored on disk only once.
 
 ## One sub-queue per aggregate
 
-Inside a queue, events are grouped by `x-aggregate-id`. Each aggregate gets its own little sub-queue, and the rule is simple:
+Inside a queue, events are grouped by `x-aggregate-id`. Each aggregate gets its own logical sub-queue, governed by one simple rule:
 
-> only the head of each sub-queue can be in flight.
+> Only the head of each sub-queue can be in flight at a time.
 
-So the next event of `order-42` is delivered only after the previous one is acked. Meanwhile `order-43`, `order-44` and everyone else keep flowing to any free consumer. You get ordering where it matters (inside an aggregate) and parallelism everywhere else.
+That means the next event for `order-42` is delivered only after the previous one is acknowledged. Meanwhile, `order-43`, `order-44`, and every other aggregate continue flowing in parallel to any available consumer. You get strict ordering where it matters (within an aggregate) and full parallelism everywhere else.
 
 ```
 billing queue
@@ -17,73 +17,77 @@ billing queue
 └── order-44: [v8 in flight] → v9
 ```
 
-`basic.qos(prefetch_count=N)` limits how many **aggregates** a consumer has in flight at the same time.
+With `basic.qos(prefetch_count=N)`, you limit how many **aggregates** a single consumer can have in flight simultaneously.
 
 ## Dispatch modes
 
-Set with the queue argument `x-dispatch-mode`:
+Control how aggregates are assigned to consumers using the `x-dispatch-mode` queue argument:
 
 | Mode | Behavior |
 |---|---|
-| `dynamic` (default) | The next event of an aggregate goes to any free consumer |
-| `sticky` | Each aggregate keeps the same consumer (consistent hashing), good for local caches |
+| `dynamic` (default) | The next event of an aggregate can be delivered to any free consumer |
+| `sticky` | Each aggregate stays pinned to the same consumer via consistent hashing, which is ideal for warm local caches |
 
 ## Events without an aggregate
 
-Not everything has an aggregate. Declare the exchange with `x-require-aggregate-id: false` and events without the header go through a lock-free lane: plain competing consumers, no ordering, no waiting.
+Not every workload needs per-aggregate ordering. Declare an exchange with `x-require-aggregate-id: false`, and any event published without an `x-aggregate-id` header flows through a lock-free lane: standard competing consumers, with no ordering constraints and no waiting.
 
 ```python
 ch.exchange_declare("notifications", "fanout", durable=True,
                     arguments={"x-require-aggregate-id": False})
 ```
 
-Events that do have an `x-aggregate-id` on that exchange still get per-aggregate ordering.
+Events on that same exchange that *do* include `x-aggregate-id` still receive strict per-aggregate ordering.
 
 ## Replaying history
 
-A new queue normally starts with the events published after the bind. To get history, bind with `x-replay-from`:
+By default, a newly bound queue receives only events published after the binding is created. To catch up on historical events, bind the queue with `x-replay-from`:
 
 ```python
 ch.queue_bind("audit", "orders", "order.paid", arguments={"x-replay-from": 1})
 ```
 
-The queue gets every matching event from offset 1 on, in order, and then keeps up with new ones. Replays read the log in the background, in the historical read lane: at most `--io-historical-reads` historical reads run at once on the broker, however many queues replay, so publishing and live deliveries keep their pace (see [Writes, live reads and history](storage.html#writes-live-reads-and-history)). `--replay-io-limit-mbps` also caps their bytes per second.
+The queue receives every matching event starting from offset 1, in order, and then seamlessly transitions to live events.
 
-Many replays at once share that lane, first come, first served: each one goes slower, and none of them slows the write path. Watch `broker_storage_reads_waiting{lane="historical"}` to see them queue.
+Replays read from the log in the background on the dedicated historical read lane: at most `--io-historical-reads` historical reads execute concurrently across the broker regardless of how many queues are replaying, so publishing and live deliveries keep their pace (see [Writes, live reads and history](storage.html#writes-live-reads-and-history)). You can also cap replay bandwidth with `--replay-io-limit-mbps`.
 
-On a queue that already consumed part of that history, the replay delivers it again: a queue does not remember every event it acknowledged, only what it still has pending. The replay keeps its own progress, so a restart or a change of leader in the middle of it resumes where it was.
+When multiple replays run at once, they share the historical lane on a first-come, first-served basis: each individual replay runs slower, while the write path stays unaffected. Watch `broker_storage_reads_waiting{lane="historical"}` to monitor queued historical reads.
+
+Note that replaying into a queue that has already consumed part of that history will redeliver those events: a queue tracks only what is still pending, not a full history of previously acknowledged events. The replay keeps its own progress, so after a restart or a change of leader it resumes where it was.
 
 ## Memory
 
-The payloads stay in the log. A queue keeps a pointer in RAM for each pending event, a few hundred bytes each, but only up to `--queue-resident-limit` pointers (100000 by default):
+Because payloads remain in the exchange log, a queue only keeps a pointer in RAM for each pending event — a few hundred bytes per message — and even those pointers are bounded by `--queue-resident-limit` (default `100000` pointers per queue):
 
-- Past the limit, the rest of the backlog stays in the log. The queue only remembers where it starts.
-- As consumers drain the queue below half the limit, it reads the next part back from the log, through its bindings.
-- Order per aggregate is the same as without the limit, and so are restarts: a restart loads at most the limit and counts the rest.
-- `queue.purge` covers the part in the log too, and answers once it is all acknowledged.
-- `broker_queue_messages_ready` counts the whole backlog; `broker_queue_paged_out` counts the part still in the log. While part of the backlog is in the log, `broker_queue_active_aggregates` counts each of those events as a possible aggregate, so autoscaling sees the backlog.
+- Beyond that limit, the rest of the backlog stays in the log, and the queue only records where the paged-out portion begins.
+- As consumers drain the queue below half the limit, the broker reads the next slice back from the log through the queue's bindings.
+- Per-aggregate ordering and restart behavior remain identical: on restart, the queue loads at most `--queue-resident-limit` pointers into RAM and counts the remainder.
+- `queue.purge` clears the paged-out portion in the log as well and replies once everything has been acknowledged.
+- `broker_queue_messages_ready` reports the entire backlog, while `broker_queue_paged_out` tracks the portion still sitting in the log. While part of the backlog is paged out, `broker_queue_active_aggregates` conservatively counts each paged-out event as a potential aggregate so autoscalers still see the pending work.
 
-`0` removes the limit: every pending pointer stays in RAM. Acknowledged events cost nothing once the queue moves past them, however many aggregates it has consumed.
+Setting `--queue-resident-limit` to `0` disables the cap so every pending pointer stays in RAM. Once a queue moves past an acknowledged event, it consumes zero memory, no matter how many aggregates the queue has processed over its lifetime.
 
-The limit is per queue, so many queues with large backlogs still add up. As a last line of defense, publishes are refused while the broker's memory (anonymous RSS: heap, not file pages) is above `--memory-high-watermark`:
+Because the resident limit is per queue, many queues holding large backlogs can still add up. As a last line of defense against out-of-memory crashes, the broker refuses new publishes whenever its anonymous RSS memory (heap usage, excluding OS file page cache) exceeds `--memory-high-watermark`:
 
-- By default the watermark is 80% of the container's cgroup memory limit. Without a limit it is off; set it in bytes, or `0` to turn it off.
-- Refused publishes get `MEMORY_HIGH`: a `basic.nack` with confirms, a channel close (406) without them, and `amqp:resource-limit-exceeded` on AMQP 1.0.
-- Consumers keep being served. Once they drain the queues and memory falls below 90% of the watermark, publishes are accepted again.
+- By default, the watermark is set to 80% of the container's cgroup memory limit. Outside a memory-limited container it is off; pass a value in bytes to configure it explicitly, or `0` to disable it.
+- Refused publishes fail with `MEMORY_HIGH`: a `basic.nack` when publisher confirms are enabled, a channel close (`406`) when confirms are off, and `amqp:resource-limit-exceeded` on AMQP 1.0.
+- Consumers continue to be served normally. Once consumers drain the queues and memory drops below 90% of the watermark, publishes are accepted again.
 
-Watch `broker_memory_anon_rss_bytes` and alert on `broker_memory_circuit_breaker_tripped` (see [Monitoring](monitoring.html)).
+Monitor `broker_memory_anon_rss_bytes` and alert on `broker_memory_circuit_breaker_tripped` (see [Monitoring](monitoring.html)).
 
 ## Queue arguments
 
+Configure queue behavior with these arguments on `queue.declare`:
+
 | Argument | Default | What it does |
 |---|---|---|
-| `x-max-retries` | 5 | Deliveries before the event goes to the dead letters |
-| `x-ack-timeout-ms` | 30000 | How long a consumer can hold an event before it is redelivered |
-| `x-dispatch-mode` | `dynamic` | `dynamic` or `sticky` |
-| `x-dead-letter-exchange` | — | Where dead events are copied (see [Dead letters](dead-letters.html)) |
-| `x-dead-letter-routing-key` | original key | Routing key of the copy |
-| `x-dlq-policy` | `cascade-aggregate` | `cascade-aggregate` or `message-only` |
+| `x-max-retries` | `5` | Number of delivery attempts before an event is sent to the dead-letter queue |
+| `x-ack-timeout-ms` | `30000` | How long a consumer can hold an unacknowledged event before it is redelivered |
+| `x-dispatch-mode` | `dynamic` | Consumer assignment strategy: `dynamic` or `sticky` |
+| `x-dead-letter-exchange` | — | Optional exchange where copies of dead-lettered events are published (see [Dead letters](dead-letters.html)) |
+| `x-dead-letter-routing-key` | original key | Routing key used for dead-lettered copies |
+| `x-dlq-policy` | `cascade-aggregate` | Failure isolation strategy: `cascade-aggregate` or `message-only` |
 
-Queues survive restarts when they are durable; exclusive and non-durable queues do not (same as RabbitMQ).
+Durable queues survive broker restarts; exclusive and non-durable queues do not (matching RabbitMQ semantics).
 
 Next: [delivery and acknowledgements](delivery.html).

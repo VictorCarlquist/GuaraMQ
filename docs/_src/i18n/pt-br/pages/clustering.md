@@ -1,33 +1,35 @@
-<!-- source: 662cdb4ea1ab -->
-# Visão geral do cluster {#clustering-overview}
+<!-- source: e3e62bdb9b2a -->
+# Visão geral de clustering {#clustering-overview}
 
-Um nó é ótimo até deixar de ser. O GuaraMQ tem três jeitos de rodar em cluster, e em todos eles uma escrita só é confirmada depois de estar durável no lado replicado.
+Um único nó do GuaraMQ é simples e rápido de operar, mas cargas de produção acabam precisando de alta disponibilidade ou de mais vazão de escrita do que uma única máquina consegue entregar. O GuaraMQ oferece três modos de cluster, e em todos eles vale a mesma garantia fundamental: uma escrita só é confirmada ao cliente depois de estar durável no lado replicado.
 
 | Modo | Replicação | Eleição de líder | Uso típico |
 |---|---|---|---|
-| Nó único (`fs_log`, `embedded_kv`, `hybrid`) | Nenhuma (fsync local) | — | Desenvolvimento, edge, um único host |
-| Lease no PostgreSQL (`--storage-backend postgres`) | O seu PostgreSQL HA | Um lease com época de fencing | Times que já rodam PostgreSQL HA |
-| [Raft](raft.html) (`--storage-backend raft`) | Raft sobre armazenamento local | Pre-Vote, timeouts aleatórios | 3 a 5 nós, sem banco externo |
-| [Multi-Raft](multi-raft.html) (`--raft-groups N`) | N grupos Raft numa porta | Por grupo, líderes balanceados | 3 a 5 nós, escritas espalhadas entre os nós |
+| Nó único (`fs_log`, `embedded_kv`, `hybrid`) | Nenhuma (`fsync` local) | — | Desenvolvimento, edge, host único |
+| Lease com PostgreSQL (`--storage-backend postgres`) | Seu PostgreSQL em HA | Lease com época de fencing | Times que já operam PostgreSQL em HA |
+| [Raft](raft.html) (`--storage-backend raft`) | Raft sobre armazenamento local | Pre-Vote e timeouts aleatórios | 3 a 5 nós, sem banco externo |
+| [Multi-Raft](multi-raft.html) (`--raft-groups N`) | N grupos Raft na mesma porta | Por grupo, com líderes balanceados | 3 a 5 nós, escritas distribuídas entre os nós |
 
-## O que é igual em todos {#things-that-are-the-same-everywhere}
+## Garantias comuns a todos os modos {#things-that-are-the-same-everywhere}
 
-- **Um líder roda os atores.** Em cada grupo, o líder é dono das exchanges e das filas. Os outros nós encaminham os clientes para ele, então você pode se conectar a qualquer nó.
-- **As escritas são confirmadas depois da replicação.** Uma confirmação significa gravado pelo PostgreSQL ou pelo quórum do Raft.
-- **Líderes zumbis não conseguem escrever.** Um nó que não consegue provar que é o líder é isolado (fencing): ele para de atender e recusa toda escrita. As entregas trazem `x-lock-epoch`, derivado do termo do líder, então os acks dos consumidores de um líder antigo são ignorados.
-- **Os consumidores seguem o líder.** Quando a liderança muda, os consumidores são cancelados no líder antigo e se inscrevem de novo no novo.
+Mesmo mudando o mecanismo de armazenamento e consenso entre um modo e outro, o comportamento percebido pelos clientes permanece o mesmo:
 
-## Modo lease no PostgreSQL {#postgresql-lease-mode}
+- **Um único líder executa os atores.** Em cada grupo, um líder é responsável pelas exchanges e filas. Os outros nós encaminham o tráfego dos clientes automaticamente para ele, permitindo que a aplicação se conecte a qualquer nó do cluster.
+- **Escritas só são confirmadas após a replicação.** Uma confirmação de publicação (confirm) significa que a escrita foi efetivada pelo PostgreSQL ou pelo quórum do Raft — nunca apenas aceita na memória de um único nó.
+- **Líderes zumbis não conseguem escrever.** Se um nó não consegue mais provar que ainda detém a liderança, ele sofre fencing: para de atender requisições e recusa qualquer escrita. Além disso, as entregas carregam o cabeçalho `x-lock-epoch`, derivado do termo do líder, garantindo que acks vindos de consumidores ligados a um líder antigo sejam ignorados.
+- **Consumidores acompanham as mudanças de liderança.** Quando a liderança muda de nó, os consumidores são cancelados no líder antigo e se reinscrevem automaticamente no novo líder.
+
+## Modo lease com PostgreSQL {#postgresql-lease-mode}
+
+No modo lease com PostgreSQL, `N` brokers sem estado compartilham a mesma instância (ou cluster) do PostgreSQL. Um broker mantém o lease ativo e executa os atores, enquanto os demais fazem proxy do tráfego dos clientes para ele e assumem automaticamente caso o lease expire (`--lease-ttl-ms`, padrão de 10 s). Toda a replicação e durabilidade ficam a cargo do PostgreSQL.
 
 ```bash
 guaramq --storage-backend postgres --postgres-url postgres://... \
         --node-id broker-1 --advertise-amqp 10.0.0.1:5672 --advertise-admin 10.0.0.1:8080
 ```
 
-N brokers sem estado compartilham um PostgreSQL. Um segura o lease e roda os atores; os outros fazem proxy para ele e assumem quando o lease expira (`--lease-ttl-ms`, 10 s). Replicação e durabilidade são trabalho do PostgreSQL.
+## Qual modo escolher? {#which-one}
 
-## Qual escolher? {#which-one}
-
-- Já tem um PostgreSQL HA em que confia? O modo lease é o que tem menos peças móveis.
-- Não quer nenhuma dependência externa? [Raft](raft.html).
-- Um único líder Raft é o seu gargalo? O [Multi-Raft](multi-raft.html) espalha os líderes entre os nós.
+- **Já opera um PostgreSQL em HA no qual confia?** O modo lease oferece failover com a menor quantidade de componentes extras.
+- **Prefere não depender de nenhum banco externo?** Use o [Raft](raft.html) para ter consenso nativo sobre disco local.
+- **Um único líder Raft virou gargalo de escrita?** Use o [Multi-Raft](multi-raft.html) para particionar os dados em vários grupos e distribuir os líderes entre os nós.

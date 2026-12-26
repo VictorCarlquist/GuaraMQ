@@ -57,18 +57,18 @@
   <main class="content">
     <div class="crumb">Operations</div>
     <article><h1 id="kubernetes">Kubernetes<a class="anchor" href="#kubernetes" title="Permanent link">#</a></h1>
-<p>The repository has example manifests in <a href="https://github.com/VictorCarlquist/GuaraMQ/tree/main/deploy/kubernetes"><code>deploy/kubernetes</code></a>:</p>
+<p>The repository includes ready-to-adapt manifests in <a href="https://github.com/VictorCarlquist/GuaraMQ/tree/main/deploy/kubernetes"><code>deploy/kubernetes</code></a> covering single-node, PostgreSQL HA, consumer, and KEDA setups:</p>
 <table>
 <thead>
 <tr>
 <th>File</th>
-<th>What</th>
+<th>Purpose</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>guaramq-single-node.yaml</code></td>
-<td>One broker with a persistent volume</td>
+<td>Single broker backed by a persistent volume</td>
 </tr>
 <tr>
 <td><code>guaramq-postgres-ha.yaml</code></td>
@@ -76,25 +76,25 @@
 </tr>
 <tr>
 <td><code>consumer-deployment.yaml</code></td>
-<td>A consumer deployment</td>
+<td>Example consumer deployment</td>
 </tr>
 <tr>
 <td><code>keda-scaledobject.yaml</code></td>
-<td>Autoscaling consumers by active aggregates</td>
+<td>Autoscaling consumers based on active aggregates</td>
 </tr>
 </tbody>
 </table>
-<p>Credentials come from a Kubernetes <code>Secret</code> (named <code>guaramq</code> in the examples), never from the manifest itself.</p>
+<p>Store credentials in a Kubernetes <code>Secret</code> (named <code>guaramq</code> in the example manifests) rather than hardcoding them in workload manifests.</p>
 <h2 id="things-to-get-right">Things to get right<a class="anchor" href="#things-to-get-right" title="Permanent link">#</a></h2>
 <ul>
-<li><strong>File descriptors</strong>: each exchange keeps segment files open. The broker raises its soft <code>RLIMIT_NOFILE</code> to the hard limit of the container runtime and logs it at start (<code>file descriptor limit</code>); if it warns, raise the hard limit in the runtime (containerd/CRI-O config), since the image has no shell to run <code>ulimit</code>.</li>
-<li><strong>Image</strong>: pin a version (<code>ghcr.io/victorcarlquist/guaramq:0.3.1</code>), never <code>latest</code>. It runs as uid 65532; set <code>fsGroup: 65532</code> so it can write to the volume (see <a href="releases.html">Releases and upgrades</a>).</li>
-<li><strong>Graceful shutdown</strong>: on <code>SIGTERM</code> the broker stops cleanly. Everything confirmed is already on disk, so a kill is safe too, just slower to recover.</li>
-<li><strong>Exit code 75</strong>: in cluster modes a node that loses leadership in a way it cannot recover from, or that needs a resync, exits with 75 on purpose. Let Kubernetes restart it (<code>restartPolicy: Always</code>).</li>
-<li><strong>Probes</strong>: <code>GET /health</code> on the admin port, no login needed.</li>
-<li><strong>Scale consumers on active aggregates</strong>: see <a href="monitoring.html">Monitoring and autoscaling</a>.</li>
+<li><strong>File descriptors</strong>: Each exchange keeps segment files open. On startup, the broker raises its soft <code>RLIMIT_NOFILE</code> up to the container runtime's hard limit and logs the effective value (<code>file descriptor limit</code>). If the broker logs a warning, raise the hard limit in your container runtime configuration (<code>containerd</code> or <code>CRI-O</code>)—the container image is distroless and has no shell to run <code>ulimit</code>.</li>
+<li><strong>Image and permissions</strong>: Always pin a specific release tag (such as <code>ghcr.io/victorcarlquist/guaramq:0.3.1</code>)—never <code>latest</code>. The container runs as UID <code>65532</code>, so set <code>fsGroup: 65532</code> in the pod <code>securityContext</code> to ensure the broker can write to its mounted volume (see <a href="releases.html">Releases and upgrades</a>).</li>
+<li><strong>Graceful shutdown</strong>: When sent <code>SIGTERM</code>, the broker stops cleanly. Because every acknowledged event is already persisted to disk, an abrupt kill is also safe—it simply takes longer to recover on the next start.</li>
+<li><strong>Exit code 75</strong>: In cluster modes, a node that loses leadership in a way it cannot recover from, or that requires a resync, intentionally exits with code <code>75</code>. Keep <code>restartPolicy: Always</code> so Kubernetes restarts it automatically.</li>
+<li><strong>Probes</strong>: Use <code>GET /health</code> on the admin port for liveness probes; it requires no authentication.</li>
+<li><strong>Autoscaling consumers</strong>: Scale consumer replicas on active aggregates rather than raw message counts (see <a href="monitoring.html">Monitoring and autoscaling</a>).</li>
 </ul>
-<p>The image keeps data in <code>/data</code>. Use a StatefulSet with a <code>volumeClaimTemplate</code> so each node keeps its identity and its volume, and <code>fsGroup: 65532</code> so the volume is writable: see <a href="data.html">Data directory and volumes</a>.</p></article>
+<p>The container stores its data in <code>/data</code>. For stateful brokers, deploy a <code>StatefulSet</code> with a <code>volumeClaimTemplate</code> so each node keeps its stable identity and dedicated persistent volume, alongside <code>fsGroup: 65532</code> so the volume is writable (see <a href="data.html">Data directory and volumes</a>).</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/kubernetes.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="integrity.html"><span>Previous</span>Log integrity</a><a class="next" href="releases.html"><span>Next</span>Releases and upgrades</a></nav>
   </main>

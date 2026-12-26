@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Exchanges são logs | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/exchanges.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/exchanges.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/exchanges.html">
@@ -57,42 +57,44 @@
   <main class="content">
     <div class="crumb">Conceitos</div>
     <article><h1 id="exchanges-are-logs">Exchanges são logs<a class="anchor" href="#exchanges-are-logs" title="Permanent link">#</a></h1>
-<p>No RabbitMQ, uma exchange é um roteador: ela decide para onde uma mensagem vai e a esquece. No GuaraMQ, a exchange <strong>é dona dos dados</strong>. Toda exchange (direct, fanout, topic ou headers) tem um log append-only, e esse log é a fonte da verdade.</p>
-<h2 id="what-happens-on-publish">O que acontece numa publicação<a class="anchor" href="#what-happens-on-publish" title="Permanent link">#</a></h2>
+<p>No RabbitMQ, uma exchange é um roteador sem estado: ela decide para onde a mensagem deve ir e a descarta logo em seguida. No GuaraMQ, a exchange <strong>é dona dos dados</strong>. Toda exchange (<code>direct</code>, <code>fanout</code>, <code>topic</code> ou <code>headers</code>) possui um log <em>append-only</em>, e esse log é a fonte única da verdade para os eventos.</p>
+<h2 id="what-happens-on-publish">O que acontece em uma publicação<a class="anchor" href="#what-happens-on-publish" title="Permanent link">#</a></h2>
+<p>Quando um publicador envia um evento para uma exchange, o broker executa cinco etapas em sequência:</p>
 <ol>
-<li>A exchange compara o <code>x-expected-version</code> com a versão atual do agregado (se você enviou um).</li>
-<li>Ela confere se isto é um reenvio de algo já gravado (veja <a href="idempotency.html">Publicação idempotente</a>).</li>
-<li>Ela anexa o evento ao log, agrupando até 512 publicações por <code>fsync</code> (group commit).</li>
-<li>Ela roteia: as filas que combinam recebem um ponteiro para o evento, o offset dele no log.</li>
-<li>Só então o publicador recebe a confirmação.</li>
+<li>Se você informou <code>x-expected-version</code>, a exchange compara esse valor com a versão atual do agregado.</li>
+<li>Ela verifica se a publicação é um reenvio de um evento já gravado (veja <a href="idempotency.html">Publicação idempotente</a>).</li>
+<li>Ela anexa o evento ao log, agrupando até 512 publicações em um único <code>fsync</code> (<em>group commit</em>).</li>
+<li>Ela roteia o evento: cada fila correspondente ao roteamento recebe apenas um ponteiro leve — o offset do evento no log — sem copiar o payload.</li>
+<li>Somente então o publicador recebe a confirmação.</li>
 </ol>
-<p>Então, quando o seu <code>basic.publish</code> é confirmado, o evento está durável. Não "em memória, gravado depois". Em disco, ou confirmado pelo quórum do cluster.</p>
+<p>Com isso, quando o seu <code>basic.publish</code> é confirmado, o evento já está persistido com segurança — não apenas em memória aguardando flush posterior, mas gravado em disco ou confirmado pelo quórum do cluster.</p>
 <h2 id="declaring">Declarando<a class="anchor" href="#declaring" title="Permanent link">#</a></h2>
-<p>Toda exchange é durável. Como ela guarda os eventos para os quais as filas apontam, ela nunca é removida num restart nem quando o seu último binding desaparece: <code>durable=false</code> e <code>auto_delete=true</code> são aceitos (muitos clientes os enviam por padrão) e ignorados. Remova uma exchange com <code>exchange.delete</code>. Isso apaga os eventos dela, inclusive os que ainda estão pendentes em filas. Declarada de novo com o mesmo nome, ela é uma exchange nova: os offsets começam em 1 e é preciso fazer o bind das filas outra vez.</p>
-<p>Declarar uma exchange que já existe não faz nada quando ela combina, e falha com <code>PRECONDITION_FAILED</code> (406, "inequivalent ...") quando o tipo ou um argumento difere, por exemplo um <code>x-partitions</code> ou <code>x-storage-backend</code> diferente, ou faltando. Inteiros e booleanos são comparados pelo valor, qualquer que seja a codificação usada pelo cliente.</p>
-<p>Os argumentos que você pode mudar em tempo de execução com <code>PATCH /admin/exchanges/{x}/config</code> (codecs, <code>x-segment-max-bytes</code>, <code>x-retention-*</code>) são a exceção: uma redeclaração com outro valor mantém o atual e registra um aviso no log, então uma aplicação que redeclara as suas exchanges ao iniciar continua funcionando depois que um operador as ajustou. Para mudá-los, use o <code>PATCH</code>.</p>
+<p>Toda exchange no GuaraMQ é durável. Como ela armazena os eventos para os quais as filas apontam, nunca é removida em uma reinicialização nem quando seu último binding é excluído. Por compatibilidade com clientes AMQP que enviam essas flags por padrão, <code>durable=false</code> e <code>auto_delete=true</code> são aceitos e ignorados. Para remover uma exchange, use <code>exchange.delete</code> explicitamente. Isso também apaga os eventos dela, inclusive os que ainda estão pendentes em filas. Se você a declarar de novo com o mesmo nome, ela será uma exchange nova: os offsets começam em 1 e é preciso refazer o binding das filas.</p>
+<p>Redeclarações de uma exchange já existente não têm efeito (<em>no-op</em>) quando o tipo e os argumentos coincidem com a definição atual. Se o tipo ou algum argumento divergir — por exemplo, um <code>x-partitions</code> ou <code>x-storage-backend</code> diferente ou ausente —, o broker recusa a operação com <code>PRECONDITION_FAILED</code> (406, <code>"inequivalent ..."</code>). Inteiros e booleanos são comparados por valor, independentemente da codificação AMQP usada pelo cliente.</p>
+<p>Os argumentos alteráveis em tempo de execução via <code>PATCH /admin/exchanges/{x}/config</code> (codecs, <code>x-segment-max-bytes</code> e <code>x-retention-*</code>) são a única exceção: redeclarar a exchange com valores diferentes para esses parâmetros mantém a configuração ativa e registra um aviso nos logs. Assim, aplicações que redeclaram suas exchanges na inicialização continuam funcionando normalmente mesmo depois que um operador ajustou o armazenamento ou a retenção. Para alterar essas configurações, use o endpoint <code>PATCH</code>.</p>
 <h2 id="offsets">Offsets<a class="anchor" href="#offsets" title="Permanent link">#</a></h2>
-<p>Todo evento recebe um <code>global_offset</code>: 1, 2, 3, ... por exchange. Ele nunca muda e nunca é reutilizado, nem depois que a <a href="retention.html">retenção</a> apaga eventos antigos. As entregas o trazem no header <code>x-global-offset</code>, e você pode usá-lo para:</p>
+<p>Todo evento gravado em uma exchange recebe um <code>global_offset</code> crescente (<code>1, 2, 3, ...</code>), único dentro daquela exchange. Esse offset nunca muda e nunca é reutilizado, mesmo depois que a <a href="retention.html">retenção</a> remove eventos antigos. Toda entrega traz esse valor no header <code>x-global-offset</code>, permitindo que você:</p>
 <ul>
-<li>fazer replay do histórico numa fila nova: ligue com <code>x-replay-from: &lt;offset&gt;</code>;</li>
-<li>ler a exchange diretamente como um stream, a partir de qualquer offset ou momento (veja <a href="streams.html">Streams</a>);</li>
-<li>pular para um evento no <a href="console.html">console web</a>.</li>
+<li>faça replay do histórico em uma nova fila usando <code>x-replay-from: &lt;offset&gt;</code> no binding;</li>
+<li>leia a exchange diretamente como um stream a partir de qualquer offset ou instante no tempo (veja <a href="streams.html">Streams</a>);</li>
+<li>navegue diretamente até um evento específico no <a href="console.html">console web</a>.</li>
 </ul>
 <h2 id="versions">Versões<a class="anchor" href="#versions" title="Permanent link">#</a></h2>
-<p>Eventos com um <code>x-aggregate-id</code> recebem uma versão por agregado: 1, 2, 3, ... A exchange é a única escritora do seu log, então as versões são sempre contíguas. Publique com <code>x-expected-version: N</code> e o broker só aceita o evento se o agregado estiver na versão N agora (ele passa para N+1). É concorrência otimista, no estilo Event Sourcing, sem um banco de dados extra.</p>
+<p>Eventos que incluem <code>x-aggregate-id</code> também recebem uma versão sequencial por agregado (<code>1, 2, 3, ...</code>). Como a exchange é a única escritora do seu log, as versões são sempre contíguas, sem lacunas.</p>
+<p>Ao publicar com <code>x-expected-version: N</code>, o broker só aceita o evento se o agregado estiver exatamente na versão <code>N</code> naquele momento (avançando-o para <code>N+1</code>). Isso oferece controle de concorrência otimista no estilo Event Sourcing diretamente no broker, sem precisar de um banco de dados auxiliar:</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">basic_publish</span><span class="p">(</span><span class="s2">&quot;accounts&quot;</span><span class="p">,</span> <span class="s2">&quot;deposit&quot;</span><span class="p">,</span> <span class="n">body</span><span class="p">,</span>
     <span class="n">pika</span><span class="o">.</span><span class="n">BasicProperties</span><span class="p">(</span><span class="n">headers</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;x-aggregate-id&quot;</span><span class="p">:</span> <span class="s2">&quot;acc-7&quot;</span><span class="p">,</span> <span class="s2">&quot;x-expected-version&quot;</span><span class="p">:</span> <span class="mi">41</span><span class="p">}))</span>
 </code></pre></div>
 
-<p>Se outro escritor chegou à versão 42 antes, esta publicação é recusada. Leia o agregado de novo e tente outra vez.</p>
+<p>Se outro escritor já tiver gravado a versão 42 antes, esta publicação é recusada. Basta reler o estado atual do agregado e tentar novamente.</p>
 <h2 id="reading-an-aggregate">Lendo um agregado<a class="anchor" href="#reading-an-aggregate" title="Permanent link">#</a></h2>
-<p>O broker mantém um índice dos eventos de cada agregado, então você pode reconstruir um sem varrer o log:</p>
+<p>O broker mantém um índice dedicado para os eventos de cada agregado, permitindo reconstruir o estado de um agregado sem precisar varrer o log inteiro:</p>
 <div class="hl"><pre><span></span><code>curl<span class="w"> </span><span class="s2">&quot;localhost:8080/admin/exchanges/accounts/aggregates/acc-7?from_version=1&amp;limit=100&quot;</span>
 </code></pre></div>
 
-<p>Agregados também podem ter um snapshot (<code>PUT /admin/exchanges/{x}/aggregates/{id}/snapshot</code>): a leitura devolve o snapshot mais recente mais os eventos depois dele. Snapshots são um cache: você sempre pode reconstruí-los a partir dos eventos. Formatos de requisição e resposta: <a href="admin-api.html#aggregate-snapshots">snapshots de agregado</a>.</p>
+<p>Agregados também podem ter snapshots salvos via <code>PUT /admin/exchanges/{x}/aggregates/{id}/snapshot</code>. Quando existe um snapshot, a leitura retorna o snapshot mais recente seguido dos eventos gravados após ele. Snapshots funcionam apenas como um cache de otimização: você sempre pode reconstruir o agregado a partir dos eventos originais. Consulte <a href="admin-api.html#aggregate-snapshots">snapshots de agregado</a> para os formatos de requisição e resposta.</p>
 <h2 id="storage-options-per-exchange">Opções de armazenamento por exchange<a class="anchor" href="#storage-options-per-exchange" title="Permanent link">#</a></h2>
-<p>Estes são argumentos da exchange (defina-os no <code>exchange.declare</code>):</p>
+<p>Configure o armazenamento de cada exchange passando estes argumentos no <code>exchange.declare</code>:</p>
 <table>
 <thead>
 <tr>
@@ -103,36 +105,36 @@
 <tbody>
 <tr>
 <td><code>x-storage-backend</code></td>
-<td><code>fs_log</code>, <code>embedded_kv</code> ou <code>postgres</code> para esta exchange (padrão: o modo do broker)</td>
+<td>Backend de armazenamento (<code>fs_log</code>, <code>embedded_kv</code> ou <code>postgres</code>) para esta exchange (padrão: o modo configurado no broker)</td>
 </tr>
 <tr>
 <td><code>x-segment-max-bytes</code></td>
-<td>Tamanho de cada arquivo de segmento do log (padrão 64 MiB)</td>
+<td>Tamanho máximo de cada arquivo de segmento do log (padrão: 64 MiB)</td>
 </tr>
 <tr>
 <td><code>x-compression-codec</code></td>
-<td><code>none</code> (padrão), <code>lz4</code> ou <code>zstd</code> para os lotes novos</td>
+<td>Codec de compressão (<code>none</code> por padrão, <code>lz4</code> ou <code>zstd</code>) aplicado aos novos lotes gravados</td>
 </tr>
 <tr>
 <td><code>x-cold-compression-codec</code></td>
-<td><code>none</code> (padrão), <code>lz4</code> ou <code>zstd</code>: recomprime os segmentos fechados em segundo plano, antes de irem para o S3</td>
+<td>Codec de compressão (<code>none</code> por padrão, <code>lz4</code> ou <code>zstd</code>) usado para recomprimir segmentos fechados em segundo plano antes do envio ao S3</td>
 </tr>
 <tr>
 <td><code>x-partitions</code></td>
-<td>Divide a exchange em N logs (veja <a href="partitions.html">Partições</a>)</td>
+<td>Divide a exchange em <code>N</code> logs independentes (veja <a href="partitions.html">Partições</a>)</td>
 </tr>
 <tr>
 <td><code>x-retention-ms</code>, <code>x-retention-bytes</code></td>
-<td>Apaga eventos antigos (veja <a href="retention.html">Retenção</a>)</td>
+<td>Remove eventos antigos automaticamente por tempo ou volume (veja <a href="retention.html">Retenção</a>)</td>
 </tr>
 </tbody>
 </table>
-<p>As configurações de codec e de segmento podem mudar em tempo de execução, sem downtime, com <code>PATCH /admin/exchanges/{name}/config</code>. Os eventos nunca são reescritos: um codec quente novo vale para os lotes novos, e um codec frio novo recodifica os segmentos fechados ainda no disco local (mesmos eventos, arquivos menores). Veja <a href="storage.html#compression">Compressão</a>.</p>
+<p>As configurações de codec e tamanho de segmento podem ser alteradas em tempo de execução, sem downtime, pelo endpoint <code>PATCH /admin/exchanges/{name}/config</code>. Eventos já gravados nunca são modificados: alterar o codec ativo (<code>x-compression-codec</code>) passa a valer para os próximos lotes, enquanto alterar o codec frio (<code>x-cold-compression-codec</code>) recodifica em segundo plano os segmentos fechados ainda presentes no disco local, mantendo os mesmos eventos em arquivos menores. Veja <a href="storage.html#compression">Compressão</a> para mais detalhes.</p>
 <p>Próximo: <a href="queues.html">filas e agregados</a>.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/exchanges.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="architecture.html"><span>Anterior</span>Arquitetura (interativa)</a><a class="next" href="queues.html"><span>Próxima</span>Filas e agregados</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#what-happens-on-publish">O que acontece numa publicação</a></li><li><a href="#declaring">Declarando</a></li><li><a href="#offsets">Offsets</a></li><li><a href="#versions">Versões</a></li><li><a href="#reading-an-aggregate">Lendo um agregado</a></li><li><a href="#storage-options-per-exchange">Opções de armazenamento por exchange</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#what-happens-on-publish">O que acontece em uma publicação</a></li><li><a href="#declaring">Declarando</a></li><li><a href="#offsets">Offsets</a></li><li><a href="#versions">Versões</a></li><li><a href="#reading-an-aggregate">Lendo um agregado</a></li><li><a href="#storage-options-per-exchange">Opções de armazenamento por exchange</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 

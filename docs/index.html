@@ -58,39 +58,39 @@
     <div class="crumb">Getting started</div>
     <article><div class="hero"><img src="assets/logo-full.png" alt="GuaraMQ logo"><div>
 <h1>GuaraMQ Documentation</h1>
-<p class="lead">A message broker focused on Event Sourcing, compatible with <strong>Pika (AMQP 0-9-1)</strong> and <strong>AMQP 1.0</strong>.</p>
+<p class="lead">An Event Sourcing–focused message broker compatible with <strong>Pika (AMQP 0-9-1)</strong> and <strong>AMQP 1.0</strong>.</p>
 </div></div>
 
-<p>GuaraMQ is inspired by RabbitMQ and Kafka. Exchanges store every message as a log, and queues are pointers to the data stored in the exchange.</p>
+<p>GuaraMQ brings together the familiar messaging model of RabbitMQ and the durable, log-based storage of Kafka. Every exchange stores its events in an append-only log, while queues simply hold lightweight pointers (offsets) into that log.</p>
 <blockquote>
-<p>yes, the data is not duplicated in every queue like a fanout ;)</p>
+<p>Routing an event to ten queues never duplicates the payload ten times on disk.</p>
 </blockquote>
-<p>It also manages aggregates for you: events of the same aggregate (an order, an account, a user) are delivered in order, one at a time, while different aggregates are processed in parallel by as many consumers as you want.</p>
+<p>It also manages <strong>aggregates</strong> automatically: events belonging to the same aggregate (such as an order, an account, or a user) are delivered strictly in order, one at a time, while events from different aggregates run in parallel across as many consumers as you want.</p>
 <h2 id="why-guaramq">Why GuaraMQ<a class="anchor" href="#why-guaramq" title="Permanent link">#</a></h2>
 <ul>
-<li><strong>Your RabbitMQ client already works.</strong> Pika, any AMQP 0-9-1 client, and AMQP 1.0 clients connect on the same port.</li>
-<li><strong>Every exchange is a log.</strong> Replay history into a new queue, browse old events, read the exchange as a stream like Kafka.</li>
-<li><strong>Ordering per aggregate, parallelism across aggregates.</strong> No more "one consumer per queue so the order does not break".</li>
-<li><strong>Optimistic versioning built in.</strong> Publish with <code>x-expected-version</code> and the broker refuses a stale write.</li>
-<li><strong>Exactly-once processing when you need it.</strong> AMQP transactions make consume → process → publish atomic.</li>
-<li><strong>Runs alone or as a cluster.</strong> A single binary on your laptop, or Raft / Multi-Raft with 3 to 5 nodes.</li>
+<li><strong>Your existing RabbitMQ client already works.</strong> Pika, standard AMQP 0-9-1 clients, and AMQP 1.0 clients all connect on the same port.</li>
+<li><strong>Every exchange is a durable log.</strong> Replay history into a brand-new queue, inspect past events, or read an exchange directly as a Kafka-style stream.</li>
+<li><strong>Strict order per aggregate, full parallelism across aggregates.</strong> No more sacrificing throughput by limiting yourself to a single consumer per queue just to keep events in order.</li>
+<li><strong>Built-in optimistic concurrency.</strong> Publish with <code>x-expected-version</code> and the broker rejects stale writes before they enter the log.</li>
+<li><strong>Exactly-once workflows when you need them.</strong> AMQP transactions make a consume → process → publish pipeline atomic.</li>
+<li><strong>Starts small, scales to a cluster.</strong> Run a single binary on your laptop during development, or deploy a 3- to 5-node Raft / Multi-Raft cluster in production.</li>
 </ul>
 <h2 id="where-to-start">Where to start<a class="anchor" href="#where-to-start" title="Permanent link">#</a></h2>
 <div class="cards">
-<a class="card" href="install.html"><strong>Installation</strong><span>Build it, run it, open the ports.</span></a>
-<a class="card" href="tutorial.html"><strong>Tutorial</strong><span>Publish and consume your first events with Python.</span></a>
-<a class="card" href="exchanges.html"><strong>Concepts</strong><span>Exchanges as logs, queues as pointers, aggregates.</span></a>
-<a class="card" href="streams.html"><strong>Streams</strong><span>Consumer groups with offsets kept by the server.</span></a>
-<a class="card" href="clustering.html"><strong>Clustering</strong><span>PostgreSQL lease, Raft and Multi-Raft.</span></a>
-<a class="card" href="arguments.html"><strong>Reference</strong><span>Every argument, header and endpoint.</span></a>
+<a class="card" href="install.html"><strong>Installation</strong><span>Build from source, run with Docker, and check the default ports.</span></a>
+<a class="card" href="tutorial.html"><strong>Tutorial</strong><span>Publish and consume your first events in Python.</span></a>
+<a class="card" href="exchanges.html"><strong>Concepts</strong><span>Learn how exchanges work as logs and queues as aggregate-aware pointers.</span></a>
+<a class="card" href="streams.html"><strong>Streams</strong><span>Read exchanges with server-tracked consumer groups.</span></a>
+<a class="card" href="clustering.html"><strong>Clustering</strong><span>High availability with PostgreSQL leases, Raft, and Multi-Raft.</span></a>
+<a class="card" href="arguments.html"><strong>Reference</strong><span>Complete reference for AMQP arguments, headers, and HTTP endpoints.</span></a>
 </div>
 
 <h2 id="the-30-second-version">The 30-second version<a class="anchor" href="#the-30-second-version" title="Permanent link">#</a></h2>
-<div class="arch" id="flow30"><noscript>This animation needs JavaScript. In short: the exchange writes each event once to its log, queues keep only offsets grouped by aggregate, and consumers scale with the number of active aggregates.</noscript></div>
+<div class="arch" id="flow30"><noscript>This animation requires JavaScript. In short: the exchange writes each event once to its log, queues store only offsets grouped by aggregate, and consumers scale up and down with the number of active aggregates.</noscript></div>
 <script src="assets/flow.js"></script>
 
-<p>The publisher sends the event to the exchange, which writes it to the log (with fsync) and only then confirms. Queues store only the event's offset in the log; at delivery time, the event is read straight from the file. That is why a message routed to 10 queues takes up space only once.</p>
-<p>Ports: <strong>5672</strong> AMQP, <strong>8080</strong> admin, web console, KEDA and Prometheus, <strong>9090</strong> KEDA External Scaler (gRPC).</p></article>
+<p>When a publisher sends an event, the exchange writes it to its log, flushes it to disk with <code>fsync</code>, and only then confirms the publish. Queues store just the event's offset rather than a copy of the payload; at delivery time, GuaraMQ reads the event directly from the log file. That is why routing an event to ten queues still takes up space only once.</p>
+<p><strong>Default ports:</strong> <strong>5672</strong> for AMQP (0-9-1 and 1.0), <strong>8080</strong> for the Admin API, web console, KEDA HTTP scaler, and Prometheus metrics, and <strong>9090</strong> for the KEDA External Scaler (gRPC).</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/index.md">Edit this page on GitHub</a></div>
     <nav class="pager"><span></span><a class="next" href="install.html"><span>Next</span>Installation</a></nav>
   </main>

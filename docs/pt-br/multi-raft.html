@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Multi-Raft | GuaraMQ</title>
-<meta name="description" content="GuaraMQ: um broker de mensagens para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
+<meta name="description" content="GuaraMQ: um broker de mensagens voltado para Event Sourcing em que as exchanges são logs e as filas são ponteiros. Compatível com Pika (AMQP 0-9-1) e AMQP 1.0.">
 <link rel="alternate" hreflang="en" href="https://victorcarlquist.github.io/GuaraMQ/multi-raft.html">
 <link rel="alternate" hreflang="pt-BR" href="https://victorcarlquist.github.io/GuaraMQ/pt-br/multi-raft.html">
 <link rel="alternate" hreflang="x-default" href="https://victorcarlquist.github.io/GuaraMQ/multi-raft.html">
@@ -57,43 +57,44 @@
   <main class="content">
     <div class="crumb">Cluster</div>
     <article><h1 id="multi-raft">Multi-Raft<a class="anchor" href="#multi-raft" title="Permanent link">#</a></h1>
-<p>Com um grupo Raft, um nó (o líder) faz toda a escrita. O Multi-Raft divide os dados em N grupos, cada um um shard completo (topologia, logs, estado das filas) com o próprio líder, e espalha os líderes entre os nós.</p>
+<p>Com um único grupo Raft, apenas um líder processa todas as escritas do cluster, o que acaba limitando a vazão à capacidade de uma única máquina. O Multi-Raft elimina esse gargalo particionando os dados em <code>N</code> grupos Raft independentes. Cada grupo funciona como um shard completo — com topologia, logs, estado das filas e líder próprios — e o GuaraMQ distribui esses líderes entre os nós do cluster.</p>
 <div class="hl"><pre><span></span><code>guaramq<span class="w"> </span>--storage-backend<span class="w"> </span>raft<span class="w"> </span>--raft-groups<span class="w"> </span><span class="m">6</span><span class="w"> </span>--raft-node-id<span class="w"> </span><span class="m">1</span><span class="w"> </span>--raft-peers<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$PEERS</span><span class="s2">&quot;</span><span class="w"> </span>...
 </code></pre></div>
 
-<h2 id="placement-hash-tags">Posicionamento: hash tags<a class="anchor" href="#placement-hash-tags" title="Permanent link">#</a></h2>
-<p>O grupo de uma exchange ou fila vem do nome dela, com uma hash tag como no Redis Cluster:</p>
+<h2 id="placement-hash-tags">Distribuição com hash tags<a class="anchor" href="#placement-hash-tags" title="Permanent link">#</a></h2>
+<p>O GuaraMQ define em qual grupo uma exchange ou fila será alocada a partir do seu nome, usando hash tags no estilo do Redis Cluster (<code>{...}</code>). Recursos que compartilham a mesma tag ficam sempre no mesmo grupo:</p>
 <div class="hl"><pre><span></span><code><span class="n">ch</span><span class="o">.</span><span class="n">exchange_declare</span><span class="p">(</span><span class="s2">&quot;</span><span class="si">{orders}</span><span class="s2">.log&quot;</span><span class="p">,</span> <span class="s2">&quot;direct&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<span class="n">ch</span><span class="o">.</span><span class="n">queue_declare</span><span class="p">(</span><span class="s2">&quot;</span><span class="si">{orders}</span><span class="s2">.billing&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>     <span class="c1"># same tag, same group</span>
+<span class="n">ch</span><span class="o">.</span><span class="n">queue_declare</span><span class="p">(</span><span class="s2">&quot;</span><span class="si">{orders}</span><span class="s2">.billing&quot;</span><span class="p">,</span> <span class="n">durable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>     <span class="c1"># mesma tag, mesmo grupo</span>
 <span class="n">ch</span><span class="o">.</span><span class="n">queue_bind</span><span class="p">(</span><span class="s2">&quot;</span><span class="si">{orders}</span><span class="s2">.billing&quot;</span><span class="p">,</span> <span class="s2">&quot;</span><span class="si">{orders}</span><span class="s2">.log&quot;</span><span class="p">,</span> <span class="s2">&quot;paid&quot;</span><span class="p">)</span>
 </code></pre></div>
 
-<p>Tudo com <code>{orders}</code> fica no mesmo grupo. Nomes sem tag vão para o grupo padrão (<code>--raft-default-group</code>), então as aplicações existentes funcionam sem mudanças.</p>
-<div class="hl"><pre><span></span><code>curl<span class="w"> </span><span class="s2">&quot;localhost:8080/admin/placement/%7Borders%7D.log&quot;</span><span class="w">   </span><span class="c1"># tag, group and its current leader</span>
+<p>Tudo que levar <code>{orders}</code> no nome vive no mesmo grupo. Nomes sem hash tag vão para o grupo padrão (<code>--raft-default-group</code>), permitindo que aplicações existentes continuem funcionando sem alterações.</p>
+<p>Você pode consultar em qual grupo um recurso foi alocado e qual nó é o líder atual dele:</p>
+<div class="hl"><pre><span></span><code>curl<span class="w"> </span><span class="s2">&quot;localhost:8080/admin/placement/%7Borders%7D.log&quot;</span><span class="w">   </span><span class="c1"># tag, grupo e líder atual</span>
 </code></pre></div>
 
 <div class="admonition warning">
 <p class="admonition-title">Atenção</p>
-<p>Nada atravessa grupos: um binding, uma dead-letter exchange ou uma <a href="transactions.html">transação</a> entre dois grupos é recusado com <code>PRECONDITION_FAILED</code>. Use a mesma hash tag para coisas que trabalham juntas.</p>
+<p>Nenhuma operação atravessa fronteiras de grupo: um binding, uma dead-letter exchange ou uma <a href="transactions.html">transação</a> entre dois grupos diferentes é recusado com <code>PRECONDITION_FAILED</code>. Use sempre a mesma hash tag para recursos que precisam interagir.</p>
 </div>
 <h2 id="any-node-any-client">Qualquer nó, qualquer cliente<a class="anchor" href="#any-node-any-client" title="Permanent link">#</a></h2>
-<p>Os clientes podem se conectar a qualquer nó. Os comandos vão para o líder do grupo dono por um barramento interno na porta do Raft. Quando um líder muda, os consumidores se inscrevem de novo no novo sem perceber.</p>
-<p>Perder a liderança de um grupo isola (fencing) só o broker daquele grupo: o nó continua atendendo os outros grupos.</p>
+<p>Os clientes podem se conectar a qualquer nó sem precisar conhecer a topologia dos grupos. Os comandos são roteados até o líder do grupo responsável por meio de um barramento interno multiplexado na própria porta do Raft. Quando a liderança de um grupo muda, os consumidores se reinscrevem automaticamente no novo líder sem perceber interrupção.</p>
+<p>Perdas de liderança também ficam isoladas por grupo: perder a liderança de um grupo aplica fencing apenas ao broker daquele grupo, enquanto o nó continua atendendo normalmente todos os outros grupos.</p>
 <h2 id="balancing-and-memory">Balanceamento e memória<a class="anchor" href="#balancing-and-memory" title="Permanent link">#</a></h2>
 <ul>
-<li>Os líderes são rebalanceados a cada <code>--raft-balance-interval-ms</code> (3 s), só para nós que estão em dia.</li>
-<li>A memória é limitada por <code>--raft-cache-budget-mb</code> (dividido entre os grupos) e <code>--raft-event-cache-mb</code>.</li>
-<li>Todos os grupos de um nó dividem um único log do Raft (<code>raft-wal/</code> no diretório de dados). Cada fsync cobre o que todos os grupos têm pendente, então mais grupos não significam mais fsyncs disputando o disco.</li>
-<li><code>POST /admin/groups/{g}/transfer-leader/{node}</code> move um líder manualmente.</li>
+<li><strong>Rebalanceamento automático de líderes:</strong> os líderes são rebalanceados a cada <code>--raft-balance-interval-ms</code> (3 s), sempre migrando apenas para nós que estejam em dia com a replicação.</li>
+<li><strong>Uso de memória controlado:</strong> o consumo de cache é limitado por <code>--raft-cache-budget-mb</code> (dividido entre os grupos) e <code>--raft-event-cache-mb</code>.</li>
+<li><strong>Um único log do Raft por nó:</strong> todos os grupos de um nó compartilham o mesmo WAL do Raft (<code>raft-wal/</code> no diretório de dados). Cada <code>fsync</code> grava em disco tudo o que os grupos têm pendente ao mesmo tempo, então criar mais grupos não gera mais <code>fsync</code>s disputando o disco.</li>
+<li><strong>Transferência manual de líder:</strong> <code>POST /admin/groups/{g}/transfer-leader/{node}</code> transfere a liderança de um grupo manualmente para outro nó.</li>
 </ul>
 <h2 id="partial-replicas">Réplicas parciais<a class="anchor" href="#partial-replicas" title="Permanent link">#</a></h2>
-<p>Por padrão, todo nó replica todo grupo. Com <code>--raft-replicas R</code>, cada grupo é criado em só R nós, e um nó continua atendendo os grupos que não replica (ele encontra o líder pelos outros). Os grupos podem crescer ou diminuir depois, veja <a href="membership.html">Membros e ressincronização</a>.</p>
+<p>Por padrão, todo nó replica todos os grupos. Com <code>--raft-replicas R</code>, cada grupo passa a ser replicado em apenas <code>R</code> nós, evitando que clusters maiores precisem armazenar todos os shards em todas as máquinas. Mesmo um nó que não replica determinado grupo continua atendendo clientes para ele — basta descobrir o líder através dos peers e encaminhar a requisição. Os grupos podem crescer ou diminuir depois; veja <a href="membership.html">Membros do cluster e ressincronização</a>.</p>
 <h2 id="admin">Administração<a class="anchor" href="#admin" title="Permanent link">#</a></h2>
-<p><code>/admin/cluster</code> mostra cada grupo: líder, termo, papel deste nó, índices do log e aplicados, réplicas. Todo nó responde <code>/metrics</code> e os scalers do <a href="monitoring.html#keda">KEDA</a> (<code>/keda/queues/{queue}</code>, <code>/api/queues/{vhost}/{queue}</code> e gRPC em <code>--grpc-addr</code>) para filas de todos os grupos.</p></article>
+<p>O endpoint <code>/admin/cluster</code> exibe o estado de cada grupo: líder atual, termo, papel deste nó, índices do log e aplicados, além das réplicas. Todo nó responde em <code>/metrics</code> e nos scalers do <a href="monitoring.html#keda">KEDA</a> (<code>/keda/queues/{queue}</code>, <code>/api/queues/{vhost}/{queue}</code> e gRPC em <code>--grpc-addr</code>) para filas de todos os grupos, independentemente de onde esteja o líder de cada grupo.</p></article>
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/i18n/pt-br/pages/multi-raft.md">Editar esta página no GitHub</a></div>
     <nav class="pager"><a class="prev" href="raft.html"><span>Anterior</span>Raft</a><a class="next" href="membership.html"><span>Próxima</span>Membros e ressincronização</a></nav>
   </main>
-  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#placement-hash-tags">Posicionamento: hash tags</a></li><li><a href="#any-node-any-client">Qualquer nó, qualquer cliente</a></li><li><a href="#balancing-and-memory">Balanceamento e memória</a></li><li><a href="#partial-replicas">Réplicas parciais</a></li><li><a href="#admin">Administração</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">Nesta página</div><ul><li><a href="#placement-hash-tags">Distribuição com hash tags</a></li><li><a href="#any-node-any-client">Qualquer nó, qualquer cliente</a></li><li><a href="#balancing-and-memory">Balanceamento e memória</a></li><li><a href="#partial-replicas">Réplicas parciais</a></li><li><a href="#admin">Administração</a></li></ul></aside>
 </div>
 <footer class="foot">O GuaraMQ é open source. Encontrou algo errado? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Abra uma issue</a> ;)</footer>
 
