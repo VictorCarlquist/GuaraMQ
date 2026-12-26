@@ -1,4 +1,4 @@
-<!-- source: 8d781d2b86a6 -->
+<!-- source: 09d255c98305 -->
 # Exchanges são logs {#exchanges-are-logs}
 
 No RabbitMQ, uma exchange é um roteador: ela decide para onde uma mensagem vai e a esquece. No GuaraMQ, a exchange **é dona dos dados**. Toda exchange (direct, fanout, topic ou headers) tem um log append-only, e esse log é a fonte da verdade.
@@ -15,7 +15,7 @@ Então, quando o seu `basic.publish` é confirmado, o evento está durável. Nã
 
 ## Declarando {#declaring}
 
-Toda exchange é durável. Como ela guarda os eventos para os quais as filas apontam, ela nunca é removida num restart nem quando o seu último binding desaparece: `durable=false` e `auto_delete=true` são aceitos (muitos clientes os enviam por padrão) e ignorados. Remova uma exchange com `exchange.delete`.
+Toda exchange é durável. Como ela guarda os eventos para os quais as filas apontam, ela nunca é removida num restart nem quando o seu último binding desaparece: `durable=false` e `auto_delete=true` são aceitos (muitos clientes os enviam por padrão) e ignorados. Remova uma exchange com `exchange.delete`. Isso apaga os eventos dela, inclusive os que ainda estão pendentes em filas. Declarada de novo com o mesmo nome, ela é uma exchange nova: os offsets começam em 1 e é preciso fazer o bind das filas outra vez.
 
 Declarar uma exchange que já existe não faz nada quando ela combina, e falha com `PRECONDITION_FAILED` (406, "inequivalent ...") quando o tipo ou um argumento difere, por exemplo um `x-partitions` ou `x-storage-backend` diferente, ou faltando. Inteiros e booleanos são comparados pelo valor, qualquer que seja a codificação usada pelo cliente.
 

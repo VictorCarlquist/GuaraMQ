@@ -35,7 +35,7 @@
 //! Aggregate snapshots (`save_snapshot`) are a cache rebuilt from events
 //! and are not part of the backup.
 
-use crate::queue::replay::ReplayKey;
+use crate::queue::replay::{ReplayKey, UnboundKey};
 use crate::core::broker::{exchange_options, partition_count};
 use crate::storage::traits::{
     EventLogStore, NewEvent, QueueRecoveredState, QueueStateStore, StorageError, StoredEvent,
@@ -478,8 +478,16 @@ fn to_new(e: StoredEvent) -> NewEvent {
 /// past them were not replayed.
 fn clamp_replays(st: &mut QueueRecoveredState, heads: &HashMap<String, u64>) {
     let clamp = |name: String| -> Option<String> {
+        if let Some(mut k) = UnboundKey::parse(&name) {
+            k.to = k.to.min(heads.get(&k.exchange).copied()?);
+            return (k.from <= k.to).then(|| k.to_string());
+        }
         let Some(mut k) = ReplayKey::parse(&name) else { return Some(name) };
-        k.to = k.to.min(heads.get(&k.exchange).copied()?);
+        let head = heads.get(&k.exchange).copied()?;
+        if k.is_restart() {
+            return Some(name);
+        }
+        k.to = k.to.min(head);
         (k.from <= k.to).then(|| k.to_string())
     };
     st.ack_cursors =
@@ -492,8 +500,8 @@ fn clamp_replays(st: &mut QueueRecoveredState, heads: &HashMap<String, u64>) {
 /// appended at those offsets would be skipped.
 fn clamp_state(mut st: QueueRecoveredState, heads: &HashMap<String, u64>) -> QueueRecoveredState {
     clamp_replays(&mut st, heads);
-    let head = |ex: &str| match ReplayKey::parse(ex) {
-        Some(k) => heads.get(&k.exchange).copied(),
+    let head = |ex: &str| match crate::queue::replay::reserved(ex) {
+        Some((_, x)) => heads.get(&x).copied(),
         None => heads.get(ex).copied(),
     };
     st.ack_cursors = st
@@ -872,6 +880,17 @@ mod tests {
         st.ack_cursors.insert((key(3, 50), "a".into()), 48);
         let st = clamp_state(st, &HashMap::from([("ex".to_string(), 20)]));
         assert_eq!(st.checkpoints.keys().collect::<Vec<_>>(), vec![&key(3, 20)]);
+        // So does a removed binding.
+        let unbound = |to| {
+            let k = UnboundKey {
+                id: 2, from: 5, to, binding_key: "k".into(), arguments: Default::default(), exchange: "ex".into(),
+            };
+            k.to_string()
+        };
+        let mut other = QueueRecoveredState::default();
+        other.checkpoints.insert(unbound(50), 1);
+        let other = clamp_state(other, &HashMap::from([("ex".to_string(), 20)]));
+        assert_eq!(other.checkpoints, HashMap::from([(unbound(20), 1)]));
         assert!(st.checkpoints[&key(3, 20)] <= 21);
         assert!(st.ack_cursors.iter().all(|((x, _), o)| *x == key(3, 20) && *o <= 20));
     }
