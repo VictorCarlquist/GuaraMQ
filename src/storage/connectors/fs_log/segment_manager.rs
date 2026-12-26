@@ -535,6 +535,9 @@ struct ActiveWriter {
     len: u64,
     /// Summary of the active segment, written when it is rotated.
     summary: SummaryBuilder,
+    /// A rotation started and may have written the summary: nothing more is
+    /// appended to this segment, or a restart would miss it.
+    closing: bool,
 }
 
 struct LogState {
@@ -600,6 +603,8 @@ pub struct ExchangeLog {
     summaries_pending: AtomicU64,
     /// First offset still stored (retention moves it forward).
     log_start: AtomicU64,
+    /// Held while the retired versions and the log start change together.
+    retiring: Mutex<()>,
     /// Segments whose cold compaction failed (e.g. no space for the copy).
     compact_failed: Mutex<HashSet<u64>>,
     /// The exchange was deleted (see [`Self::drop_objects`]).
@@ -823,7 +828,9 @@ impl ExchangeLog {
         }
 
         // 3) Aggregate index catch-up.
-        let rebuild = indexed_upto == 0 && !bases.is_empty();
+        // (Retention may have deleted every segment: the versions of their
+        // aggregates are still known.)
+        let rebuild = indexed_upto == 0 && (!bases.is_empty() || log_start > 1);
         if rebuild {
             tracing::warn!(dir = %dir.display(), segments = bases.len(), "rebuilding the aggregate index from segment summaries");
             for &base in closed.keys() {
@@ -923,6 +930,7 @@ impl ExchangeLog {
                 idx,
                 len: pos,
                 summary: builder,
+                closing: false,
             }),
             state: RwLock::new(LogState {
                 closed,
@@ -945,6 +953,7 @@ impl ExchangeLog {
             root,
             summaries_pending: AtomicU64::new(pending_summaries),
             log_start: AtomicU64::new(log_start),
+            retiring: Mutex::default(),
             cfg,
         };
         if upgrade {
@@ -965,7 +974,7 @@ impl ExchangeLog {
     }
 
     pub fn log_start(&self) -> u64 {
-        self.log_start.load(Ordering::Relaxed)
+        self.log_start.load(Ordering::Acquire)
     }
 
     /// `(first offset, last offset, bytes)` of every stored segment.
@@ -991,12 +1000,22 @@ impl ExchangeLog {
     }
 
     /// Retention: deletes every closed segment lying entirely below
-    /// `before` (the active segment is never deleted), local copy and S3
-    /// copy alike. Crash-safe order: the versions of the aggregates being
+    /// `before`, local copy and S3 copy alike. An active segment holding
+    /// events below `before` is closed first, whatever its size: otherwise a
+    /// quiet exchange would keep them until it fills up. `before` past the
+    /// head leaves the log empty; its new active segment is named after the
+    /// next offset, so offsets keep counting. Crash-safe order: the versions of the aggregates being
     /// deleted are merged into `retired_versions.bin` (so an index rebuild
     /// still knows them) and the new log start is recorded *before* any file
     /// is removed. Returns the new log start.
     pub fn truncate_before(&self, before: u64) -> Result<u64, StorageError> {
+        {
+            let mut w = self.writer.lock().unwrap();
+            if w.len > 0 && before > w.base {
+                let next = self.state.read().unwrap().next_offset;
+                self.rotate(&mut w, next)?;
+            }
+        }
         let victims: Vec<(u64, u64)> = {
             let st = self.state.read().unwrap();
             st.closed
@@ -1026,9 +1045,12 @@ impl ExchangeLog {
                 all_named = false;
             }
         }
-        write_retired(&self.root, &retired)?;
-        write_log_start(&self.root, new_start)?;
-        self.log_start.store(new_start, Ordering::Relaxed);
+        {
+            let _retiring = self.retiring.lock().unwrap();
+            write_retired(&self.root, &retired)?;
+            write_log_start(&self.root, new_start)?;
+            self.log_start.store(new_start, Ordering::Release);
+        }
         {
             let mut st = self.state.write().unwrap();
             for &(b, _) in &victims {
@@ -1088,6 +1110,7 @@ impl ExchangeLog {
             let cur = retired.entry(a).or_insert(0);
             *cur = (*cur).max(v);
         }
+        let retiring = self.retiring.lock().unwrap();
         write_retired(&self.root, &retired)?;
         write_log_start(&self.root, start)?;
         let log_path = self.dir.join(seg_name(start, "log"));
@@ -1109,6 +1132,7 @@ impl ExchangeLog {
             idx,
             len: 0,
             summary: SummaryBuilder::new(start),
+            closing: false,
         };
         let mut st = self.state.write().unwrap();
         st.closed.clear();
@@ -1122,7 +1146,8 @@ impl ExchangeLog {
         save_lost(&self.root, &st.lost)?;
         drop(st);
         self.pool.lock().unwrap().clear();
-        self.log_start.store(start, Ordering::Relaxed);
+        self.log_start.store(start, Ordering::Release);
+        drop(retiring);
         self.agg_index.apply_summaries(&[], None, Some(start - 1))?;
         // As in retention, the segments are already gone: rows left behind
         // only wait for the next boot.
@@ -1239,6 +1264,7 @@ impl ExchangeLog {
 
     /// Versions of aggregates as of `log_start - 1`.
     pub fn retired_versions(&self) -> BTreeMap<String, u64> {
+        let _retiring = self.retiring.lock().unwrap();
         read_retired(&self.root)
     }
 
@@ -1823,7 +1849,7 @@ impl ExchangeLog {
         };
         let (segment_max, policy) = *self.tunables.read().unwrap();
         let (bytes, raw) = master_log::encode_batch_shared(base, &events, self.cfg.max_batch_raw_bytes, &policy)?;
-        if w.len > 0 && w.len + bytes.len() as u64 > segment_max {
+        if w.len > 0 && (w.closing || w.len + bytes.len() as u64 > segment_max) {
             self.rotate(&mut w, base)?;
         }
         let pos = w.len;
@@ -1887,6 +1913,7 @@ impl ExchangeLog {
     /// A crash after the summary but before the new segment is recovered by
     /// `open` (the newest segment has a summary: a new one follows it).
     fn rotate(&self, w: &mut ActiveWriter, new_base: u64) -> Result<(), StorageError> {
+        w.closing = true;
         // Log before index: the index must never be durable ahead of the log.
         w.idx.sync_all()?;
         w.log.sync_all()?;
@@ -1906,6 +1933,7 @@ impl ExchangeLog {
             .create(true)
             .append(true)
             .open(&idx_path)?;
+        let reader = Arc::new(File::open(&log_path)?);
         sync_dir(&self.dir)?;
         let old_base = w.base;
         *w = ActiveWriter {
@@ -1914,12 +1942,13 @@ impl ExchangeLog {
             idx,
             len: 0,
             summary: SummaryBuilder::new(new_base),
+            closing: false,
         };
         let mut st = self.state.write().unwrap();
         st.closed
             .insert(old_base, self.dir.join(seg_name(old_base, "log")));
         st.active_base = new_base;
-        st.active_reader = Arc::new(File::open(&log_path)?);
+        st.active_reader = reader;
         st.active_index.clear();
         st.active_len = 0;
         tracing::debug!(dir = %self.dir.display(), old_base, new_base, "segmento rotacionado");
@@ -3178,6 +3207,62 @@ mod tests {
         drop(log);
         let log = reopen(&dir);
         assert_eq!(log.read_from(1, 10).unwrap()[0].global_offset, far);
+    }
+
+    #[test]
+    fn retention_closes_the_active_segment_and_can_empty_the_log() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("segments");
+        let (log, _) = ExchangeLog::open(&dir, cfg(1 << 20, 4)).unwrap();
+        for v in 1..=10 {
+            log.append(vec![ev("a", v)]).unwrap();
+        }
+        // Part of the active segment expired: closed, and kept while it
+        // holds an event that did not.
+        assert_eq!(log.truncate_before(5).unwrap(), 1);
+        assert_eq!(log.segment_count(), 2);
+        assert_eq!(log.truncate_before(10).unwrap(), 1);
+        assert_eq!(log.segment_count(), 2, "an empty active segment is not closed again");
+        log.append(vec![ev("a", 11)]).unwrap();
+        assert_eq!(log.truncate_before(11).unwrap(), 11);
+        assert_eq!(log.read_from(1, 10).unwrap().len(), 1);
+        // Everything expired: an empty log that keeps counting.
+        assert_eq!(log.truncate_before(12).unwrap(), 12);
+        assert_eq!((log.log_start(), log.latest_offset()), (12, 11));
+        assert!(log.read_from(1, 10).unwrap().is_empty() && log.segment_sizes().is_empty());
+        drop(log);
+        let log = reopen(&dir);
+        assert_eq!((log.log_start(), log.latest_offset()), (12, 11));
+        assert_eq!(log.health().state, "healthy");
+        drop(log);
+        // The index is lost while no segment is left: versions survive.
+        fs::remove_dir_all(d.path().join("aggregate_idx")).unwrap();
+        let log = reopen(&dir);
+        assert_eq!(log.latest_version("a").unwrap(), Some(11));
+        assert_eq!(log.health().state, "healthy");
+        assert!(log.append(vec![ev("a", 11)]).is_err());
+        assert_eq!(log.append(vec![ev("a", 12)]).unwrap()[0].global_offset, 12);
+    }
+
+    /// The disk fills up while the segment is being closed: its summary may
+    /// be on disk already, so later events must go to another segment.
+    #[test]
+    fn events_after_a_failed_rotation_survive_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("segments");
+        let (log, _) = ExchangeLog::open(&dir, cfg(1 << 20, 4)).unwrap();
+        log.append(vec![ev("a", 1), ev("a", 2)]).unwrap();
+        let blocker = dir.join(seg_name(3, "log"));
+        fs::create_dir(&blocker).unwrap(); // the new segment cannot be created
+        assert!(log.truncate_before(2).is_err());
+        assert!(log.append(vec![ev("a", 3)]).is_err(), "not into the segment being closed");
+        fs::remove_dir(&blocker).unwrap();
+        log.append(vec![ev("a", 3)]).unwrap();
+        drop(log);
+        let log = reopen(&dir);
+        let all: Vec<u64> = log.read_from(1, 10).unwrap().iter().map(|e| e.global_offset).collect();
+        assert_eq!(all, [1, 2, 3]);
+        assert_eq!(log.latest_version("a").unwrap(), Some(3));
     }
 
     #[test]

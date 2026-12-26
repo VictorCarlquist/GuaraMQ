@@ -197,6 +197,23 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// The log start of `exchange` and its retired versions as of that very
+/// start, even while retention is moving it.
+pub async fn start_and_floors(
+    store: &dyn EventLogStore,
+    exchange: &str,
+) -> Result<(u64, Vec<(String, u64)>), StorageError> {
+    let mut start = store.log_start(exchange).await?;
+    loop {
+        let floors = if start > 1 { store.retired_versions(exchange).await? } else { Vec::new() };
+        let now = store.log_start(exchange).await?;
+        if now == start {
+            return Ok((start, floors));
+        }
+        start = now;
+    }
+}
+
 #[async_trait]
 pub trait EventLogStore: Send + Sync {
     /// Makes every append accepted so far durable. Only stores opened with
@@ -273,7 +290,8 @@ pub trait EventLogStore: Send + Sync {
     /// connector may keep more, e.g. whole segments) and returns the new
     /// first offset of the log. Aggregate versions of deleted events stay
     /// known, so the version guard never reuses a version. Reads below the
-    /// log start skip to it (deleted on purpose, not lost).
+    /// log start skip to it (deleted on purpose, not lost). `before` may be
+    /// one past the head: the log is then empty and offsets keep counting.
     async fn truncate_before(&self, _exchange: &str, _before: u64) -> Result<u64, StorageError> {
         Err(StorageError::Unsupported("retention is not supported by this connector".into()))
     }
@@ -289,7 +307,8 @@ pub trait EventLogStore: Send + Sync {
     /// version each aggregate reached in events no longer stored (retention
     /// or `reset_log`). Backups and Raft snapshots carry them so a log
     /// restored from `log_start > 1` still rejects reused versions and
-    /// accepts the next ones.
+    /// accepts the next ones. Never answers with versions of a truncation
+    /// whose new `log_start` is not visible yet (see [`start_and_floors`]).
     async fn retired_versions(&self, _exchange: &str) -> Result<Vec<(String, u64)>, StorageError> {
         Ok(vec![])
     }

@@ -204,6 +204,8 @@ struct Inner {
     tx_seq: AtomicU64,
     /// Stream consumers and consumer groups (exchange logs read directly).
     streams: streams::StreamHub,
+    /// Head of each log as of the last retention pass (see `retain_log`).
+    retention_heads: std::sync::Mutex<HashMap<String, u64>>,
 }
 
 #[derive(Clone)]
@@ -541,6 +543,7 @@ impl Broker {
                 tx_log_lock: tokio::sync::Mutex::new(()),
                 tx_seq: AtomicU64::new(0),
                 streams: Default::default(),
+                retention_heads: Default::default(),
             }),
         };
         let recovered = broker.recover_transactions().await?;
@@ -621,6 +624,10 @@ impl Broker {
         if head < start {
             return Ok(None);
         }
+        // Nothing was published since the last pass, so every event reached
+        // its queues, which can tell whether they still need it. Otherwise
+        // the newest one stays: it may still be on its way.
+        let quiet = self.inner.retention_heads.lock().unwrap().insert(physical.to_string(), head) == Some(head);
         let mut cutoff = start;
         if let Some(ms) = ms {
             let threshold = crate::storage::traits::now_ms().saturating_sub(ms);
@@ -629,7 +636,8 @@ impl Broker {
         if let Some(max) = bytes {
             let sizes = store.segment_sizes(physical).await?;
             let mut total: u64 = sizes.iter().map(|(_, _, b)| b).sum();
-            for (_, last, b) in &sizes {
+            // The newest segment stays, whatever its size.
+            for (_, last, b) in sizes.iter().take(sizes.len().saturating_sub(1)) {
                 if total <= max {
                     break;
                 }
@@ -637,8 +645,7 @@ impl Broker {
                 cutoff = cutoff.max(last + 1);
             }
         }
-        // The newest event always stays: offsets keep counting from it.
-        cutoff = cutoff.min(head);
+        cutoff = cutoff.min(if quiet { head + 1 } else { head });
         if !force {
             // Safe mode: never delete what a queue still needs.
             let queues: Vec<QueueSender> = self

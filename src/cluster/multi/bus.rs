@@ -407,6 +407,10 @@ pub enum AdminOp {
         start: crate::core::broker::StartAt,
     },
     DeleteConsumerGroup { group: String, exchange: String },
+    /// Runtime arguments of an exchange; answers with the resulting ones.
+    ConfigureExchange { exchange: String, changes: crate::core::value::HeaderMap },
+    /// Metrics of every queue of the group.
+    Queues,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -439,6 +443,11 @@ impl AdminOp {
                 b.delete_group(&group, &exchange).await?;
                 AdminResult::Count(1)
             }
+            AdminOp::ConfigureExchange { exchange, changes } => {
+                let def = b.configure_exchange(&exchange, changes).await?;
+                AdminResult::Json(crate::admin::http::configured_json(&def).to_string())
+            }
+            AdminOp::Queues => AdminResult::Json(serde_json::to_string(&b.all_queue_metrics()).unwrap_or_default()),
         })
     }
 }
