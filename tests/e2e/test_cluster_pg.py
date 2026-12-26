@@ -44,7 +44,7 @@ pytestmark = pytest.mark.skipif(not pg_available(), reason="PostgreSQL container
 
 
 class Cluster:
-    def __init__(self, n=3):
+    def __init__(self, n=3, extra=()):
         self.db = f"gmq_{uuid.uuid4().hex[:10]}"
         psql(f"CREATE DATABASE {self.db}")
         self.nodes = []
@@ -60,6 +60,7 @@ class Cluster:
                 "--advertise-grpc", f"127.0.0.1:{node.grpc_port}",
                 "--lease-ttl-ms", str(TTL_MS),
                 "--lease-renew-ms", str(RENEW_MS),
+                *extra,
             ]
             self.nodes.append(node)
         for node in self.nodes:

@@ -634,41 +634,16 @@ impl Broker {
             cutoff = cutoff.max(offset_at_time(&**store, physical, threshold, start, head).await?);
         }
         if let Some(max) = bytes {
-            let sizes = store.segment_sizes(physical).await?;
-            let mut total: u64 = sizes.iter().map(|(_, _, b)| b).sum();
-            // The newest segment stays, whatever its size.
-            for (_, last, b) in sizes.iter().take(sizes.len().saturating_sub(1)) {
-                if total <= max {
-                    break;
-                }
-                total -= b;
-                cutoff = cutoff.max(last + 1);
-            }
+            // Only a hint, to not search what a queue holds back on every
+            // pass: what counts is the answer below, after the search.
+            let until = if force { None } else { self.oldest_needed(physical).await };
+            cutoff = cutoff.max(store.first_within_size(physical, max, until.unwrap_or(u64::MAX)).await?);
         }
         cutoff = cutoff.min(if quiet { head + 1 } else { head });
         if !force {
             // Safe mode: never delete what a queue still needs.
-            let queues: Vec<QueueSender> = self
-                .inner
-                .registry
-                .queues
-                .read()
-                .unwrap()
-                .values()
-                .map(|q| q.tx.clone())
-                .collect();
-            for tx in queues {
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                if tx
-                    .send(QueueMsg::OldestReferenced {
-                        exchange: physical.to_string(),
-                        reply,
-                    })
-                    .is_ok()
-                    && let Ok(Some(oldest)) = rx.await
-                {
-                    cutoff = cutoff.min(oldest);
-                }
+            if let Some(oldest) = self.oldest_needed(physical).await {
+                cutoff = cutoff.min(oldest);
             }
         }
         if cutoff <= start {
@@ -684,6 +659,23 @@ impl Broker {
         } else {
             Ok(None)
         }
+    }
+
+    /// Oldest event of the log that some queue still needs.
+    async fn oldest_needed(&self, physical: &str) -> Option<u64> {
+        let queues: Vec<QueueSender> =
+            self.inner.registry.queues.read().unwrap().values().map(|q| q.tx.clone()).collect();
+        let mut oldest = None;
+        for tx in queues {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            let msg = QueueMsg::OldestReferenced { exchange: physical.to_string(), reply };
+            if tx.send(msg).is_ok()
+                && let Ok(Some(o)) = rx.await
+            {
+                oldest = Some(oldest.map_or(o, |m: u64| m.min(o)));
+            }
+        }
+        oldest
     }
 
     /// Tells every queue that forced retention deleted the events of

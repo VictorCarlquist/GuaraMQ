@@ -9,6 +9,7 @@
 //! It is also the state backend of the `hybrid` connector (fs_log events +
 //! KV queue state/topology).
 
+use super::log_size::{Counted, LogSizes};
 use crate::storage::traits::{
     AggregateQueueState, AggregateSnapshot, AppendReceipt, DlqEntry, EventLogStore,
     ExchangeStorageOptions, MessageHit, MessageKey, NewEvent, QueueRecoveredState, QueueStateChange, QueueStateStore,
@@ -245,6 +246,7 @@ pub struct KvEventLog {
     /// `x-idempotency-window-ms` per open exchange.
     windows: std::sync::RwLock<HashMap<String, u64>>,
     appends: std::sync::atomic::AtomicU64,
+    sizes: Arc<LogSizes>,
 }
 
 impl KvEventLog {
@@ -253,6 +255,7 @@ impl KvEventLog {
             kv,
             windows: std::sync::RwLock::new(HashMap::new()),
             appends: std::sync::atomic::AtomicU64::new(0),
+            sizes: Default::default(),
         }
     }
 
@@ -286,6 +289,7 @@ impl EventLogStore for KvEventLog {
             .write()
             .unwrap()
             .insert(exchange.to_string(), o.idempotency_window());
+        self.sizes.forget(exchange);
         let ex = exchange.to_string();
         let window = o.idempotency_window();
         let now = crate::storage::traits::now_ms();
@@ -396,7 +400,9 @@ impl EventLogStore for KvEventLog {
                 }
                 tx.commit().map_err(kv_err)
             })
-            .await
+            .await?;
+        self.sizes.forget(exchange);
+        Ok(())
     }
 
     async fn append(
@@ -551,11 +557,13 @@ impl EventLogStore for KvEventLog {
     /// stay in `VERSIONS`, so the guard never reuses them.
     async fn truncate_before(&self, exchange: &str, before: u64) -> Result<u64, StorageError> {
         let ex = exchange.to_string();
+        let sizes = self.sizes.clone();
         self.kv
             .run(move |db| {
                 let e = ex.as_str();
                 let tx = db.begin_write().map_err(kv_err)?;
-                let start;
+                let (start, old_start);
+                let mut bytes = 0;
                 {
                     let last = tx
                         .open_table(EXCHANGES)
@@ -567,10 +575,14 @@ impl EventLogStore for KvEventLog {
                     let mut starts = tx.open_table(LOG_START).map_err(kv_err)?;
                     let cur = starts.get(e).map_err(kv_err)?.map(|v| v.value()).unwrap_or(1);
                     start = before.min(last + 1).max(cur);
+                    old_start = cur;
                     if start > cur {
                         tx.open_table(EVENTS)
                             .map_err(kv_err)?
-                            .retain_in((e, 0)..(e, start), |_, _| false)
+                            .retain_in((e, 0)..(e, start), |_, v| {
+                                bytes += v.len() as u64;
+                                false
+                            })
                             .map_err(kv_err)?;
                         tx.open_table(AGG_EVENTS)
                             .map_err(kv_err)?
@@ -588,7 +600,50 @@ impl EventLogStore for KvEventLog {
                     }
                 }
                 tx.commit().map_err(kv_err)?;
+                if start > old_start {
+                    sizes.deleted(e, old_start, start, bytes);
+                }
                 Ok(start)
+            })
+            .await
+    }
+
+    async fn first_within_size(&self, exchange: &str, max: u64, until: u64) -> Result<u64, StorageError> {
+        let ex = exchange.to_string();
+        let sizes = self.sizes.clone();
+        self.kv
+            .run(move |db| {
+                let e = ex.as_str();
+                // One snapshot for the bounds and the events.
+                let tx = db.begin_read().map_err(kv_err)?;
+                let head = tx
+                    .open_table(EXCHANGES)
+                    .map_err(kv_err)?
+                    .get(e)
+                    .map_err(kv_err)?
+                    .map(|v| v.value())
+                    .ok_or_else(|| StorageError::ExchangeNotFound(e.into()))?;
+                let start =
+                    tx.open_table(LOG_START).map_err(kv_err)?.get(e).map_err(kv_err)?.map(|v| v.value()).unwrap_or(1);
+                let events = tx.open_table(EVENTS).map_err(kv_err)?;
+                let (mut counted, token) = sizes.resume(e, start, head);
+                for item in events.range((e, counted.upto + 1)..=(e, head)).map_err(kv_err)? {
+                    counted.bytes += item.map_err(kv_err)?.1.value().len() as u64;
+                }
+                counted = Counted { upto: head, ..counted };
+                sizes.save(e, counted, token);
+                let (mut keep, mut left) = (start, counted.bytes);
+                if left > max {
+                    for item in events.range((e, start)..(e, until.min(head).max(start))).map_err(kv_err)? {
+                        let (k, v) = item.map_err(kv_err)?;
+                        left = left.saturating_sub(v.value().len() as u64);
+                        keep = k.value().1 + 1;
+                        if left <= max {
+                            break;
+                        }
+                    }
+                }
+                Ok(keep)
             })
             .await
     }
@@ -627,7 +682,9 @@ impl EventLogStore for KvEventLog {
                 }
                 tx.commit().map_err(kv_err)
             })
-            .await
+            .await?;
+        self.sizes.forget(exchange);
+        Ok(())
     }
 
     /// Per aggregate: the version just below its first stored event, or

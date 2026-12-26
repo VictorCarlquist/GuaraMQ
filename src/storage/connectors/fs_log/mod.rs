@@ -670,6 +670,37 @@ pub mod conformance {
             Err(e) => panic!("truncate_before: {e}"),
         }
 
+        // Size-based retention: just enough goes, and never the newest event.
+        store.open_exchange("conf-size", ExchangeStorageOptions::default()).await.unwrap();
+        let sized = |v| NewEvent { payload: vec![7u8; 1000].into(), ..ev("s", v, "e") };
+        for v in 1..=10 {
+            store.append("conf-size", vec![sized(v)]).await.unwrap();
+        }
+        let first = |max, until| store.first_within_size("conf-size", max, until);
+        assert_eq!(first(1 << 20, u64::MAX).await.unwrap(), 1);
+        if store.segment_sizes("conf-size").await.unwrap().is_empty() {
+            // One unit per event, of a bit more than 1000 bytes.
+            assert_eq!(first(5_000, u64::MAX).await.unwrap(), 7);
+            assert_eq!(first(5_000, 4).await.unwrap(), 4);
+            assert_eq!(first(0, u64::MAX).await.unwrap(), 10);
+            // The size is kept up to date by appends and truncations.
+            assert_eq!(store.truncate_before("conf-size", 7).await.unwrap(), 7);
+            assert_eq!(first(5_000, u64::MAX).await.unwrap(), 7);
+            store.append("conf-size", vec![sized(11), sized(12)]).await.unwrap();
+            assert_eq!(first(5_000, u64::MAX).await.unwrap(), 9);
+            // Truncated past what was counted, and restarted.
+            store.append("conf-size", vec![sized(13), sized(14)]).await.unwrap();
+            assert_eq!(store.truncate_before("conf-size", 14).await.unwrap(), 14);
+            assert_eq!(first(500, u64::MAX).await.unwrap(), 14);
+            assert_eq!(store.truncate_before("conf-size", 15).await.unwrap(), 15);
+            assert_eq!(first(0, u64::MAX).await.unwrap(), 15);
+            store.reset_log("conf-size", 15).await.unwrap();
+            store.append("conf-size", vec![sized(15), sized(16)]).await.unwrap();
+            assert_eq!(first(1_500, u64::MAX).await.unwrap(), 16);
+        } else {
+            assert_eq!(first(0, u64::MAX).await.unwrap(), 1, "the only segment stays");
+        }
+
         // Restore path (connectors with reset_log): a log restarted at a
         // later offset keeps its retired versions, and an empty log seeded
         // with them continues the same version sequence.
