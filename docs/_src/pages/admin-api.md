@@ -83,6 +83,8 @@ curl localhost:8080/admin/exchanges/accounts/aggregates/acc-7
 - Without `from_version`, the answer has the latest snapshot (or `null`) and the events after it.
 - With `from_version`, the snapshot is skipped (`null`) and events start at that version, so `from_version=1` rebuilds from the beginning.
 - `limit`: events per call, 1000 by default, 100000 at most. Ask again with `from_version` = last version + 1 to read the rest.
+- In a Raft or Multi-Raft cluster any node answers: the read and the snapshot go to the leader (in Multi-Raft, of the exchange's group).
+- An exchange that does not exist answers 404. An aggregate without events answers 200 with an empty list.
 - Payloads are shown as JSON when the content type is JSON, as a string when they are UTF-8 text, and as `{"hex": "..."}` otherwise.
 
 ## Queues

@@ -1,4 +1,4 @@
-<!-- source: 75e1c32cbf11 -->
+<!-- source: 26e00d241819 -->
 # API HTTP de administração {#admin-http-api}
 
 Tudo o que o [console web](console.html) faz passa por esta API, na porta de administração (8080). Com `--users-file`, ela pede login HTTP Basic: usuários `monitoring` podem chamar `GET`, usuários `administrator` podem chamar tudo (veja [Segurança](security.html)). Requisições e respostas são JSON.
@@ -84,6 +84,8 @@ curl localhost:8080/admin/exchanges/accounts/aggregates/acc-7
 - Sem `from_version`, a resposta traz o snapshot mais recente (ou `null`) e os eventos depois dele.
 - Com `from_version`, o snapshot é pulado (`null`) e os eventos começam naquela versão, então `from_version=1` reconstrói desde o início.
 - `limit`: eventos por chamada, 1000 por padrão, no máximo 100000. Peça de novo com `from_version` = última versão + 1 para ler o resto.
+- Num cluster Raft ou Multi-Raft, qualquer nó responde: a leitura e o snapshot vão para o líder (no Multi-Raft, o do grupo da exchange).
+- Uma exchange que não existe responde 404. Um aggregate sem eventos responde 200 com uma lista vazia.
 - Os payloads aparecem como JSON quando o content type é JSON, como string quando são texto UTF-8, e como `{"hex": "..."}` nos outros casos.
 
 ## Filas {#queues}

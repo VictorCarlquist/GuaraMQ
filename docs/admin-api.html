@@ -200,6 +200,8 @@
 <li>Without <code>from_version</code>, the answer has the latest snapshot (or <code>null</code>) and the events after it.</li>
 <li>With <code>from_version</code>, the snapshot is skipped (<code>null</code>) and events start at that version, so <code>from_version=1</code> rebuilds from the beginning.</li>
 <li><code>limit</code>: events per call, 1000 by default, 100000 at most. Ask again with <code>from_version</code> = last version + 1 to read the rest.</li>
+<li>In a Raft or Multi-Raft cluster any node answers: the read and the snapshot go to the leader (in Multi-Raft, of the exchange's group).</li>
+<li>An exchange that does not exist answers 404. An aggregate without events answers 200 with an empty list.</li>
 <li>Payloads are shown as JSON when the content type is JSON, as a string when they are UTF-8 text, and as <code>{"hex": "..."}</code> otherwise.</li>
 </ul>
 <h2 id="queues">Queues<a class="anchor" href="#queues" title="Permanent link">#</a></h2>
