@@ -92,7 +92,7 @@
 </tr>
 </tbody>
 </table>
-<p>With the default, an event that is still pending, in flight, waiting behind a quarantine or sitting in a DLQ is never deleted. A slow consumer holds the log back instead of losing data. With <code>x-retention-force: true</code> the limit wins.</p>
+<p>With the default, an event that is still pending, in flight, waiting behind a quarantine, sitting in a DLQ or not read yet by a <a href="queues.html">replay</a> is never deleted. A slow consumer holds the log back instead of losing data. With <code>x-retention-force: true</code> the limit wins: a consumer can still ack an event deleted while it had it, but if the event comes back to the queue (nack, reject, timeout, lost connection) it is dropped, not redelivered or sent to the DLQ.</p>
 <h2 id="details-that-matter">Details that matter<a class="anchor" href="#details-that-matter" title="Permanent link">#</a></h2>
 <ul>
 <li>Retention runs every <code>--retention-interval-ms</code> (30 s) on the leader and always keeps the newest event, so offsets keep counting from it.</li>

@@ -25,7 +25,7 @@ curl -X PATCH localhost:8080/admin/exchanges/metrics/config \
 | `x-retention-bytes` | Mantém o log abaixo deste tamanho (segmentos fechados) |
 | `x-retention-force` | `false` (padrão): nunca apaga o que alguma fila ainda precisa. `true`: apaga mesmo assim, como no Kafka, e as filas descartam os ponteiros |
 
-Com o padrão, um evento que ainda está pendente, em voo, esperando atrás de uma quarentena ou parado numa DLQ nunca é apagado. Um consumidor lento segura o log em vez de perder dados. Com `x-retention-force: true`, o limite vence.
+Com o padrão, um evento que ainda está pendente, em voo, esperando atrás de uma quarentena, parado numa DLQ ou ainda não lido por um [replay](queues.html) nunca é apagado. Um consumidor lento segura o log em vez de perder dados. Com `x-retention-force: true`, o limite vence: o consumidor ainda pode confirmar um evento apagado enquanto estava com ele, mas, se o evento voltar para a fila (nack, reject, timeout, conexão perdida), ele é descartado, sem nova entrega nem DLQ.
 
 ## Detalhes que importam {#details-that-matter}
 

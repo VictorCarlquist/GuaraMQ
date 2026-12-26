@@ -613,6 +613,11 @@ impl Broker {
         let store = &self.inner.events;
         let head = store.latest_global_offset(physical).await?;
         let start = store.log_start(physical).await?;
+        if force && start > 1 {
+            // Each pass: covers a cut whose notice a crash or a leader change
+            // lost.
+            self.drop_pointers_below(physical, start);
+        }
         if head < start {
             return Ok(None);
         }
@@ -664,19 +669,24 @@ impl Broker {
         }
         let new_start = store.truncate_before(physical, cutoff).await?;
         if force && new_start > start {
-            let queues: Vec<QueueSender> = self.inner.registry.queues.read().unwrap().values().map(|q| q.tx.clone()).collect();
-            for tx in queues {
-                let _ = tx.send(QueueMsg::DropBelow {
-                    exchange: physical.to_string(),
-                    before: new_start,
-                });
-            }
+            self.drop_pointers_below(physical, new_start);
         }
         if new_start > start {
             tracing::info!(exchange = %physical, from = start, to = new_start, force, "retention: events deleted");
             Ok(Some(new_start))
         } else {
             Ok(None)
+        }
+    }
+
+    /// Tells every queue that forced retention deleted the events of
+    /// `physical` below `before`.
+    fn drop_pointers_below(&self, physical: &str, before: u64) {
+        for q in self.inner.registry.queues.read().unwrap().values() {
+            let _ = q.tx.send(QueueMsg::DropBelow {
+                exchange: physical.to_string(),
+                before,
+            });
         }
     }
 

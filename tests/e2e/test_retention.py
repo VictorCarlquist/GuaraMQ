@@ -115,6 +115,97 @@ def test_retention_can_be_turned_on_at_runtime(make_broker):
     c.close()
 
 
+def test_safe_retention_waits_for_a_replay_in_progress(make_broker):
+    """The replay reads ~1 MB/s, much slower than retention could delete."""
+    b = make_broker(*FAST, "--replay-io-limit-mbps", "1")
+    n = 4000
+    c = b.connect()
+    ch = c.channel()
+    ch.confirm_delivery()
+    ch.exchange_declare("ret.replay", "direct", durable=True, arguments={"x-segment-max-bytes": 16384})
+    burst = b.connect().channel()  # no confirms: fast, and pages of many batches
+    for i in range(n):
+        publish(burst, "ret.replay", "k", b"%06d" % i + b"." * 1000, agg=f"a{i % 50}")
+        if i % 20 == 19:
+            burst.connection.process_data_events(0)
+    deadline = time.time() + 30
+    while log_view(b, "ret.replay")["head"] < n and time.time() < deadline:
+        burst.connection.process_data_events(0.1)
+    ch.queue_declare("q", durable=True)
+    ch.queue_bind("q", "ret.replay", "k", arguments={"x-replay-from": 1})
+    status, body = b.http("/admin/exchanges/ret.replay/config", method="PATCH", body={"x-retention-ms": 500})
+    assert status == 200, body
+    got = [int(m[2][:6]) for m in drain(ch, "q", n, timeout=40)]
+    assert sorted(got) == list(range(n))
+    assert all(got_a == sorted(got_a) for got_a in ([i for i in got if i % 50 == a] for a in range(50)))
+    wait_start(b, "ret.replay", lambda s: s > n // 2)  # nothing holds the log any more
+    c.close()
+
+
+def returned_deliveries(b, x, queue, give_back):
+    """Two events are with a consumer when forced retention deletes them, and
+    come back: their aggregates go on with newer events, right away."""
+    from test_raft import connect_retry
+    ch = connect_retry(b).channel()
+    ch.confirm_delivery()
+    ch.exchange_declare(x, "direct", durable=True, arguments={
+        "x-segment-max-bytes": 4096, "x-retention-ms": 4000, "x-retention-force": True})
+    ch.queue_declare(queue, durable=True)
+    ch.queue_bind(queue, x, "k")
+    for i in range(100):
+        publish(ch, x, "k", b"%06d" % i + b"." * 150, agg=f"a{i % 5}")
+    ch.basic_qos(prefetch_count=2)
+    held = []
+    for m, _, _ in ch.consume(queue, inactivity_timeout=10):
+        assert m, "nothing delivered"
+        held.append(m.delivery_tag)
+        if len(held) == 2:
+            break
+    wait_start(b, x, lambda s: s > 50, timeout=20)
+    time.sleep(0.5)  # the queue is told right after the cut
+    if give_back == "disconnect":
+        ch.connection.close()
+    else:
+        for tag in held:
+            ch.basic_nack(tag, requeue=give_back == "requeue")
+        ch.connection.process_data_events(0.2)
+        ch.connection.close()
+    ch = connect_retry(b).channel()
+    ch.confirm_delivery()
+    for i in range(100, 110):
+        publish(ch, x, "k", b"%06d" % i + b"." * 150, agg=f"a{i % 5}")
+    begin, got = time.time(), []
+    for m, _, body in ch.consume(queue, inactivity_timeout=0.2):
+        if m:
+            got.append(int(body[:6]))
+            ch.basic_ack(m.delivery_tag)
+        if set(range(100, 110)) <= set(got) or time.time() - begin > 20:
+            break
+    took = time.time() - begin
+    ch.connection.close()
+    assert [i for i in got if i >= 100 and i % 5 < 2] and set(range(100, 110)) <= set(got), got
+    assert not {0, 1} & set(got), "deleted events are not delivered again"
+    assert took < 2.5, f"the queue waited for deleted events ({took:.1f} s)"
+    status, i = b.http(f"/admin/queues/{q(queue)}/inspect")
+    assert (i["dlq_count"], i["pending"]) == (0, 0), i
+
+
+@pytest.mark.parametrize("give_back", ["disconnect", "requeue", "reject"])
+def test_forced_retention_drops_returned_deliveries(make_broker, give_back):
+    returned_deliveries(make_broker(*FAST), "ret.back", "q", give_back)
+
+
+def test_forced_retention_drops_returned_deliveries_multi_raft():
+    from test_multi_raft import MultiCluster
+    c = MultiCluster(3, extra=FAST)
+    try:
+        leader = c.leaders()[1]
+        tag = c.tag_for(leader, 1)
+        returned_deliveries(leader, f"{{{tag}}}.back", f"{{{tag}}}.q", "disconnect")
+    finally:
+        c.close()
+
+
 def test_raft_replicas_truncate_at_the_same_point():
     from test_multi_raft import MultiCluster
     from test_raft import connect_retry

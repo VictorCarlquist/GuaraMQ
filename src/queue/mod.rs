@@ -20,7 +20,7 @@ use crate::storage::traits::{
     EventLogStore, QueueDef, QueueRecoveredState, QueueStateChange, QueueStateStore, StorageError,
 };
 use dlq::{DeadLetterJob, DlqPolicy, ExchangeResolver};
-use engine::{DispatchMode, Effect, PageRequest, QueueConfig, QueueEngine, QueueStats};
+use engine::{DispatchMode, Effect, PageRequest, QueueConfig, QueueEngine, QueueStats, ReplayId};
 use std::collections::HashMap;
 use in_flight::FencingTokens;
 use metrics::QueueMetrics;
@@ -142,10 +142,12 @@ pub enum QueueMsg {
         to: u64,
         filter: BindingFilter,
     },
+    /// Pointers a replay read, up to `next` (exclusive); `None` = it ended.
     ReplayBatch {
         exchange: String,
+        id: ReplayId,
         entries: Vec<QueueEntry>,
-        done: bool,
+        next: Option<u64>,
     },
     Consume {
         consumer_id: ConsumerId,
@@ -503,22 +505,23 @@ impl QueueActor {
                 to,
                 filter,
             } => {
-                self.engine.begin_replay(&exchange);
+                let id = self.engine.begin_replay(&exchange, from);
                 tokio::spawn(replay_task(
                     self.replay_throttle.clone(),
                     self.events.clone(),
                     self.self_tx.clone(),
+                    id,
                     exchange,
-                    from,
-                    to,
+                    (from, to),
                     filter,
                 ));
             }
             QueueMsg::ReplayBatch {
                 exchange,
+                id,
                 entries,
-                done,
-            } => self.engine.replay_batch(&exchange, entries, done),
+                next,
+            } => self.engine.replay_batch(&exchange, id, entries, next),
             QueueMsg::Consume {
                 consumer_id,
                 spec,
@@ -783,9 +786,9 @@ async fn replay_task(
     throttle: Arc<crate::storage::IoThrottle>,
     events: Arc<dyn EventLogStore>,
     back: QueueSender,
+    id: ReplayId,
     exchange: String,
-    from: u64,
-    to: u64,
+    (from, to): (u64, u64),
     filter: BindingFilter,
 ) {
     let shared: Arc<str> = Arc::from(exchange.as_str());
@@ -839,8 +842,9 @@ async fn replay_task(
         if back
             .send(QueueMsg::ReplayBatch {
                 exchange: exchange.clone(),
+                id,
                 entries,
-                done: false,
+                next: Some(cursor),
             })
             .is_err()
         {
@@ -850,8 +854,9 @@ async fn replay_task(
     }
     let _ = back.send(QueueMsg::ReplayBatch {
         exchange,
+        id,
         entries: vec![],
-        done: true,
+        next: None,
     });
 }
 
