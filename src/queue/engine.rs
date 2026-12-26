@@ -83,6 +83,14 @@ impl LogBacklog {
     }
 }
 
+/// Exchange of a progress name.
+fn exchange_of<'a>(replays: &'a [Replay], restarted: &'a HashMap<String, Arc<str>>, progress: &'a str) -> &'a str {
+    if let Some(r) = replays.iter().find(|r| *r.key == *progress) {
+        return &r.exchange;
+    }
+    restarted.iter().find(|(_, k)| ***k == *progress).map_or(progress, |(x, _)| x)
+}
+
 /// A replay with its own progress (see [`super::replay`]).
 struct Replay {
     /// Name of its progress.
@@ -200,6 +208,9 @@ pub struct QueueEngine {
     high_seen: HashMap<Arc<str>, u64>,
     /// Replays with their own progress (`QueueEntry::replay` - 1).
     replays: Vec<Replay>,
+    /// Name of the normal progress in the exchanges that were deleted since
+    /// the queue exists (the others: their own name).
+    restarted: HashMap<String, Arc<str>>,
     /// Aggregates that may hold an event ahead of an older one of the same
     /// progress: acknowledging it must not cover the older one.
     unordered: HashSet<Arc<str>>,
@@ -216,6 +227,10 @@ pub struct QueueEngine {
 impl QueueEngine {
     pub fn new(cfg: QueueConfig, tokens: FencingTokens, mut recovered: QueueRecoveredState) -> Self {
         recovered.prune_below_checkpoints();
+        let restarted = ReplayKey::restarts(recovered.checkpoints.keys())
+            .into_iter()
+            .map(|(x, k)| (x, Arc::from(k.to_string())))
+            .collect();
         let has_singles = recovered.ack_cursors.keys().any(|(_, agg)| is_lane_key(agg));
         Self {
             cfg,
@@ -242,6 +257,7 @@ impl QueueEngine {
             ring_dirty: true,
             high_seen: HashMap::new(),
             replays: Vec::new(),
+            restarted,
             unordered: HashSet::new(),
             has_singles,
             in_log: HashMap::new(),
@@ -308,14 +324,18 @@ impl QueueEngine {
     /// Name under which the progress of the entry's source is kept.
     fn progress_of(&self, entry: &QueueEntry) -> Arc<str> {
         match entry.replay {
-            0 => entry.exchange.clone(),
+            0 => self.normal_progress(&entry.exchange),
             r => self.replays[r as usize - 1].key.clone(),
         }
     }
 
+    fn normal_progress(&self, exchange: &Arc<str>) -> Arc<str> {
+        self.restarted.get(&**exchange).unwrap_or(exchange).clone()
+    }
+
     /// Exchange of a progress name.
     fn exchange_of<'a>(&'a self, progress: &'a str) -> &'a str {
-        self.replays.iter().find(|r| *r.key == *progress).map_or(progress, |r| &*r.exchange)
+        exchange_of(&self.replays, &self.restarted, progress)
     }
 
     /// The event is done with (it already left the queue). The cursor covers
@@ -503,7 +523,7 @@ impl QueueEngine {
         let hs = self.high_seen.entry(exchange.clone()).or_insert(0);
         *hs = (*hs).max(p.until);
         let progress = match p.replay {
-            0 => exchange,
+            0 => self.normal_progress(&exchange),
             r => self.replays[r as usize - 1].key.clone(),
         };
         self.in_log.insert(progress, LogBacklog::new(p.from, p.until, p.count));
@@ -511,7 +531,13 @@ impl QueueEngine {
 
     /// Whether part of this exchange's backlog is still in the log.
     pub fn is_paged_out(&self, exchange: &str) -> bool {
-        self.in_log.contains_key(exchange) || self.replay_paged_out(exchange)
+        !self.in_log.is_empty()
+            && (self.in_log.contains_key(self.restarted.get(exchange).map_or(exchange, |k| &**k))
+                || self.replay_paged_out(exchange))
+    }
+
+    fn waits_for_replay(&self, progress: &str) -> bool {
+        !self.replays.iter().any(|r| *r.key == *progress) && self.replay_paged_out(self.exchange_of(progress))
     }
 
     fn replay_paged_out(&self, exchange: &str) -> bool {
@@ -542,7 +568,7 @@ impl QueueEngine {
             .iter()
             .filter(|(_, b)| !b.paging && b.retry_at.is_none_or(|t| t <= now))
             // What a replay left in the log goes first: it is older.
-            .filter(|(x, b)| b.discard_until.is_some() || (refill && !self.replay_paged_out(x)))
+            .filter(|(x, b)| b.discard_until.is_some() || (refill && !self.waits_for_replay(x)))
             .map(|(x, _)| x.clone())
             .collect();
         if eligible.is_empty() {
@@ -577,7 +603,9 @@ impl QueueEngine {
         let Some(b) = self.in_log.get_mut(&progress) else {
             return;
         };
-        b.paging = false;
+        if !std::mem::take(&mut b.paging) {
+            return; // read for an exchange that was deleted
+        }
         if std::mem::take(&mut b.reread) || b.from != from {
             return;
         }
@@ -608,7 +636,7 @@ impl QueueEngine {
 
     fn progress_name(&self, exchange: &str, replay: u16) -> Arc<str> {
         match replay {
-            0 => Arc::from(exchange),
+            0 => self.normal_progress(&Arc::from(exchange)),
             r => self.replays[r as usize - 1].key.clone(),
         }
     }
@@ -683,23 +711,75 @@ impl QueueEngine {
             || self.high_seen.contains_key(exchange)
             || self.replaying.contains_key(exchange)
             || self.is_paged_out(exchange)
+            || self.restarted.contains_key(exchange)
             || self.ack_cursors.keys().any(|(x, _)| x == exchange);
         if !used || self.replays.len() >= u16::MAX as usize {
             return None;
         }
-        let last = self.checkpoints.keys().filter_map(|k| ReplayKey::parse(k)).map(|k| k.id).max();
-        let id = last.unwrap_or(0) + 1;
+        let id = self.next_key_id();
         let key = ReplayKey { id, from, to, binding, exchange: exchange.to_string() }.to_string();
         // Its existence is what tells the next boot about the replay.
         self.checkpoints.insert(key.clone(), from);
         self.persist(QueueStateChange::Checkpoint { exchange: key.clone(), offset: from });
         self.changes_since_checkpoint += 1;
         for (progress, b) in self.in_log.iter_mut() {
-            let same = **progress == *exchange || self.replays.iter().any(|r| r.key == *progress && *r.exchange == *exchange);
-            b.reread |= same && b.paging;
+            b.reread |= b.paging && exchange_of(&self.replays, &self.restarted, progress) == exchange;
         }
         let key: Arc<str> = Arc::from(key);
         Some((self.restore_replay(key.clone(), exchange, to), key))
+    }
+
+    fn next_key_id(&self) -> u64 {
+        self.checkpoints.keys().filter_map(|k| ReplayKey::parse(k)).map(|k| k.id).max().unwrap_or(0) + 1
+    }
+
+    /// The exchange was deleted, and its events with it: drops what the queue
+    /// has from it, and starts its progress over for the next exchange of
+    /// that name. `false` = the queue had nothing of it.
+    pub fn forget_exchange(&mut self, exchange: &str) -> bool {
+        let progress = self.normal_progress(&Arc::from(exchange));
+        let started = match self.checkpoints.get(&*progress) {
+            Some(cp) => *cp > 1 || !self.restarted.contains_key(exchange),
+            None => false,
+        };
+        // Replays since then, also those whose binding is gone.
+        let restart = ReplayKey::parse(&progress).map_or(0, |k| k.id);
+        let replayed =
+            self.checkpoints.keys().filter_map(|k| ReplayKey::parse(k)).any(|k| k.exchange == exchange && k.id > restart);
+        let traces = started
+            || replayed
+            || self.high_seen.contains_key(exchange)
+            || self.replaying.contains_key(exchange)
+            || self.is_paged_out(exchange)
+            || self.ack_cursors.keys().any(|(x, _)| **x == *progress)
+            || self.retries.keys().any(|(x, _)| x == exchange)
+            || self.dlq_entries.values().flatten().any(|e| e.exchange == exchange);
+        if !traces {
+            return false;
+        }
+        self.drop_below(exchange, u64::MAX);
+        // Deliveries still out: their acks must not count for the next one.
+        let out: Vec<LockToken> =
+            self.in_flight.iter().filter(|(_, l)| *l.exchange == *exchange).map(|(_, l)| l.token).collect();
+        for token in out {
+            self.release(token);
+        }
+        let retried: Vec<_> = self.retries.keys().filter(|(x, _)| x == exchange).cloned().collect();
+        for (x, offset) in retried {
+            self.retries.remove(&(x.clone(), offset));
+            self.persist(QueueStateChange::Retry { exchange: x, offset, count: 0 });
+        }
+        self.high_seen.remove(exchange);
+        self.replaying.remove(exchange);
+        for r in self.replays.iter_mut().filter(|r| *r.exchange == *exchange) {
+            r.to = 0; // over: keeps its position in the list
+        }
+        let key = ReplayKey::restart(self.next_key_id(), exchange).to_string();
+        self.checkpoints.insert(key.clone(), 1);
+        self.persist(QueueStateChange::Checkpoint { exchange: key.clone(), offset: 1 });
+        self.changes_since_checkpoint += 1;
+        self.restarted.insert(exchange.to_string(), Arc::from(key));
+        true
     }
 
     /// Adds a replay that has its own progress; returns what its entries
@@ -722,7 +802,10 @@ impl QueueEngine {
 
     /// What a replay read up to `next` (exclusive); `None` = it ended.
     pub fn replay_batch(&mut self, exchange: &str, id: ReplayId, entries: Vec<QueueEntry>, next: Option<u64>) {
-        let gone_below = self.replaying.get(exchange).map_or(0, |r| r.gone_below);
+        let Some(gone_below) = self.replaying.get(exchange).filter(|r| r.next.contains_key(&id)).map(|r| r.gone_below)
+        else {
+            return; // its exchange was deleted
+        };
         for e in entries.into_iter().filter(|e| e.offset >= gone_below) {
             self.enqueue_internal(e);
         }
@@ -1653,14 +1736,14 @@ impl QueueEngine {
         }
         let low: HashMap<Arc<str>, u64> = low
             .into_iter()
-            .map(|((x, r), o)| (if r == 0 { x.clone() } else { self.replays[r as usize - 1].key.clone() }, o))
+            .map(|((x, r), o)| (if r == 0 { self.normal_progress(x) } else { self.replays[r as usize - 1].key.clone() }, o))
             .collect();
         // Name of each progress, and the last offset it covers so far.
         let mut progress: Vec<(String, u64)> = self
             .high_seen
             .iter()
             .filter(|(x, _)| !self.replaying.contains_key(&***x))
-            .map(|(k, v)| (k.to_string(), *v))
+            .map(|(k, v)| (self.normal_progress(k).to_string(), *v))
             .collect();
         for r in &self.replays {
             if !self.replaying.contains_key(&*r.exchange) && self.checkpoints.get(&*r.key).is_none_or(|cp| *cp <= r.to) {
@@ -1892,10 +1975,9 @@ impl QueueEngine {
                     Some(v.oldest_pending_offset.map_or(b.from, |o| o.min(b.from)));
             }
         }
-        for (x, cp) in &self.checkpoints {
-            if let Some(b) = backlog.get_mut(x.as_str()) {
-                b.checkpoint = *cp;
-            }
+        for (x, b) in backlog.iter_mut() {
+            let progress = self.restarted.get(&**x).map_or(&**x, |k| &**k);
+            b.checkpoint = self.checkpoints.get(progress).copied().unwrap_or(0);
         }
         let mut backlog: Vec<ExchangeBacklog> = backlog.into_values().collect();
         backlog.sort_by(|x, y| x.exchange.cmp(&y.exchange));
@@ -1993,9 +2075,9 @@ impl QueueEngine {
             });
         }
         self.dlq_entries.retain(|_, l| !l.is_empty());
-        let replays = &self.replays;
+        let (replays, restarted) = (&self.replays, &self.restarted);
         self.in_log.retain(|progress, b| {
-            if **progress == *exchange || replays.iter().any(|r| r.key == *progress && *r.exchange == *exchange) {
+            if exchange_of(replays, restarted, progress) == exchange {
                 // Retention deleted the start of the range: nothing to read
                 // there (the count is corrected when the range is done).
                 b.from = b.from.max(before);
@@ -2481,6 +2563,49 @@ mod tests {
         assert!(e.ack(d[0].3));
         assert_goes_on(&mut e, 2);
         assert_eq!(e.parked_total, 0);
+    }
+
+    /// #135: at boot, with the bindings gone, a replay that had its own
+    /// progress is only known by its key.
+    #[test]
+    fn a_deleted_exchange_that_was_only_replayed_is_forgotten() {
+        let mut rec = QueueRecoveredState::default();
+        let key = ReplayKey { id: 3, from: 1, to: 9, binding: 7, exchange: "ex".into() };
+        rec.checkpoints.insert(key.to_string(), 1);
+        let mut e = QueueEngine::new(cfg(DlqPolicy::MessageOnly, 3), FencingTokens::new(2), rec);
+        assert!(e.forget_exchange("ex"));
+        assert!(!e.forget_exchange("ex"));
+        assert_eq!(e.restarted["ex"].to_string(), ReplayKey::restart(4, "ex").to_string());
+    }
+
+    /// #135: a delivery of the old exchange is still out when it is deleted.
+    #[test]
+    fn a_deleted_exchange_leaves_nothing_to_the_next_one() {
+        let mut e = engine(DlqPolicy::MessageOnly);
+        let _r = consumer(&mut e, 1, 5);
+        for o in 1..=5 {
+            e.enqueue(ev("a", o, o));
+        }
+        e.enqueue(QueueEntry::new("other", 1, "b", 1));
+        let d = run(&mut e);
+        e.ack(d.iter().find(|d| d.2 == 1).unwrap().3);
+        let old = run(&mut e);
+        assert_eq!((old[0].2, e.forget_exchange("ex")), (2, true));
+        assert!(!e.forget_exchange("ex"), "nothing of it is left");
+        assert!(!e.forget_exchange("never bound"));
+        assert_eq!(e.total_entries, 1, "the other exchange's event");
+
+        for o in 1..=3 {
+            e.enqueue(ev("a", o, o));
+        }
+        assert!(!e.ack(old[0].3), "it is not the new offset 2");
+        for o in 1..=3 {
+            let d = run(&mut e);
+            assert_eq!(d[0].2, o);
+            assert!(e.ack(d[0].3));
+        }
+        e.maybe_checkpoint(true);
+        assert_eq!(e.inspect(10).backlog.iter().find(|b| b.exchange == "ex").unwrap().checkpoint, 4);
     }
 
     fn desc(offset: u64) -> crate::queue::AckDesc {
