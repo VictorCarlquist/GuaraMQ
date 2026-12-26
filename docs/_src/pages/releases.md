@@ -57,7 +57,7 @@ GuaraMQ follows [SemVer](https://semver.org). For a message broker, compatibilit
 
 | Release | Data on disk | Cluster protocol | Rolling upgrade |
 |---|---|---|---|
-| Patch (`0.2.0` → `0.3.1`) | Unchanged | Unchanged | Yes |
+| Patch (`0.3.0` → `0.3.1`) | Unchanged | Unchanged | Yes |
 | Minor, while `0.x` (`0.2` → `0.3`) | May change; reads the previous minor | May change | Check the release notes |
 | Major, from `1.0` | May require a migration | May change | Follow the steps in the release notes |
 
