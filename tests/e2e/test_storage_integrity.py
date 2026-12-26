@@ -130,3 +130,35 @@ def test_lost_segment_and_summary_without_index_blocks_writes_until_accepted(mak
     ch.confirm_delivery()
     publish(ch, EX, "k", b"new", agg=f"n-{uuid.uuid4()}", expected=0)
     conn.close()
+
+
+def half_created(path):
+    """What a kill during the creation of a redb file leaves: no signature."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(9) + b"\x01" * 300 + bytes(73728 - 309))
+
+
+@pytest.mark.parametrize("backend", ["fs_log", "embedded_kv", "hybrid"])
+def test_a_kill_while_creating_a_file_does_not_stop_the_broker(make_broker, backend):
+    """#148: at the first start, and when an exchange is declared."""
+    b = make_broker("--storage-backend", backend)
+    files = [p.relative_to(b.data_dir) for p in Path(b.data_dir).rglob("*.redb")]
+    assert files
+    b.kill(signal.SIGKILL)
+    shutil.rmtree(b.data_dir)
+    for f in files:
+        half_created(Path(b.data_dir) / f)
+    b.start()
+    conn = b.connect()
+    ch = conn.channel()
+    ch.confirm_delivery()
+    ch.exchange_declare("kept", "direct", durable=True)
+    publish(ch, "kept", "k", b"1", agg="a", expected=0)
+    half_created(Path(b.data_dir) / "exchanges" / "new" / "aggregate_idx" / "index.redb")
+    ch.exchange_declare("new", "direct", durable=True)
+    publish(ch, "new", "k", b"1", agg="a", expected=0)
+    conn.close()
+    b.kill(signal.SIGKILL)
+    b.start()
+    for x in ("kept", "new"):
+        assert b.http(f"/admin/exchanges/{x}/events")[1]["head"] == 1

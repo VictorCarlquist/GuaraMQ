@@ -93,9 +93,7 @@ impl KvDb {
     /// budget among the groups of a node).
     pub fn open_with_cache(dir: &Path, cache_bytes: usize) -> Result<Self, StorageError> {
         std::fs::create_dir_all(dir)?;
-        let db = Database::builder()
-            .set_cache_size(cache_bytes.max(1024 * 1024))
-            .create(dir.join("guaramq.redb"))
+        let db = super::redb_file::open_or_create(&dir.join("guaramq.redb"), cache_bytes.max(1024 * 1024))
             .map_err(kv_err)?;
         let tx = db.begin_write().map_err(kv_err)?;
         {
