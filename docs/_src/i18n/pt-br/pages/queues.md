@@ -1,4 +1,4 @@
-<!-- source: 67ae0c14127c -->
+<!-- source: 2b93f0cf51d6 -->
 # Filas e agregados {#queues-and-aggregates}
 
 Uma fila no GuaraMQ é um conjunto de ponteiros para logs de exchanges. Ela não guarda payloads: na hora de entregar, o evento é lido do log. Uma mensagem roteada para 10 filas ocupa espaço uma vez.
@@ -50,7 +50,7 @@ ch.queue_bind("audit", "orders", "order.paid", arguments={"x-replay-from": 1})
 
 A fila recebe todos os eventos que combinam a partir do offset 1, em ordem, e depois acompanha os novos. Os replays leem o log em segundo plano; `--replay-io-limit-mbps` evita que eles atrapalhem o tráfego ao vivo.
 
-Numa fila que já consumiu parte desse histórico, o replay o entrega de novo: uma fila não se lembra de cada evento que confirmou, só do que ainda tem pendente.
+Numa fila que já consumiu parte desse histórico, o replay o entrega de novo: uma fila não se lembra de cada evento que confirmou, só do que ainda tem pendente. O replay guarda o próprio progresso: um reinício ou uma troca de líder no meio dele continua de onde parou.
 
 ## Memória {#memory}
 

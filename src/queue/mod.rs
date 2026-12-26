@@ -10,6 +10,7 @@ pub mod engine;
 pub mod in_flight;
 pub mod inspect;
 pub mod metrics;
+pub mod replay;
 pub mod sweeper;
 
 use crate::core::command::{ConsumerId, ConsumerSpec, LockToken, OutboundEvent};
@@ -64,6 +65,9 @@ pub struct QueueEntry {
     pub redelivered: bool,
     /// Re-injected from the DLQ by a redrive.
     pub from_dlq: bool,
+    /// Whose progress its acknowledgement counts for: 0 = the queue's in the
+    /// exchange, n = that of the queue's n-th replay (see [`replay`]).
+    pub replay: u16,
 }
 
 /// Prefix of the synthetic aggregate key used by the lock-free lane
@@ -109,6 +113,7 @@ impl QueueEntry {
             retry_count: 0,
             redelivered: false,
             from_dlq: false,
+            replay: 0,
         }
     }
 }
@@ -133,6 +138,7 @@ pub enum QueueMsg {
     /// exchange no longer exists).
     Paged {
         exchange: String,
+        replay: u16,
         from: u64,
         result: Result<(Vec<QueueEntry>, u64), bool>,
     },
@@ -326,6 +332,8 @@ pub struct InitialBacklog {
     pub entries: Vec<QueueEntry>,
     /// Exchanges whose backlog continues in the log past what was loaded.
     pub paged_out: Vec<PagedOut>,
+    /// Replays with their own progress, oldest first.
+    pub replays: Vec<replay::ReplaySource>,
     /// Binding filters per exchange (paging reads the log through them).
     pub filters: HashMap<String, Vec<BindingFilter>>,
 }
@@ -335,6 +343,8 @@ pub struct InitialBacklog {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PagedOut {
     pub exchange: String,
+    /// Whose backlog it is (`QueueEntry::replay`).
+    pub replay: u16,
     pub from: u64,
     pub until: u64,
     pub count: u64,
@@ -351,6 +361,9 @@ pub fn spawn(
 ) -> SpawnedQueue {
     let metrics = Arc::new(QueueMetrics::default());
     let mut engine = QueueEngine::new(cfg.clone(), rt.tokens.clone(), recovered);
+    for r in &initial.replays {
+        engine.restore_replay(r.key.clone(), &r.exchange, r.to);
+    }
     for p in initial.paged_out {
         engine.restore_paged_out(p);
     }
@@ -378,6 +391,7 @@ pub fn spawn(
         shutdown: None,
         leadership_lost: None,
         filters: initial.filters,
+        replays: Arc::new(std::sync::RwLock::new(initial.replays)),
         purge_replies: Vec::new(),
     };
     tokio::spawn(actor.run(rx));
@@ -403,6 +417,8 @@ struct QueueActor {
     leadership_lost: Option<Instant>,
     /// Binding filters per exchange, kept up to date by `Bound`/`Unbound`.
     filters: HashMap<String, Vec<BindingFilter>>,
+    /// Replays with their own progress, in the engine's order.
+    replays: replay::SharedReplays,
     /// `queue.purge` replies held until the purged part of the backlog that
     /// is still in the log has been acknowledged too.
     purge_replies: Vec<(oneshot::Sender<u32>, u32)>,
@@ -490,12 +506,13 @@ impl QueueActor {
             }
             QueueMsg::Paged {
                 exchange,
+                replay,
                 from,
                 result,
             } => {
                 match result {
-                    Ok((entries, next)) => self.engine.paged(&exchange, from, entries, next),
-                    Err(gone) => self.engine.page_failed(&exchange, gone, Instant::now()),
+                    Ok((entries, next)) => self.engine.paged(&exchange, replay, from, entries, next),
+                    Err(gone) => self.engine.page_failed(&exchange, replay, gone, Instant::now()),
                 }
                 self.prune_filters(&exchange);
             }
@@ -505,6 +522,17 @@ impl QueueActor {
                 to,
                 filter,
             } => {
+                let binding = replay::binding_hash(&exchange, &filter.binding_key, &filter.arguments);
+                let separate = self.engine.separate_replay(&exchange, from, to, binding);
+                let replay = separate.as_ref().map_or(0, |s| s.0);
+                if let Some((_, key)) = separate {
+                    self.replays.write().unwrap().push(replay::ReplaySource {
+                        key,
+                        exchange: Arc::from(exchange.as_str()),
+                        to,
+                        filter: BindingFilter { end_offset: to, ..filter.clone() },
+                    });
+                }
                 let id = self.engine.begin_replay(&exchange, from);
                 tokio::spawn(replay_task(
                     self.replay_throttle.clone(),
@@ -514,6 +542,7 @@ impl QueueActor {
                     exchange,
                     (from, to),
                     filter,
+                    (self.replays.clone(), replay),
                 ));
             }
             QueueMsg::ReplayBatch {
@@ -651,6 +680,7 @@ impl QueueActor {
                 self.self_tx.clone(),
                 req,
                 filters,
+                self.replays.clone(),
             ));
         }
     }
@@ -782,6 +812,7 @@ impl QueueActor {
 
 /// Reads the `[from, to]` history from the log and hands back to the queue
 /// the pointers matching the binding (replay via `x-replay-from`).
+#[allow(clippy::too_many_arguments)]
 async fn replay_task(
     throttle: Arc<crate::storage::IoThrottle>,
     events: Arc<dyn EventLogStore>,
@@ -790,6 +821,7 @@ async fn replay_task(
     exchange: String,
     (from, to): (u64, u64),
     filter: BindingFilter,
+    (replays, replay): (replay::SharedReplays, u16),
 ) {
     let shared: Arc<str> = Arc::from(exchange.as_str());
     let mut cursor = from;
@@ -830,13 +862,14 @@ async fn replay_task(
                 break;
             }
             cursor = e.global_offset + 1;
-            if filter.matches(e.global_offset, &e.routing_key, &e.properties.headers) {
-                entries.push(QueueEntry::for_event(
-                    &shared,
-                    e.global_offset,
-                    e.aggregate_id.as_deref(),
-                    e.version,
-                ));
+            let (o, key, headers) = (e.global_offset, &e.routing_key, &e.properties.headers);
+            // A newer replay may have taken over the event.
+            if filter.matches(o, key, headers)
+                && replay::owned_by(&replays.read().unwrap(), replay, &exchange, o, key, headers)
+            {
+                let mut entry = QueueEntry::for_event(&shared, o, e.aggregate_id.as_deref(), e.version);
+                entry.replay = replay;
+                entries.push(entry);
             }
         }
         if back
@@ -867,6 +900,7 @@ async fn page_task(
     back: QueueSender,
     req: PageRequest,
     filters: Vec<BindingFilter>,
+    replays: replay::SharedReplays,
 ) {
     use crate::storage::traits::StorageError;
     let shared: Arc<str> = Arc::from(req.exchange.as_str());
@@ -902,16 +936,15 @@ async fn page_task(
                 break 'read Ok(());
             }
             cursor = e.global_offset + 1;
-            if filters
-                .iter()
-                .any(|f| f.matches(e.global_offset, &e.routing_key, &e.properties.headers))
+            let (o, key, headers) = (e.global_offset, &e.routing_key, &e.properties.headers);
+            // The binding of a replay may be gone by now: what it covers is
+            // decided by the replay itself.
+            if (req.replay != 0 || filters.iter().any(|f| f.matches(o, key, headers)))
+                && replay::owned_by(&replays.read().unwrap(), req.replay, &req.exchange, o, key, headers)
             {
-                out.push(QueueEntry::for_event(
-                    &shared,
-                    e.global_offset,
-                    e.aggregate_id.as_deref(),
-                    e.version,
-                ));
+                let mut entry = QueueEntry::for_event(&shared, o, e.aggregate_id.as_deref(), e.version);
+                entry.replay = req.replay;
+                out.push(entry);
                 if out.len() >= req.want {
                     break 'read Ok(());
                 }
@@ -920,6 +953,7 @@ async fn page_task(
     };
     let _ = back.send(QueueMsg::Paged {
         exchange: req.exchange,
+        replay: req.replay,
         from: req.from,
         result: result.map(|()| (out, cursor)),
     });

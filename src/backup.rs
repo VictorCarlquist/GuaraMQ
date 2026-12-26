@@ -35,6 +35,7 @@
 //! Aggregate snapshots (`save_snapshot`) are a cache rebuilt from events
 //! and are not part of the backup.
 
+use crate::queue::replay::ReplayKey;
 use crate::core::broker::{exchange_options, partition_count};
 use crate::storage::traits::{
     EventLogStore, NewEvent, QueueRecoveredState, QueueStateStore, StorageError, StoredEvent,
@@ -473,11 +474,28 @@ fn to_new(e: StoredEvent) -> NewEvent {
     }
 }
 
+/// Ends the replays at the restored heads: the events that will be appended
+/// past them were not replayed.
+fn clamp_replays(st: &mut QueueRecoveredState, heads: &HashMap<String, u64>) {
+    let clamp = |name: String| -> Option<String> {
+        let Some(mut k) = ReplayKey::parse(&name) else { return Some(name) };
+        k.to = k.to.min(heads.get(&k.exchange).copied()?);
+        (k.from <= k.to).then(|| k.to_string())
+    };
+    st.ack_cursors =
+        std::mem::take(&mut st.ack_cursors).into_iter().filter_map(|((x, a), o)| Some(((clamp(x)?, a), o))).collect();
+    st.checkpoints = std::mem::take(&mut st.checkpoints).into_iter().filter_map(|(x, o)| Some((clamp(x)?, o))).collect();
+}
+
 /// Clamps a queue state to the restored heads (point-in-time restore):
 /// nothing may reference an offset that no longer exists, or new events
 /// appended at those offsets would be skipped.
 fn clamp_state(mut st: QueueRecoveredState, heads: &HashMap<String, u64>) -> QueueRecoveredState {
-    let head = |ex: &str| heads.get(ex).copied();
+    clamp_replays(&mut st, heads);
+    let head = |ex: &str| match ReplayKey::parse(ex) {
+        Some(k) => heads.get(&k.exchange).copied(),
+        None => heads.get(ex).copied(),
+    };
     st.ack_cursors = st
         .ack_cursors
         .into_iter()
@@ -843,6 +861,19 @@ mod tests {
             out.extend(page);
         }
         out
+    }
+
+    #[test]
+    fn a_restored_replay_ends_at_the_restored_head() {
+        let key = |from, to| ReplayKey { id: 1, from, to, binding: 7, exchange: "ex".into() }.to_string();
+        let mut st = QueueRecoveredState::default();
+        st.checkpoints.insert(key(3, 50), 45);
+        st.checkpoints.insert(key(30, 50), 30);
+        st.ack_cursors.insert((key(3, 50), "a".into()), 48);
+        let st = clamp_state(st, &HashMap::from([("ex".to_string(), 20)]));
+        assert_eq!(st.checkpoints.keys().collect::<Vec<_>>(), vec![&key(3, 20)]);
+        assert!(st.checkpoints[&key(3, 20)] <= 21);
+        assert!(st.ack_cursors.iter().all(|((x, _), o)| *x == key(3, 20) && *o <= 20));
     }
 
     #[tokio::test]
