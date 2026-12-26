@@ -90,6 +90,8 @@ struct ReadLane {
     sem: Option<Semaphore>,
     in_flight: AtomicU64,
     waiting: AtomicU64,
+    /// Reads that found no permit free.
+    waited: AtomicU64,
     total: AtomicU64,
     wait: Histogram,
 }
@@ -102,6 +104,7 @@ impl ReadLane {
             sem: (limit > 0).then(|| Semaphore::new(limit)),
             in_flight: AtomicU64::new(0),
             waiting: AtomicU64::new(0),
+            waited: AtomicU64::new(0),
             total: AtomicU64::new(0),
             wait: Histogram::default(),
         }
@@ -225,9 +228,13 @@ where
     let permit = match &rl.sem {
         Some(sem) => {
             let t0 = Instant::now();
-            let permit = {
-                let _waiting = Counter::inc(&rl.waiting);
-                sem.acquire().await.map_err(|e| TaskFailed(e.to_string()))?
+            let permit = match sem.try_acquire() {
+                Ok(p) => p,
+                Err(_) => {
+                    rl.waited.fetch_add(1, Ordering::Relaxed);
+                    let _waiting = Counter::inc(&rl.waiting);
+                    sem.acquire().await.map_err(|e| TaskFailed(e.to_string()))?
+                }
             };
             rl.wait.observe(t0.elapsed().as_secs_f64());
             Some(permit)
@@ -277,6 +284,7 @@ pub fn write_metrics(out: &mut String) {
         ("broker_storage_read_permits", "gauge", (|r: &ReadLane| r.limit as u64) as fn(&ReadLane) -> u64),
         ("broker_storage_reads_in_flight", "gauge", |r: &ReadLane| r.in_flight.load(Ordering::Relaxed)),
         ("broker_storage_reads_waiting", "gauge", |r: &ReadLane| r.waiting.load(Ordering::Relaxed)),
+        ("broker_storage_reads_waited_total", "counter", |r: &ReadLane| r.waited.load(Ordering::Relaxed)),
         ("broker_storage_reads_total", "counter", |r: &ReadLane| r.total.load(Ordering::Relaxed)),
     ] {
         let _ = writeln!(out, "# TYPE {name} {kind}");
@@ -391,6 +399,7 @@ mod tests {
         for needle in [
             "broker_storage_reads_in_flight{lane=\"tail\"}",
             "broker_storage_reads_waiting{lane=\"historical\"}",
+            "broker_storage_reads_waited_total{lane=\"historical\"}",
             "broker_storage_read_wait_seconds_bucket{lane=\"historical\",le=\"+Inf\"}",
             "broker_storage_read_wait_seconds_count{lane=\"tail\"}",
             "broker_storage_writes_in_flight ",

@@ -56,7 +56,7 @@
   <aside class="sidebar" id="sidebar"><details><summary>Primeiros passos</summary><ul><li><a href="index.html">Visão geral</a></li><li><a href="install.html">Instalação</a></li><li><a href="tutorial.html">Tutorial: sua primeira aplicação</a></li></ul></details><details><summary>Conceitos</summary><ul><li><a href="architecture.html">Arquitetura (interativa)</a></li><li><a href="exchanges.html">Exchanges são logs</a></li><li><a href="queues.html">Filas e agregados</a></li><li><a href="delivery.html">Entrega e confirmações (acks)</a></li><li><a href="dead-letters.html">Dead letters e redrive</a></li><li><a href="idempotency.html">Publicação idempotente</a></li></ul></details><details><summary>Recursos</summary><ul><li><a href="routing.html">Tipos de exchange e roteamento</a></li><li><a href="partitions.html">Partições</a></li><li><a href="retention.html">Retenção</a></li><li><a href="streams.html">Streams e grupos de consumidores</a></li><li><a href="transactions.html">Transações</a></li></ul></details><details><summary>Clientes e protocolos</summary><ul><li><a href="amqp091.html">AMQP 0-9-1 (Pika)</a></li><li><a href="amqp10.html">AMQP 1.0</a></li><li><a href="consumer-middleware.html">Middleware de consumidor em Python</a></li></ul></details><details open><summary>Operação</summary><ul><li><a href="configuration.html">Configuração</a></li><li><a href="storage.html">Backends de armazenamento</a></li><li><a href="data.html">Diretório de dados e volumes</a></li><li><a href="security.html">Usuários, permissões e TLS</a></li><li><a href="console.html">Console web</a></li><li><a href="monitoring.html" class="on" aria-current="page">Monitoramento e autoscaling</a></li><li><a href="backup.html">Backup e restauração</a></li><li><a href="integrity.html">Integridade do log</a></li><li><a href="kubernetes.html">Kubernetes</a></li><li><a href="releases.html">Versões e atualizações</a></li></ul></details><details><summary>Cluster</summary><ul><li><a href="clustering.html">Visão geral do cluster</a></li><li><a href="raft.html">Raft</a></li><li><a href="multi-raft.html">Multi-Raft</a></li><li><a href="membership.html">Membros e ressincronização</a></li></ul></details><details><summary>Referência</summary><ul><li><a href="arguments.html">Argumentos e headers</a></li><li><a href="admin-api.html">API HTTP de administração</a></li></ul></details></aside>
   <main class="content">
     <div class="crumb">Operação</div>
-    <article><div class="admonition note i18n-notice"><p>A versão em inglês desta página mudou depois desta tradução. <a href="../monitoring.html" hreflang="en">Leia o original</a></p></div><h1 id="monitoring-and-autoscaling">Monitoramento e autoscaling<a class="anchor" href="#monitoring-and-autoscaling" title="Permanent link">#</a></h1>
+    <article><h1 id="monitoring-and-autoscaling">Monitoramento e autoscaling<a class="anchor" href="#monitoring-and-autoscaling" title="Permanent link">#</a></h1>
 <h2 id="prometheus">Prometheus<a class="anchor" href="#prometheus" title="Permanent link">#</a></h2>
 <p>Colete <code>http://&lt;broker&gt;:8080/metrics</code>. As que merecem um dashboard:</p>
 <table>
@@ -126,6 +126,22 @@
 <tr>
 <td><code>broker_tiering_downloads_total</code>, <code>broker_tiering_range_reads_total</code>, <code>broker_tiering_downloaded_bytes_total</code>, <code>broker_tiering_cache_hits_total</code></td>
 <td>Leituras do histórico no S3: segmentos inteiros baixados, range requests, bytes vindos do S3 e leituras atendidas pelo cache</td>
+</tr>
+<tr>
+<td><code>broker_storage_reads_in_flight{lane}</code>, <code>broker_storage_reads_waiting{lane}</code>, <code>broker_storage_reads_waited_total{lane}</code>, <code>broker_storage_read_permits{lane}</code></td>
+<td>Leituras do armazenamento em andamento, esperando uma permissão e que precisaram esperar desde o início, e o limite da faixa; <code>lane</code> é <code>tail</code> (leituras recentes) ou <code>historical</code> (histórico)</td>
+</tr>
+<tr>
+<td><code>broker_storage_read_wait_seconds{lane}</code>, <code>broker_storage_reads_total{lane}</code></td>
+<td>Histograma do tempo que as leituras esperaram por uma permissão, e leituras desde o início</td>
+</tr>
+<tr>
+<td><code>broker_batch_cache_bytes</code>, <code>broker_batch_cache_batches</code>, <code>broker_batch_cache_capacity_bytes</code>, <code>broker_batch_cache_hits_total</code>, <code>broker_batch_cache_misses_total</code></td>
+<td>Lotes do log mantidos em memória para as entregas, e quantas leituras encontraram o seu lote ali</td>
+</tr>
+<tr>
+<td><code>broker_storage_writes_in_flight</code>, <code>broker_storage_write_threads</code>, <code>broker_storage_writes_total</code>, <code>broker_storage_write_queue_seconds</code></td>
+<td>Escritas em andamento nas threads dedicadas, quantas threads são, escritas desde o início e um histograma do tempo que uma escrita esperou por uma thread</td>
 </tr>
 <tr>
 <td><code>broker_memory_anon_rss_bytes</code>, <code>broker_memory_high_watermark_bytes</code>, <code>broker_memory_circuit_breaker_tripped</code></td>

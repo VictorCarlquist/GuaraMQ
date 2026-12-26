@@ -202,15 +202,16 @@ def test_replay_storm_keeps_writes_flowing_within_the_read_budget(make_broker):
     # Every replay delivered the whole history.
     for i in range(replayers):
         assert results[i] == set(range(1, N + 1)), f"storm-{i}: {len(results[i])} of {N}"
-    # The historical lane never exceeded its budget and was really contended.
+    # The historical lane never exceeded its budget (that it was contended: below).
     assert sampler.peak("broker_storage_reads_in_flight") <= HISTORICAL
-    assert sampler.peak("broker_storage_reads_waiting") > 0, "the storm never queued on the lane"
     # Writes kept flowing during the storm, with bounded latency.
     assert pub.errors == 0
     assert len(pub.confirmed) > 50, len(pub.confirmed)
     worst = max(pub.lat)
     assert worst < 2.0, f"a publish waited {worst:.2f}s behind the replays"
     m = wait_idle(b)
+    # (A counter: the gauge is only above zero between two samples.)
+    assert hist(m, "broker_storage_reads_waited_total") > 0, "the storm never queued on the lane"
     assert m["broker_storage_writes_total"] > 0
     assert m['broker_storage_read_wait_seconds_count{lane="historical"}'] > 0
     assert live_ids(b, len(pub.confirmed)) >= set(pub.confirmed)
