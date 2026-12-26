@@ -60,7 +60,7 @@
 <p>Toda release do GuaraMQ é automatizada a partir de uma tag git. Enviar <code>vX.Y.Z</code> dispara o pipeline de CI para executar a suíte de testes, compilar imagens multiarquitetura (<code>amd64</code> e <code>arm64</code>), fazer a varredura de vulnerabilidades, assinar os artefatos e publicar o GitHub Release. Nenhuma release é gerada manualmente em um notebook.</p>
 <h2 id="images">Imagens<a class="anchor" href="#images" title="Permanent link">#</a></h2>
 <p>As imagens de contêiner são publicadas no GitHub Container Registry:</p>
-<div class="hl"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.1
+<div class="hl"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.4.0
 </code></pre></div>
 
 <table>
@@ -73,13 +73,13 @@
 </thead>
 <tbody>
 <tr>
-<td><code>0.3.1</code></td>
+<td><code>0.4.0</code></td>
 <td>Exatamente aquela release</td>
 <td>Nunca</td>
 </tr>
 <tr>
-<td><code>0.3</code></td>
-<td>A versão <code>0.3.x</code> mais recente</td>
+<td><code>0.4</code></td>
+<td>A versão <code>0.4.x</code> mais recente</td>
 <td>Sim, a cada patch</td>
 </tr>
 <tr>
@@ -88,9 +88,9 @@
 <td>Sim</td>
 </tr>
 <tr>
-<td><code>0.3.0-rc.1</code></td>
+<td><code>0.4.0-rc.1</code></td>
 <td>Uma release candidate</td>
-<td>Nunca; não move <code>0.3</code> nem <code>latest</code></td>
+<td>Nunca; não move <code>0.4</code> nem <code>latest</code></td>
 </tr>
 <tr>
 <td><code>edge</code></td>
@@ -104,7 +104,7 @@
 </tr>
 </tbody>
 </table>
-<p>Em produção, fixe sempre a versão completa (<code>0.3.1</code>) ou, melhor ainda, o digest imutável (<code>ghcr.io/victorcarlquist/guaramq@sha256:...</code>). Deixe <code>latest</code> e <code>edge</code> apenas para desenvolvimento local.</p>
+<p>Em produção, fixe sempre a versão completa (<code>0.4.0</code>) ou, melhor ainda, o digest imutável (<code>ghcr.io/victorcarlquist/guaramq@sha256:...</code>). Deixe <code>latest</code> e <code>edge</code> apenas para desenvolvimento local.</p>
 <div class="admonition note">
 <p class="admonition-title">Nota</p>
 <p>Não existe uma tag flutuante <code>0</code> enquanto o GuaraMQ estiver na série <code>0.x</code>, pois versões <em>minor</em> durante a fase <code>0.x</code> podem introduzir mudanças incompatíveis.</p>
@@ -120,13 +120,13 @@
 </ul>
 <h2 id="verifying-an-image">Verificando a autenticidade de uma imagem<a class="anchor" href="#verifying-an-image" title="Permanent link">#</a></h2>
 <p>As imagens são assinadas com o <a href="https://docs.sigstore.dev/">cosign</a> no modo <em>keyless</em>. Em vez de depender de uma chave estática que poderia vazar, a assinatura comprova criptograficamente que a imagem foi compilada pelo workflow oficial deste repositório a partir da tag correspondente:</p>
-<div class="hl"><pre><span></span><code>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.1<span class="w"> </span><span class="se">\</span>
+<div class="hl"><pre><span></span><code>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.4.0<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">&#39;^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
 
 <p>Cada imagem também inclui um SBOM e um atestado de proveniência de build:</p>
-<div class="hl"><pre><span></span><code>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.1<span class="w"> </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .SBOM }}&#39;</span>
+<div class="hl"><pre><span></span><code>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.4.0<span class="w"> </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .SBOM }}&#39;</span>
 </code></pre></div>
 
 <h2 id="versions">Versionamento e compatibilidade<a class="anchor" href="#versions" title="Permanent link">#</a></h2>
@@ -142,7 +142,7 @@
 </thead>
 <tbody>
 <tr>
-<td>Patch (<code>0.3.0</code> → <code>0.3.1</code>)</td>
+<td>Patch (<code>0.4.0</code> → <code>0.4.1</code>)</td>
 <td>Sem alterações</td>
 <td>Sem alterações</td>
 <td>Sim</td>
@@ -175,7 +175,7 @@
 </ol>
 <p>Se as notas da release indicarem que a atualização não suporta modo <em>rolling</em>, pare o cluster inteiro, atualize todos os nós e inicie o cluster novamente.</p>
 <h2 id="security-fixes">Correções de segurança<a class="anchor" href="#security-fixes" title="Permanent link">#</a></h2>
-<p>As imagens base e os crates Rust são atualizados semanalmente pelo Dependabot, e cada merge na <code>main</code> publica uma nova imagem <code>edge</code>. Quando um alerta de segurança afeta o GuaraMQ, a correção sai em uma nova versão patch. Tags já publicadas nunca são recompiladas ou sobrescritas — <code>0.3.1</code> sempre corresponde exatamente aos mesmos bytes.</p>
+<p>As imagens base e os crates Rust são atualizados semanalmente pelo Dependabot, e cada merge na <code>main</code> publica uma nova imagem <code>edge</code>. Quando um alerta de segurança afeta o GuaraMQ, a correção sai em uma nova versão patch. Tags já publicadas nunca são recompiladas ou sobrescritas — <code>0.4.0</code> sempre corresponde exatamente aos mesmos bytes.</p>
 <h2 id="cutting-a-release-maintainers">Publicando uma release (mantenedores)<a class="anchor" href="#cutting-a-release-maintainers" title="Permanent link">#</a></h2>
 <div class="hl"><pre><span></span><code><span class="c1"># 1. Atualize a versão no Cargo.toml e, numa minor ou major, escreva as notas em</span>
 <span class="c1">#    .github/release-notes/X.Y.Z.md (a atualização é nó a nó?); faça o merge na main</span>

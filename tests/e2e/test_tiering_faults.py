@@ -423,12 +423,12 @@ def test_an_exchange_declared_again_starts_clean(make_broker):
     assert replay(b, 150) == list(range(1000, 1150))
 
 
-@pytest.mark.skipif(not os.environ.get("GUARAMQ_OLD_BIN"), reason="needs GUARAMQ_OLD_BIN (0.3.1 or earlier)")
+@pytest.mark.skipif(not os.environ.get("GUARAMQ_0_3_BIN"), reason="set GUARAMQ_0_3_BIN to the 0.3.1 binary")
 def test_segments_tiered_by_an_earlier_version(make_broker):
     bucket = new_bucket()
     b = make_broker(*args(bucket=bucket))
     b.kill()
-    current, b.binary = b.binary, os.environ["GUARAMQ_OLD_BIN"]
+    current, b.binary = b.binary, os.environ["GUARAMQ_0_3_BIN"]
     shutil.rmtree(b.data_dir)
     os.mkdir(b.data_dir)
     b.start()
@@ -438,8 +438,7 @@ def test_segments_tiered_by_an_earlier_version(make_broker):
     assert until(lambda: len(segs(b, "log")) == 2)
     b.kill()
     old = [k for k in keys(bucket) if k.count("/") == 1]
-    if not old:
-        pytest.skip("GUARAMQ_OLD_BIN already uses the current names")
+    assert old, "GUARAMQ_0_3_BIN already uses the current names"
     open(only_in_s3(b)[0], "w").close()  # and one that a full disk left empty
     b.binary = current
     b.start()

@@ -21,7 +21,7 @@ If you prefer not to compile from source, run the official container image direc
 
 ```bash
 docker run -d --name guaramq -p 5672:5672 -p 8080:8080 -v guaramq-data:/data ghcr.io/victorcarlquist/guaramq:latest
-docker logs -f guaramq   # wait for "GuaraMQ v0.3.1 pronto"; Ctrl+C stops following logs, not the broker
+docker logs -f guaramq   # wait for "GuaraMQ v0.4.0 pronto"; Ctrl+C stops following logs, not the broker
 ```
 
 Use `docker stop guaramq` to stop the broker and `docker start guaramq` to bring it back with the same data. If you omit `-d`, GuaraMQ runs in the foreground of your current terminal — just open a second terminal to run the [tutorial](tutorial.html).

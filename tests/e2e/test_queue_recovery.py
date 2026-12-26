@@ -196,11 +196,11 @@ def test_a_purge_during_a_redrive_frees_the_aggregate(make_broker, restart):
     c.close()
 
 
-@pytest.mark.skipif(not os.environ.get("GUARAMQ_OLD_BIN"), reason="needs GUARAMQ_OLD_BIN (0.3.1 or earlier)")
+@pytest.mark.skipif(not os.environ.get("GUARAMQ_0_3_BIN"), reason="set GUARAMQ_0_3_BIN to the 0.3.1 binary")
 def test_an_aggregate_stuck_by_an_earlier_version_recovers(make_broker):
     b = make_broker()
     b.kill()
-    current, b.binary = b.binary, os.environ["GUARAMQ_OLD_BIN"]
+    current, b.binary = b.binary, os.environ["GUARAMQ_0_3_BIN"]
     b.start()
     c = b.connect()
     ch = c.channel()

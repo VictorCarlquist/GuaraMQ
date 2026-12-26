@@ -89,16 +89,23 @@ jobs:
         run: |
           pip install -r tests/e2e/requirements.txt
           cargo build --locked --bin guaramq
-      - name: Previous release's binary
-        # The rolling upgrade tests start from it. Update it with each release.
+      - name: Binaries of earlier releases
+        # PREVIOUS: the rolling upgrade tests start from it. Update it with
+        # each release. V0_3: the last one with the old names on S3 and the
+        # old queue bugs, whose data must still open.
         if: matrix.shard == 'rest'
         env:
-          PREVIOUS: ghcr.io/victorcarlquist/guaramq:0.3.1@sha256:7b111f577e13c4556c05fec62998f2688396f1c05e3ae3588ec72929aafc6441
+          PREVIOUS: ghcr.io/victorcarlquist/guaramq:0.4.0@sha256:ba8d64ae9e47a13831e0e668139e581858f2771c3528112b5cc2c9b07e6db4d0
+          V0_3: ghcr.io/victorcarlquist/guaramq:0.3.1@sha256:7b111f577e13c4556c05fec62998f2688396f1c05e3ae3588ec72929aafc6441
         run: |
-          id=$(docker create "$PREVIOUS")
-          docker cp "$id:/usr/local/bin/guaramq" "$RUNNER_TEMP/guaramq-previous"
-          docker rm "$id"
-          echo "GUARAMQ_OLD_BIN=$RUNNER_TEMP/guaramq-previous" >> "$GITHUB_ENV"
+          fetch() {
+            id=$(docker create "$1")
+            docker cp "$id:/usr/local/bin/guaramq" "$RUNNER_TEMP/$2"
+            docker rm "$id"
+            echo "$3=$RUNNER_TEMP/$2" >> "$GITHUB_ENV"
+          }
+          fetch "$PREVIOUS" guaramq-previous GUARAMQ_OLD_BIN
+          fetch "$V0_3" guaramq-0.3 GUARAMQ_0_3_BIN
       - name: Wait for PostgreSQL and S3
         run: .github/scripts/services.sh wait
       - name: Tests
