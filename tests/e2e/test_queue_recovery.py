@@ -1,9 +1,10 @@
 """What a queue still has to deliver survives replays, purges, retention and
-crashes: #103, #104, #105 and #106."""
+crashes: #103, #104, #105, #106, #135 and #136."""
 
 import os
 import time
 
+import pika
 import pytest
 
 from test_paging import consume as consume_from
@@ -269,3 +270,114 @@ def test_a_recovered_ack_reaches_an_event_left_in_the_log(make_broker, monkeypat
     got = [m[2] for m in drain(c.channel(), Q, 8, timeout=3)]
     assert sorted(got) == sorted({b"%d" % i for i in range(1, 9)} - set(acked)), (acked, got)
     c.close()
+
+
+# ---------------------------------------------------------------- #135
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_an_exchange_declared_again_starts_over(make_broker, mode):
+    args, ex_args = backend_args(mode)
+    b = make_broker(*args, "--queue-resident-limit", "5")
+    c = b.connect()
+    ch = c.channel()
+    declare(ch, ex_args)
+    ch.exchange_declare("kept", "direct", durable=True, arguments=ex_args)
+    ch.queue_bind(Q, "kept", "k")
+    for i in range(20):
+        publish(ch, X, "k", b"old", agg=f"a{i % 3}")
+        publish(ch, "kept", "k", b"kept", agg=f"k{i % 3}")
+    assert len(consume(b, 30)) == 30
+    time.sleep(1.5)  # a checkpoint
+    for size in (12, 8):  # twice, and shorter each time
+        begin = time.time()
+        ch.exchange_delete(X)
+        assert time.time() - begin < 3, "the deletion waited for something"
+        assert until(lambda: queue(b)["messages_ready"] <= 10)
+        declare(ch, ex_args)
+        for i in range(size):
+            publish(ch, X, "k", b"new", agg=f"a{i % 3}", expected=i // 3)
+    ready = queue(b)["messages_ready"]
+    c.close()
+    b.restart()
+    assert queue(b)["messages_ready"] == ready >= 8
+    got = consume(b, 30, timeout=2)
+    new = [d for d in got if d[0].startswith("a")]
+    assert sorted(new) == sorted((f"a{i % 3}", i // 3 + 1) for i in range(8))
+    assert len(got) == ready
+    time.sleep(1.5)
+    b.restart()
+    assert queue(b)["messages_ready"] == 0
+
+
+@pytest.mark.parametrize("groups", ["raft", "multi-raft"])
+def test_an_exchange_declared_again_survives_a_change_of_leader(groups):
+    from test_multi_raft import MultiCluster
+    from test_raft import RaftCluster, connect_retry
+    multi = groups == "multi-raft"
+    c = MultiCluster(3) if multi else RaftCluster(3)
+    try:
+        leader = c.leaders()[0] if multi else c.leader()[0]
+        tag = f"{{{c.tag_for(leader, 0)}}}." if multi else ""
+        x, q = f"{tag}x", f"{tag}q"
+        conn = connect_retry(leader)
+        ch = conn.channel()
+        declare(ch, x=x, q=q)
+        for i in range(20):
+            publish(ch, x, "k", b"old", agg=f"a{i % 3}")
+        assert len(drain(ch, q, 20, timeout=15)) == 20
+        time.sleep(1.5)  # a checkpoint
+        ch.exchange_delete(x)
+        declare(ch, x=x, q=q)
+        for i in range(9):
+            publish(ch, x, "k", b"%d" % i, agg=f"a{i % 3}")
+        conn.close()
+        leader.kill()
+        leader = c.leaders(exclude=(leader,))[0] if multi else c.leader(exclude=(leader,))[0]
+        conn = connect_retry(leader)
+        got = drain(conn.channel(), q, 9, timeout=15)
+        assert sorted(m[2] for m in got) == [b"%d" % i for i in range(9)]
+        conn.close()
+    finally:
+        c.close()
+
+
+# ---------------------------------------------------------------- #136
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_events_of_a_removed_binding_survive_restarts(make_broker, mode):
+    args, ex_args = backend_args(mode)
+    b = make_broker(*args, "--queue-resident-limit", "5")
+    c = b.connect()
+    ch = c.channel()
+    declare(ch, ex_args)
+    ch.exchange_declare("h", "headers", durable=True, arguments=ex_args)
+    match = {"x-match": "all", "type": "a", "n": 7}
+    ch.queue_bind(Q, "h", "", arguments=match)
+    for i in range(12):
+        publish(ch, X, "k", b"%d" % i, agg=f"a{i % 3}")
+        ch.basic_publish("h", "", b"h%d" % i, pika.BasicProperties(headers={"type": "a", "n": 7, "x-aggregate-id": f"h{i % 3}"}))
+    ch.queue_unbind(Q, X, "k")
+    ch.queue_unbind(Q, "h", "", arguments=match)
+    publish(ch, X, "k", b"after the unbind", agg="a0")
+    c.close()
+    assert queue(b)["messages_ready"] == 24
+    b.restart()
+    assert queue(b)["messages_ready"] == 24
+    first = consume(b, 10)
+    assert len(first) == 10
+    b.kill()
+    b.start()
+    # Bound again: only what is published from now on is new.
+    c = b.connect()
+    ch = c.channel()
+    ch.queue_bind(Q, X, "k")
+    publish(ch, X, "k", b"new", agg="a0")
+    c.close()
+    assert until(lambda: queue(b)["messages_ready"] == 15), queue(b)
+    got = first + consume(b, 30, timeout=2)
+    assert len(got) == 25 and len(set(got)) == 25
+    time.sleep(1.5)
+    b.restart()
+    assert queue(b)["messages_ready"] == 0
