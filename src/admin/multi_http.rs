@@ -9,6 +9,8 @@
 //! | `GET /api/queues/{vhost}/{name}` | The same, in the RabbitMQ management format KEDA's `rabbitmq` scaler reads |
 //! | `GET /metrics` | Prometheus: group leadership/terms, cache, router, queues led here |
 //! | `POST /admin/groups/{g}/transfer-leader/{node}` | Manual leadership hand-over (sent to the group leader) |
+//! | `GET /admin/queues` | Metrics of every queue, from each group's leader (503 if a group has none) |
+//! | `PATCH /admin/exchanges/{x}/config` | Runtime arguments (codecs, segment size, retention), applied by the owning group's leader |
 //! | `POST /admin/queues/{q}/redrive` | DLQ redrive on the owning group's leader (`{"aggregate_id": ...}` optional) |
 //! | `GET /admin/exchanges/{x}/storage`, `POST .../storage/accept-loss` | This node's replica integrity |
 //! | `GET/PUT/DELETE /admin/consumer-groups...` | Stream consumer groups of every Raft group (served by each group's leader) |
@@ -25,7 +27,7 @@ use crate::core::api::BrokerApi;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use openraft::async_runtime::WatchReceiver;
 use serde_json::json;
@@ -48,7 +50,9 @@ pub async fn run(
         .route("/api/queues/{vhost}/{name}", get(rabbitmq_queue))
         .route("/metrics", get(metrics))
         .route("/admin/groups/{g}/transfer-leader/{to}", post(transfer))
+        .route("/admin/queues", get(list_queues))
         .route("/admin/queues/{q}/redrive", post(redrive))
+        .route("/admin/exchanges/{x}/config", patch(configure_exchange))
         .route("/admin/exchanges/{x}/storage", get(storage))
         .route("/admin/exchanges/{x}/storage/accept-loss", post(accept_loss))
         .route("/admin/backup", post(run_backup))
@@ -299,21 +303,58 @@ async fn physical_of(n: &MultiNode, exchange: &str) -> Result<Vec<String>, CoreE
     Err(CoreError::NotFound(format!("no exchange '{exchange}'")))
 }
 
-/// Consumer groups of every Raft group (each served by its leader).
-async fn list_groups(State(n): State<Arc<MultiNode>>) -> Response {
+/// The lists `op` returns on the leader of every Raft group, as one. An
+/// error if a group does not answer: a partial list would look complete.
+async fn from_every_group(n: &MultiNode, op: AdminOp) -> Result<Vec<serde_json::Value>, String> {
     let mut all = Vec::new();
     for g in 0..n.slots.len() as u32 {
-        match n.router.admin(g, AdminOp::ConsumerGroups).await {
+        match n.router.admin(g, op.clone()).await {
             Ok(AdminResult::Json(s)) => {
                 if let Ok(serde_json::Value::Array(v)) = serde_json::from_str(&s) {
                     all.extend(v);
                 }
             }
             Ok(_) => {}
-            Err(e) => return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": format!("grupo {g}: {e}")}))).into_response(),
+            Err(e) => return Err(format!("grupo {g}: {e}")),
         }
     }
-    Json(json!({"groups": all})).into_response()
+    Ok(all)
+}
+
+/// Consumer groups of every Raft group.
+async fn list_groups(State(n): State<Arc<MultiNode>>) -> Response {
+    match from_every_group(&n, AdminOp::ConsumerGroups).await {
+        Ok(all) => Json(json!({"groups": all})).into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn list_queues(State(n): State<Arc<MultiNode>>) -> Response {
+    match from_every_group(&n, AdminOp::Queues).await {
+        Ok(all) => Json(all).into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn configure_exchange(
+    State(n): State<Arc<MultiNode>>,
+    Path(exchange): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let changes = match crate::admin::http::json_args(&body) {
+        Ok(a) => a,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    };
+    let g = n.router.placement.group_of(&exchange);
+    let (code, body) = match n.router.admin(g, AdminOp::ConfigureExchange { exchange, changes }).await {
+        Ok(AdminResult::Json(s)) => (StatusCode::OK, serde_json::from_str(&s).unwrap_or_default()),
+        Ok(_) => (StatusCode::INTERNAL_SERVER_ERROR, json!({"error": "unexpected reply"})),
+        Err(CoreError::NotFound(m)) => (StatusCode::NOT_FOUND, json!({"error": m})),
+        Err(CoreError::PreconditionFailed(m)) => (StatusCode::BAD_REQUEST, json!({"error": m})),
+        Err(e @ CoreError::NotLeader(_)) => (StatusCode::SERVICE_UNAVAILABLE, json!({"error": e.to_string()})),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, json!({"error": e.to_string()})),
+    };
+    (code, Json(body)).into_response()
 }
 
 async fn reset_group(

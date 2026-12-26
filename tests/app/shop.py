@@ -545,23 +545,28 @@ class Shop:
         self.service("q.carts", self.consumer("q.carts", self.accept, nacks=False))
         self.settle(idle=UNREAD - {"q.carts"})
         self.check_queue("q.carts", QUEUES["q.carts"][2])
-        # Read by everyone: all but the segment being written goes, S3 included.
+        # Read by everyone: everything goes, S3 included.
         end, left = time.time() + 120, None
         while time.time() < end:
             objects = collections.Counter(k.split("/")[0] for k in keys(self.bucket))
-            left = {x: (n, objects[x]) for x in EXPIRING if (n := len(self.segments(x))) > 1 or objects[x]}
+            left = {x: (n, objects[x]) for x in EXPIRING
+                    if (n := self.head(x) + 1 - self.start_of(x)) or objects[x]}
             if not left:
                 break
             time.sleep(0.5)
         if left:
-            self.bug(f"expired events not deleted (local segments, S3 objects): {left}")
+            self.bug(f"expired events not deleted (events, S3 objects): {left}")
         lost = set(self.sent[SESSIONS]) - {g.id for g in self.got["q.sessions"]}
         if lost:
             self.bug(f"q.sessions: {len(lost)} events deleted before they were delivered, e.g. {sorted(lost)[:3]}")
         # Forced: the queue forgets what was deleted and delivers the rest.
+        ch = self.channel()
+        for i in range(20):
+            self.publish(ch, CLICKS, "", f"clicks-later-{i}", f"later-{i % 5}")
+        ch.connection.close()
         self.logs[CLICKS] = rest = self.dump(CLICKS)
-        if len(rest) == len(self.sent[CLICKS]):
-            self.bug(f"{CLICKS}: nothing was deleted")
+        if len(rest) != 20:
+            self.bug(f"{CLICKS}: {len(rest)} events in the log, 20 expected")
         self.service("q.clicks", self.consumer("q.clicks", self.accept, nacks=False))
         self.settle(idle=UNREAD - {"q.carts", "q.clicks"})
         self.check_queue("q.clicks", QUEUES["q.clicks"][2])
@@ -587,10 +592,6 @@ class Shop:
         status, _ = self.http(f"/admin/exchanges/{x}/events/{first.offset}")
         if status != 404:
             self.bug(f"{x}: deleted offset {first.offset} answers HTTP {status}")
-        want = self.dump(x)[0]
-        for how in ("by stream", "by replay"):
-            if (r := self.fetch(how, x, {"offset": 1, "routing_key": ""})) != want["message_id"]:
-                self.bug(f"{x}: reading {how} from 1 gives {r}, the log starts with {want['message_id']} ({start})")
         ch = self.channel()
         self.publish(ch, x, "", first.id, first.aggregate)
         if self.head(x) != head:
@@ -599,6 +600,9 @@ class Shop:
         self.publish(ch, x, "", "sessions-later", first.aggregate)
         ch.connection.close()
         later = self.dump(x)[-1]
+        for how in ("by stream", "by replay"):
+            if (r := self.fetch(how, x, {"offset": 1, "routing_key": ""})) != later["message_id"]:
+                self.bug(f"{x}: reading {how} from 1 gives {r}, the log starts with {later['message_id']} ({start})")
         if (later["message_id"], later["version"]) != ("sessions-later", known + 1):
             self.bug(f"{x}: {first.aggregate} was at version {known}, the next event is {later}")
         self.settle(idle=UNREAD - {"q.carts", "q.clicks"})

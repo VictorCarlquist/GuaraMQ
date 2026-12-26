@@ -325,7 +325,11 @@ impl Broker {
         let _w = self.inner.tx_log_lock.lock().await;
         let Ok(head) = ev.latest_global_offset(TX_LOG).await else { return };
         let open = self.inner.tx_open.lock().unwrap().iter().next().copied();
-        let cut = open.unwrap_or(head);
+        let mut cut = open.unwrap_or(head);
+        // Whole segments are enough here: the newest one is not closed early.
+        if let Ok(Some((newest, _, _))) = ev.segment_sizes(TX_LOG).await.map(|s| s.last().copied()) {
+            cut = cut.min(newest);
+        }
         if cut > ev.log_start(TX_LOG).await.unwrap_or(1) {
             match ev.truncate_before(TX_LOG, cut).await {
                 Ok(_) | Err(StorageError::Unsupported(_)) => {}

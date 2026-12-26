@@ -23,11 +23,11 @@ def log_view(b, x, **params):
     return body
 
 
-def wait_start(b, x, cond, timeout=15):
+def wait_start(b, x, cond, timeout=15, **params):
     deadline = time.time() + timeout
-    v = log_view(b, x)
+    v = log_view(b, x, **params)
     while time.time() < deadline:
-        v = log_view(b, x)
+        v = log_view(b, x, **params)
         if cond(v["log_start"]):
             return v
         time.sleep(0.3)
@@ -67,9 +67,59 @@ def test_safe_retention_stops_at_the_oldest_pending_pointer(make_broker):
     # Everything pending is still deliverable.
     rest = drain(ch, "q", 60, timeout=10)
     assert len(rest) == 60
-    # Nothing pending any more: retention goes all the way (newest event kept).
-    v = wait_start(b, "ret.safe", lambda s: s > oldest_pending)
-    assert v["log_start"] <= head and log_view(b, "ret.safe")["head"] == head
+    # Nothing pending any more: retention goes all the way.
+    v = wait_start(b, "ret.safe", lambda s: s == head + 1)
+    assert v["head"] == head and v["events"] == []
+    c.close()
+
+
+def test_a_quiet_exchange_expires(make_broker):
+    """The events do not fill a segment, and nothing is published after them:
+    they expire anyway, except what a queue still needs."""
+    b = make_broker(*FAST)
+    x = "ret.quiet"
+    c, ch = setup(b, x, {"x-segment-max-bytes": 64 << 20, "x-retention-ms": 1000})
+    for v in range(10):
+        publish(ch, x, "k", b"e%d" % v, agg="a", expected=v)
+    assert len(drain(ch, "q", 9, timeout=10)) == 9
+    time.sleep(2.5)
+    assert log_view(b, x)["log_start"] <= 10, "event 10 is still pending"
+    assert [m[2] for m in drain(ch, "q", 1, timeout=10)] == [b"e9"]
+    v = wait_start(b, x, lambda s: s == 11)
+    assert (v["head"], v["events"], v["next"]) == (10, [], None)
+    status, newest = b.http(f"/admin/exchanges/{x}/events")
+    assert (newest["events"], newest["next"]) == ([], None)
+    c.close()
+    # Offsets and versions go on from there, also after a restart.
+    b.restart()
+    c = b.connect()
+    ch = c.channel()
+    ch.confirm_delivery()
+    assert log_view(b, x)["head"] == 10
+    publish(ch, x, "k", b"later", agg="a", expected=10)
+    (m, props, body), = drain(ch, "q", 1, timeout=10)
+    assert (body, props.headers["x-event-version"], props.headers["x-global-offset"]) == (b"later", 11, 11)
+    c.close()
+
+
+def test_slow_traffic_expires_while_it_goes_on(make_broker):
+    """Never quiet and never a full segment: what expired is still deleted,
+    and nothing recent is."""
+    b = make_broker(*FAST)
+    x = "ret.slow"
+    c, ch = setup(b, x, {"x-segment-max-bytes": 64 << 20, "x-retention-ms": 1500})
+    ch.queue_unbind("q", x, "k")
+    begin, at, oldest = time.time(), [], 0
+    while time.time() - begin < 10:
+        at.append(time.time())
+        publish(ch, x, "k", b"e", agg=f"a{len(at)}")
+        start = log_view(b, x)["log_start"]
+        now = time.time()
+        assert start == 1 or now - at[start - 2] > 1.4, "a recent event was deleted"
+        oldest = max(oldest, now - at[start - 1] if start <= len(at) else 0)
+        time.sleep(0.1)
+    # At most twice the retention, plus a few passes.
+    assert start > 1 and oldest < 5.0, (start, oldest)
     c.close()
 
 
@@ -234,5 +284,85 @@ def test_raft_replicas_truncate_at_the_same_point():
                 break
             time.sleep(0.5)
         assert len(set(starts.values())) == 1 and next(iter(starts.values())) > 1, starts
+    finally:
+        c.close()
+
+
+def test_multi_raft_configures_an_exchange_from_any_node():
+    from test_multi_raft import MultiCluster
+    from test_raft import connect_retry
+    c = MultiCluster(3, extra=FAST)
+    try:
+        leaders = c.leaders()
+        names = {}
+        for g, leader in leaders.items():
+            tag = c.tag_for(leader, g)
+            x, queue = names[g] = f"{{{tag}}}.cfg", f"{{{tag}}}.q"
+            conn = connect_retry(leader)
+            ch = conn.channel()
+            ch.confirm_delivery()
+            ch.exchange_declare(x, "direct", durable=True, arguments={"x-partitions": 2} if g == 1 else {})
+            ch.queue_declare(queue, durable=True)
+            ch.queue_bind(queue, x, "k")
+            fill(ch, x, 10)
+            assert len(drain(ch, queue, 10, timeout=15)) == 10
+            conn.close()
+        for n in c.nodes:
+            status, body = n.http("/admin/queues")
+            assert status == 200 and {m["queue"] for m in body} == {queue for _, queue in names.values()}, body
+        for g, (x, _) in names.items():
+            other = next(n for n in c.nodes if n is not leaders[g])
+            path = f"/admin/exchanges/{q(x)}/config"
+            assert other.http(path, "PATCH", {"x-partitions": 3})[0] == 400
+            assert other.http(path, "PATCH", {"x-retention-ms": "soon"})[0] == 400
+            status, body = other.http(path, "PATCH", {"x-retention-ms": 1000})
+            assert status == 200 and body["exchange"] == x and "x-retention-ms" in str(body["arguments"]), body
+        assert c.nodes[0].http("/admin/exchanges/nope/config", "PATCH", {"x-retention-ms": 1})[0] == 404
+        # Applied by the leader, and every replica empties its log.
+        for g, (x, _) in names.items():
+            for n in c.nodes:
+                for p in range(2 if g == 1 else 1):
+                    v = wait_start(n, x, lambda s: s > 1, partition=p)
+                    assert v["log_start"] == v["head"] + 1, v
+    finally:
+        c.close()
+
+
+def test_a_replica_joins_after_everything_expired():
+    """The node comes back when retention already deleted every event it
+    missed, also those written after the last Raft snapshot."""
+    from test_multi_raft import MultiCluster
+    from test_raft import connect_retry
+    c = MultiCluster(3, extra=(*FAST, "--raft-snapshot-every", "40", "--raft-balance-interval-ms", "0"))
+    try:
+        leader = c.leaders()[0]
+        victim = next(n for n in c.nodes if n is not leader)
+        tag = c.tag_for(leader, 0)
+        x = f"{{{tag}}}.late"
+        victim.kill()
+        leader = c.leaders(exclude=(victim,))[0]
+        conn = connect_retry(leader)
+        ch = conn.channel()
+        ch.confirm_delivery()
+        ch.exchange_declare(x, "direct", durable=True, arguments={"x-retention-ms": 1000})
+        for v in range(100):
+            publish(ch, x, "k", b"e", agg="a", expected=v)
+        wait_start(leader, x, lambda s: s == 101)
+        for v in range(100, 105):  # not enough for another snapshot
+            publish(ch, x, "k", b"e", agg="a", expected=v)
+        wait_start(leader, x, lambda s: s == 106)
+        victim.start()
+        deadline = time.time() + 30
+        view = {}
+        while time.time() < deadline and view.get("log_start") != 106:
+            time.sleep(0.3)
+            status, view = victim.http(f"/admin/exchanges/{q(x)}/events?from=1&limit=1")
+        assert view.get("log_start") == 106, (view, victim.log()[-3000:])
+        publish(ch, x, "k", b"e", agg="a", expected=105)
+        conn.close()
+        wait_head = time.time() + 10
+        while time.time() < wait_head and log_view(victim, x)["head"] != 106:
+            time.sleep(0.2)
+        assert log_view(victim, x)["head"] == 106
     finally:
         c.close()

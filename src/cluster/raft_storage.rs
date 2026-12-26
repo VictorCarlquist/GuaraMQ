@@ -24,7 +24,7 @@ use super::raft_node::{Command, CommandResult, TypeConfig};
 use super::raft_wal::{self, GroupKey, RaftWal};
 use crate::storage::traits::{
     EventLogStore, ExchangeStorageOptions, NewEvent, QueueRecoveredState, QueueStateStore,
-    StorageError, StoredEvent, TopologySnapshot, TopologyStore,
+    StorageError, StoredEvent, TopologySnapshot, TopologyStore, start_and_floors,
 };
 use futures::{Stream, TryStreamExt};
 use openraft::alias::{EntryOf, LogIdOf, SnapshotMetaOf, SnapshotOf, StoredMembershipOf, VoteOf};
@@ -599,10 +599,10 @@ impl StoreStateMachine {
                 Err(err) => return Err(io_err(err)),
             };
             exchanges.push((e.name.clone(), crate::core::broker::exchange_options(e), head));
-            let start = s.events.log_start(&e.name).await.unwrap_or(1);
+            let (start, floors) = start_and_floors(&*s.events, &e.name).await.map_err(io_err)?;
             starts.push((e.name.clone(), start));
             if start > 1 {
-                retired.push((e.name.clone(), s.events.retired_versions(&e.name).await.map_err(io_err)?));
+                retired.push((e.name.clone(), floors));
             }
         }
         let mut queues = Vec::new();
@@ -669,20 +669,16 @@ impl StoreStateMachine {
                     }
                     // Retention kept running after the snapshot was built and
                     // the peer no longer has `local + 1`: restart at its log
-                    // start. Its floors cover only events before that start,
-                    // so they are exact as long as the start is within the
-                    // snapshot (events after `head` arrive through the Raft
-                    // log and must find the versions as of `head`).
-                    Ok(evs) if evs.first().is_some_and(|e| e.global_offset > local + 1) => {
+                    // start, with its floors. The start may be past `head`:
+                    // the events in between arrive through the Raft log and
+                    // are skipped as already applied, and the first one kept
+                    // finds the versions just below it.
+                    // (No event at all: retention may have emptied its log.)
+                    Ok(evs) if evs.first().is_none_or(|e| e.global_offset > local + 1) => {
                         match fetcher.log_floor(peer, exchange).await {
-                            Ok((start, floors)) if start > local + 1 && start <= head + 1 => {
+                            Ok((start, floors)) if start > local + 1 => {
                                 restart = Some((start, floors));
                                 break;
-                            }
-                            Ok((start, _)) if start > head + 1 => {
-                                last_err = format!(
-                                    "peer {peer} already deleted every event before {start}, past the snapshot head {head}"
-                                )
                             }
                             Ok(_) => last_err = format!("peer {peer} returned an unexpected range"),
                             Err(e) => last_err = e,
@@ -693,10 +689,6 @@ impl StoreStateMachine {
                 }
             }
             if let Some((start, floors)) = restart {
-                // A read racing with a truncation can see floors a step
-                // ahead of the start; the append below then fails, the
-                // install is retried, and the next attempt restarts at the
-                // finished truncation's start, where the floors match.
                 s.events.reset_log(exchange, start).await.map_err(io_err)?;
                 s.events.seed_versions(exchange, &floors).await.map_err(io_err)?;
                 local = start - 1;

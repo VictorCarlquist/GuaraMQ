@@ -725,14 +725,9 @@ pub async fn serve_groups(
                         }
                         let store = stores.read().unwrap().get(group).map(|s| s.events.clone());
                         let result: Result<(u64, Vec<(String, u64)>), String> = match store {
-                            // Floors first: retention records them before it
-                            // moves the start, so a racing read errs on the
-                            // low side of the start (see catch_up).
-                            Some(st) => match st.retired_versions(exchange).await {
-                                Ok(floors) => st.log_start(exchange).await.map(|start| (start, floors)),
-                                Err(e) => Err(e),
-                            }
-                            .map_err(|e| e.to_string()),
+                            Some(st) => crate::storage::traits::start_and_floors(&*st, exchange)
+                                .await
+                                .map_err(|e| e.to_string()),
                             None => Err(format!("unknown raft group {group}")),
                         };
                         let Ok(out) = postcard::to_stdvec(&result) else { return };

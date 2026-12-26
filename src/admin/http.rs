@@ -350,7 +350,7 @@ async fn redrive(
 }
 
 /// Converts a JSON object into broker arguments (strings, integers, booleans).
-fn json_args(v: &serde_json::Value) -> Result<crate::core::value::HeaderMap, String> {
+pub(crate) fn json_args(v: &serde_json::Value) -> Result<crate::core::value::HeaderMap, String> {
     use crate::core::value::FieldValue;
     let obj = v.as_object().ok_or("o corpo deve ser um objeto JSON")?;
     obj.iter()
@@ -368,6 +368,14 @@ fn json_args(v: &serde_json::Value) -> Result<crate::core::value::HeaderMap, Str
         .collect()
 }
 
+/// Answer of `PATCH /admin/exchanges/{name}/config`.
+pub(crate) fn configured_json(def: &crate::storage::traits::ExchangeDef) -> serde_json::Value {
+    json!({
+        "exchange": def.name,
+        "arguments": crate::core::broker::describe_args(&def.arguments),
+    })
+}
+
 async fn configure_exchange(
     State(b): State<Broker>,
     Path(name): Path<String>,
@@ -378,11 +386,7 @@ async fn configure_exchange(
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
     };
     match b.configure_exchange(&name, args).await {
-        Ok(def) => Json(json!({
-            "exchange": def.name,
-            "arguments": crate::core::broker::describe_args(&def.arguments),
-        }))
-        .into_response(),
+        Ok(def) => Json(configured_json(&def)).into_response(),
         Err(CoreError::NotFound(m)) => {
             (StatusCode::NOT_FOUND, Json(json!({"error": m}))).into_response()
         }

@@ -384,6 +384,12 @@ async fn backup_exchange(
                     continue 'attempt; // retention raced the start of a full export
                 }
                 Some(e) => return Err(format!("{name}: esperado offset {next}, lido {}", e.global_offset)),
+                // The same race, with nothing left in the log.
+                None if full && cur.chunks.is_empty() && buf.is_empty()
+                    && ev.log_start(name).await.map_err(err(name))? > next =>
+                {
+                    continue 'attempt;
+                }
                 None => return Err(format!("{name}: offset {next} ausente (head {head})")),
             }
             for e in page.into_iter().take_while(|e| e.global_offset <= head) {
