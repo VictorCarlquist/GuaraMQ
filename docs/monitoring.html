@@ -128,8 +128,8 @@
 <td>Reads of tiered history: whole segments downloaded, range requests, bytes from S3, and reads served by the cache</td>
 </tr>
 <tr>
-<td><code>broker_storage_reads_in_flight{lane}</code>, <code>broker_storage_reads_waiting{lane}</code>, <code>broker_storage_read_permits{lane}</code></td>
-<td>Storage reads running and waiting for a permit, and the lane's budget; <code>lane</code> is <code>tail</code> or <code>historical</code> (see <a href="storage.html#writes-live-reads-and-history">Writes, live reads and history</a>)</td>
+<td><code>broker_storage_reads_in_flight{lane}</code>, <code>broker_storage_reads_waiting{lane}</code>, <code>broker_storage_reads_waited_total{lane}</code>, <code>broker_storage_read_permits{lane}</code></td>
+<td>Storage reads running, waiting for a permit, and that had to wait since the start, and the lane's budget; <code>lane</code> is <code>tail</code> or <code>historical</code> (see <a href="storage.html#writes-live-reads-and-history">Writes, live reads and history</a>)</td>
 </tr>
 <tr>
 <td><code>broker_storage_read_wait_seconds{lane}</code>, <code>broker_storage_reads_total{lane}</code></td>
