@@ -130,7 +130,7 @@
 <tbody>
 <tr>
 <td><code>GET /admin/exchanges/{x}/events</code></td>
-<td>Browse the log: <code>from</code>, <code>before</code>, <code>at_ms</code>, <code>aggregate</code>, <code>q</code> (text search), <code>partition</code>, <code>limit</code></td>
+<td>Browse the log: <code>from</code>, <code>before</code>, <code>at_ms</code>, <code>aggregate</code>, <code>q</code> (text search), <code>partition</code>, <code>limit</code>, <code>stale</code></td>
 </tr>
 <tr>
 <td><code>GET /admin/exchanges/{x}/events/{offset}</code></td>
@@ -158,6 +158,9 @@
 </tr>
 </tbody>
 </table>
+<h3 id="reads-in-a-cluster">Reads in a cluster<a class="anchor" href="#reads-in-a-cluster" title="Permanent link">#</a></h3>
+<p>Reading events or an aggregate shows every event that was confirmed before the request, whichever node answers. For that, the leader checks with a majority of the nodes that it still leads, so a read costs a round trip between nodes, and answers <code>503</code> while there is no majority. With <code>--raft-replicas</code>, ask a node that has the exchange's group: the others answer <code>503</code> for <code>events</code>.</p>
+<p><code>stale=true</code> on the two <code>events</code> routes skips the check and answers with what the node has, which may be behind. The console uses it, so it keeps working without a majority.</p>
 <h3 id="aggregate-snapshots">Aggregate snapshots<a class="anchor" href="#aggregate-snapshots" title="Permanent link">#</a></h3>
 <p>A snapshot is the state of an aggregate at a version, computed by your application. The broker only stores it, so reads can start from it instead of from the first event.</p>
 <p>Save one:</p>
@@ -319,7 +322,7 @@
     <div class="edit"><a href="https://github.com/VictorCarlquist/GuaraMQ/edit/main/docs/_src/pages/admin-api.md">Edit this page on GitHub</a></div>
     <nav class="pager"><a class="prev" href="arguments.html"><span>Previous</span>Arguments and headers</a><span></span></nav>
   </main>
-  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#health-and-metrics">Health and metrics</a></li><li><a href="#topology-and-stats">Topology and stats</a></li><li><a href="#exchanges-and-events">Exchanges and events</a></li><li class="sub"><a href="#aggregate-snapshots">Aggregate snapshots</a></li><li><a href="#queues">Queues</a></li><li><a href="#consumer-groups">Consumer groups</a></li><li><a href="#backups">Backups</a></li><li><a href="#cluster">Cluster</a></li></ul></aside>
+  <aside class="toc"><div class="toc-title">On this page</div><ul><li><a href="#health-and-metrics">Health and metrics</a></li><li><a href="#topology-and-stats">Topology and stats</a></li><li><a href="#exchanges-and-events">Exchanges and events</a></li><li class="sub"><a href="#reads-in-a-cluster">Reads in a cluster</a></li><li class="sub"><a href="#aggregate-snapshots">Aggregate snapshots</a></li><li><a href="#queues">Queues</a></li><li><a href="#consumer-groups">Consumer groups</a></li><li><a href="#backups">Backups</a></li><li><a href="#cluster">Cluster</a></li></ul></aside>
 </div>
 <footer class="foot">GuaraMQ is open source. Found something wrong? <a href="https://github.com/VictorCarlquist/GuaraMQ/issues">Open an issue</a> ;)</footer>
 

@@ -627,3 +627,45 @@ def test_aggregates_are_read_from_any_node(multi3):
             status, body = n.http(f"/admin/exchanges/{quote(x)}.missing/aggregates/a")
             assert status == 404 and "error" in body
     conn.close()
+
+
+def test_the_log_is_read_up_to_date_from_any_node(multi3):
+    """#138: also right after a node was cut off, and never from a node that
+    cannot know, unless the caller accepts that."""
+    leader = multi3.leaders()[0]
+    follower = next(n for n in multi3.nodes if n is not leader)
+    x = f"{{{multi3.tag_for(leader, 0)}}}.fresh"
+    url = f"/admin/exchanges/{quote(x)}/events"
+    conn = connect_retry(leader)
+    ch = conn.channel()
+    ch.confirm_delivery()
+    ch.exchange_declare(x, "direct", durable=True)
+    others = [n for n in multi3.nodes if n is not follower]
+
+    def cut_off(cut):
+        chaos_group(follower, [n.raft_id for n in others] if cut else [], [0] if cut else None)
+        for n in others:
+            chaos_group(n, [follower.raft_id] if cut else [], [0] if cut else None)
+
+    sent = 0
+    for _ in range(3):
+        for _ in range(20):
+            publish(ch, x, "k", b"e", agg="a", expected=sent)
+            sent += 1
+            for n in multi3.nodes:
+                status, body = n.http(url + "?aggregate=a&limit=500")
+                assert status == 200 and len(body["events"]) == sent, (n.raft_id, sent, body)
+                assert n.http(f"{url}/{sent}")[0] == 200
+        cut = sent
+        cut_off(True)
+        for _ in range(100):
+            publish(ch, x, "k", b"e", agg="a", expected=sent)
+            sent += 1
+        status, body = follower.http(url + "?stale=true")
+        assert status == 200 and cut <= body["head"] < sent, body
+        cut_off(False)
+        end = time.time() + 20
+        while (r := follower.http(url))[0] != 200 and time.time() < end:
+            assert r[0] == 503, r
+        assert r[1]["head"] == sent
+    conn.close()

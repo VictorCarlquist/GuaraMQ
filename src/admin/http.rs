@@ -470,6 +470,7 @@ pub(crate) async fn aggregate_json(
     from_version: Option<u64>,
     limit: usize,
 ) -> Result<serde_json::Value, CoreError> {
+    b.confirm_reads().await?;
     let (snapshot, events) = b.read_aggregate(exchange, id, from_version, limit).await?;
     Ok(json!({
         "exchange": exchange,

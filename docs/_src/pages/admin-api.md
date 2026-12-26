@@ -29,13 +29,19 @@ curl -u admin:secret localhost:8080/admin/overview
 
 | Route | What |
 |---|---|
-| `GET /admin/exchanges/{x}/events` | Browse the log: `from`, `before`, `at_ms`, `aggregate`, `q` (text search), `partition`, `limit` |
+| `GET /admin/exchanges/{x}/events` | Browse the log: `from`, `before`, `at_ms`, `aggregate`, `q` (text search), `partition`, `limit`, `stale` |
 | `GET /admin/exchanges/{x}/events/{offset}` | One event with headers and payload |
 | `GET /admin/exchanges/{x}/aggregates/{id}` | Rebuild an aggregate: latest snapshot plus the events after it (`from_version`, `limit`) |
 | `PUT /admin/exchanges/{x}/aggregates/{id}/snapshot` | `{"version": n, "content_type": "...", "payload": ...}` |
 | `PATCH /admin/exchanges/{x}/config` | Change codec, segment size or retention at runtime |
 | `GET /admin/exchanges/{x}/storage` | Log integrity: state and lost ranges |
 | `POST /admin/exchanges/{x}/storage/accept-loss` | Acknowledge lost ranges ([Log integrity](integrity.html)) |
+
+### Reads in a cluster
+
+Reading events or an aggregate shows every event that was confirmed before the request, whichever node answers. For that, the leader checks with a majority of the nodes that it still leads, so a read costs a round trip between nodes, and answers `503` while there is no majority. With `--raft-replicas`, ask a node that has the exchange's group: the others answer `503` for `events`.
+
+`stale=true` on the two `events` routes skips the check and answers with what the node has, which may be behind. The console uses it, so it keeps working without a majority.
 
 ### Aggregate snapshots
 
