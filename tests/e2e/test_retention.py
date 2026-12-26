@@ -461,19 +461,20 @@ def test_multi_raft_configures_an_exchange_from_any_node():
         c.close()
 
 
-def test_a_replica_joins_after_everything_expired():
+@pytest.mark.parametrize("groups", ["raft", "multi-raft"])
+def test_a_replica_joins_after_everything_expired(groups):
     """The node comes back when retention already deleted every event it
-    missed, also those written after the last Raft snapshot."""
+    missed, also those written after the last Raft snapshot (#16)."""
     from test_multi_raft import MultiCluster
-    from test_raft import connect_retry
-    c = MultiCluster(3, extra=(*FAST, "--raft-snapshot-every", "40", "--raft-balance-interval-ms", "0"))
+    from test_raft import RaftCluster, connect_retry
+    multi, args = groups == "multi-raft", (*FAST, "--raft-snapshot-every", "40")
+    c = MultiCluster(3, extra=(*args, "--raft-balance-interval-ms", "0")) if multi else RaftCluster(3, extra=args)
     try:
-        leader = c.leaders()[0]
+        leader = c.leaders()[0] if multi else c.leader()[0]
         victim = next(n for n in c.nodes if n is not leader)
-        tag = c.tag_for(leader, 0)
-        x = f"{{{tag}}}.late"
+        x = f"{{{c.tag_for(leader, 0)}}}.late" if multi else "late"
         victim.kill()
-        leader = c.leaders(exclude=(victim,))[0]
+        leader = c.leaders(exclude=(victim,))[0] if multi else c.leader(exclude=(victim,))[0]
         conn = connect_retry(leader)
         ch = conn.channel()
         ch.confirm_delivery()
@@ -504,6 +505,17 @@ def test_a_replica_joins_after_everything_expired():
 SIZED = {"x-storage-backend": "embedded_kv", "x-retention-bytes": 8000}
 
 
+def stable_start(b, x, above):
+    """The log once its start is past `above` and passes delete no more: they
+    also run while it is being filled."""
+    start, v = 0, wait_start(b, x, lambda s: s > above)
+    while v["log_start"] != start:
+        start = v["log_start"]
+        time.sleep(1)
+        v = log_view(b, x, limit=500)
+    return v
+
+
 def size_limit_by_event(b, x, queue, args, forced=False):
     """`x-retention-bytes` on a backend that deletes events, not segments."""
     from test_raft import connect_retry
@@ -522,11 +534,8 @@ def size_limit_by_event(b, x, queue, args, forced=False):
         assert len(drain(ch, queue, 70, timeout=15)) == 70
     # An event takes 160 bytes and its metadata: at most 50 fit, and no fewer
     # than 15 are left.
-    start, v = 0, wait_start(b, x, lambda s: s > 50)
-    while v["log_start"] != start:  # passes also ran while it was being filled
-        start = v["log_start"]
-        time.sleep(1)
-        v = log_view(b, x, limit=500)
+    v = stable_start(b, x, 50)
+    start = v["log_start"]
     assert v["log_start"] == start <= 86 and [e["offset"] for e in v["events"]] == list(range(start, 101)), v
     if forced:
         got = drain(ch, queue, 101 - start, timeout=15)
@@ -535,7 +544,7 @@ def size_limit_by_event(b, x, queue, args, forced=False):
     fill(ch, x, 10, "later")
     publish(ch, x, "k", b"e", agg="e0", expected=1)
     assert len(drain(ch, queue, 11, timeout=15)) == 11
-    v = wait_start(b, x, lambda s: s > start + 5)
+    v = stable_start(b, x, start + 5)
     assert v["head"] == 111 and v["log_start"] <= start + 15, (start, v)
     c.close()
     return v["log_start"]

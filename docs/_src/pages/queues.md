@@ -51,7 +51,7 @@ The queue gets every matching event from offset 1 on, in order, and then keeps u
 
 Many replays at once share that lane, first come, first served: each one goes slower, and none of them slows the write path. Watch `broker_storage_reads_waiting{lane="historical"}` to see them queue.
 
-On a queue that already consumed part of that history, the replay delivers it again: a queue does not remember every event it acknowledged, only what it still has pending.
+On a queue that already consumed part of that history, the replay delivers it again: a queue does not remember every event it acknowledged, only what it still has pending. The replay keeps its own progress, so a restart or a change of leader in the middle of it resumes where it was.
 
 ## Memory
 
