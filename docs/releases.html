@@ -60,7 +60,7 @@
 <p>Every GuaraMQ release is automated from a git tag. Pushing <code>vX.Y.Z</code> triggers CI to run the full test suite, build multi-architecture images (<code>amd64</code> and <code>arm64</code>), scan for vulnerabilities, sign the artifacts, and publish the GitHub Release. No release is ever built manually on a laptop.</p>
 <h2 id="images">Images<a class="anchor" href="#images" title="Permanent link">#</a></h2>
 <p>Container images are published to the GitHub Container Registry:</p>
-<div class="hl"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.1
+<div class="hl"><pre><span></span><code>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.4.0
 </code></pre></div>
 
 <table>
@@ -73,13 +73,13 @@
 </thead>
 <tbody>
 <tr>
-<td><code>0.3.1</code></td>
+<td><code>0.4.0</code></td>
 <td>Exactly that release</td>
 <td>Never</td>
 </tr>
 <tr>
-<td><code>0.3</code></td>
-<td>The latest <code>0.3.x</code> release</td>
+<td><code>0.4</code></td>
+<td>The latest <code>0.4.x</code> release</td>
 <td>Yes, updated on every patch</td>
 </tr>
 <tr>
@@ -88,9 +88,9 @@
 <td>Yes</td>
 </tr>
 <tr>
-<td><code>0.3.0-rc.1</code></td>
+<td><code>0.4.0-rc.1</code></td>
 <td>A release candidate</td>
-<td>Never; does not move <code>0.3</code> or <code>latest</code></td>
+<td>Never; does not move <code>0.4</code> or <code>latest</code></td>
 </tr>
 <tr>
 <td><code>edge</code></td>
@@ -104,7 +104,7 @@
 </tr>
 </tbody>
 </table>
-<p>In production, always pin the full version (<code>0.3.1</code>) or, even better, the immutable digest (<code>ghcr.io/victorcarlquist/guaramq@sha256:...</code>). Reserve <code>latest</code> and <code>edge</code> for local development.</p>
+<p>In production, always pin the full version (<code>0.4.0</code>) or, even better, the immutable digest (<code>ghcr.io/victorcarlquist/guaramq@sha256:...</code>). Reserve <code>latest</code> and <code>edge</code> for local development.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>There is no floating <code>0</code> tag while GuaraMQ is in <code>0.x</code>, because minor releases during <code>0.x</code> may introduce breaking changes.</p>
@@ -120,13 +120,13 @@
 </ul>
 <h2 id="verifying-an-image">Verifying an image<a class="anchor" href="#verifying-an-image" title="Permanent link">#</a></h2>
 <p>Images are signed with <a href="https://docs.sigstore.dev/">cosign</a> in keyless mode. Rather than relying on a static key that could leak, the signature cryptographically attests that the image was built by this repository's image workflow from the corresponding git tag:</p>
-<div class="hl"><pre><span></span><code>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.1<span class="w"> </span><span class="se">\</span>
+<div class="hl"><pre><span></span><code>cosign<span class="w"> </span>verify<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.4.0<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-identity-regexp<span class="w"> </span><span class="s1">&#39;^https://github.com/VictorCarlquist/GuaraMQ/\.github/workflows/image\.yml@refs/tags/v&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--certificate-oidc-issuer<span class="w"> </span>https://token.actions.githubusercontent.com
 </code></pre></div>
 
 <p>Every image also ships with an SBOM and a build provenance attestation:</p>
-<div class="hl"><pre><span></span><code>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.3.1<span class="w"> </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .SBOM }}&#39;</span>
+<div class="hl"><pre><span></span><code>docker<span class="w"> </span>buildx<span class="w"> </span>imagetools<span class="w"> </span>inspect<span class="w"> </span>ghcr.io/victorcarlquist/guaramq:0.4.0<span class="w"> </span>--format<span class="w"> </span><span class="s1">&#39;{{ json .SBOM }}&#39;</span>
 </code></pre></div>
 
 <h2 id="versions">Versions<a class="anchor" href="#versions" title="Permanent link">#</a></h2>
@@ -142,7 +142,7 @@
 </thead>
 <tbody>
 <tr>
-<td>Patch (<code>0.3.0</code> → <code>0.3.1</code>)</td>
+<td>Patch (<code>0.4.0</code> → <code>0.4.1</code>)</td>
 <td>Unchanged</td>
 <td>Unchanged</td>
 <td>Yes</td>
@@ -175,7 +175,7 @@
 </ol>
 <p>If the release notes state that a rolling upgrade is not supported, stop the entire cluster, upgrade all nodes, and start the cluster back up.</p>
 <h2 id="security-fixes">Security fixes<a class="anchor" href="#security-fixes" title="Permanent link">#</a></h2>
-<p>Dependabot updates base images and Rust crates every week, and every merge to <code>main</code> publishes a fresh <code>edge</code> image. When an advisory affects GuaraMQ, the fix is released as a new patch version. Published tags are never rebuilt or overwritten—<code>0.3.1</code> always refers to the exact same bytes.</p>
+<p>Dependabot updates base images and Rust crates every week, and every merge to <code>main</code> publishes a fresh <code>edge</code> image. When an advisory affects GuaraMQ, the fix is released as a new patch version. Published tags are never rebuilt or overwritten—<code>0.4.0</code> always refers to the exact same bytes.</p>
 <h2 id="cutting-a-release-maintainers">Cutting a release (maintainers)<a class="anchor" href="#cutting-a-release-maintainers" title="Permanent link">#</a></h2>
 <div class="hl"><pre><span></span><code><span class="c1"># 1. Bump the version in Cargo.toml and, for a minor or major, write its notes in</span>
 <span class="c1">#    .github/release-notes/X.Y.Z.md (is the upgrade rolling?); merge it into main</span>

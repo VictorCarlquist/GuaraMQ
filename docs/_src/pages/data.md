@@ -56,7 +56,7 @@ Here is a production-ready `compose.yaml` for a single node:
 ```yaml
 services:
   guaramq:
-    image: ghcr.io/victorcarlquist/guaramq:0.3.1   # pin a version; avoid :latest
+    image: ghcr.io/victorcarlquist/guaramq:0.4.0   # pin a version; avoid :latest
     restart: unless-stopped
     stop_grace_period: 30s
     ports:
@@ -113,7 +113,7 @@ spec:
         fsGroup: 65532          # grants the container user write access to the volume
       containers:
         - name: guaramq
-          image: ghcr.io/victorcarlquist/guaramq:0.3.1
+          image: ghcr.io/victorcarlquist/guaramq:0.4.0
           ports:
             - { containerPort: 5672 }
             - { containerPort: 8080 }

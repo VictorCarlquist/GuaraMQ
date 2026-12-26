@@ -14,7 +14,7 @@ Store credentials in a Kubernetes `Secret` (named `guaramq` in the example manif
 ## Things to get right
 
 - **File descriptors**: Each exchange keeps segment files open. On startup, the broker raises its soft `RLIMIT_NOFILE` up to the container runtime's hard limit and logs the effective value (`file descriptor limit`). If the broker logs a warning, raise the hard limit in your container runtime configuration (`containerd` or `CRI-O`)—the container image is distroless and has no shell to run `ulimit`.
-- **Image and permissions**: Always pin a specific release tag (such as `ghcr.io/victorcarlquist/guaramq:0.3.1`)—never `latest`. The container runs as UID `65532`, so set `fsGroup: 65532` in the pod `securityContext` to ensure the broker can write to its mounted volume (see [Releases and upgrades](releases.html)).
+- **Image and permissions**: Always pin a specific release tag (such as `ghcr.io/victorcarlquist/guaramq:0.4.0`)—never `latest`. The container runs as UID `65532`, so set `fsGroup: 65532` in the pod `securityContext` to ensure the broker can write to its mounted volume (see [Releases and upgrades](releases.html)).
 - **Graceful shutdown**: When sent `SIGTERM`, the broker stops cleanly. Because every acknowledged event is already persisted to disk, an abrupt kill is also safe—it simply takes longer to recover on the next start.
 - **Exit code 75**: In cluster modes, a node that loses leadership in a way it cannot recover from, or that requires a resync, intentionally exits with code `75`. Keep `restartPolicy: Always` so Kubernetes restarts it automatically.
 - **Probes**: Use `GET /health` on the admin port for liveness probes; it requires no authentication.
