@@ -21,6 +21,10 @@ Three more exchanges delete their events after 3 seconds (`x-retention-ms`):
     shop.carts     fanout, durable      q.carts     read after closing time: nothing it needs is deleted
     shop.clicks    fanout, NOT durable  q.clicks    the same, but `x-retention-force` deletes anyway
 
+And one keeps only its newest 48 KiB (`x-retention-bytes`):
+
+    shop.visits    fanout, NOT durable  q.visits    read all day: gets everything, whatever was deleted
+
 It starts its own broker, on free ports and in a temporary directory:
 
     python tests/app/shop.py                    # needs S3 (MinIO) for tiering
@@ -54,6 +58,8 @@ from s3_faults import KEY, S3, SECRET, Proxy, keys, s3  # noqa: E402
 
 ORDERS, PAYMENTS, STOCK, NOTICES, DEAD = "shop.orders", "shop.payments", "shop.stock", "shop.notices", "shop.dead"
 SESSIONS, CARTS, CLICKS = EXPIRING = "shop.sessions", "shop.carts", "shop.clicks"
+VISITS, VISITS_LIMIT = "shop.visits", 48 << 10
+RETAINED = (*EXPIRING, VISITS)
 SMALL = {"x-segment-max-bytes": 16384}
 EXCHANGES = {
     ORDERS: ("topic", True, SMALL),
@@ -63,6 +69,7 @@ EXCHANGES = {
     SESSIONS: ("fanout", False, {**SMALL, "x-retention-ms": 3000}),
     CARTS: ("fanout", True, {**SMALL, "x-retention-ms": 3000}),
     CLICKS: ("fanout", False, {**SMALL, "x-retention-ms": 3000, "x-retention-force": True}),
+    VISITS: ("fanout", False, {**SMALL, "x-retention-bytes": VISITS_LIMIT}),
     DEAD: ("fanout", False, {"x-require-aggregate-id": False}),
 }
 # Many retries: nacks and crashes here are not the message's fault.
@@ -81,6 +88,7 @@ QUEUES = {
 QUEUES["q.sessions"] = (True, PATIENT, [(SESSIONS, "")])
 QUEUES["q.carts"] = (True, {}, [(CARTS, "")])
 QUEUES["q.clicks"] = (True, {}, [(CLICKS, "")])
+QUEUES["q.visits"] = (True, PATIENT, [(VISITS, "")])
 UNREAD = {"q.screen", "q.archive", "q.carts", "q.clicks"}  # during the day
 PREFETCH = 20
 
@@ -123,7 +131,7 @@ class Shop:
         self.lock = threading.Lock()
         self.sent = {x: {} for x in EXCHANGES}           # exchange -> id -> (key, aggregate)
         self.tried = {}                                  # id -> when it was first sent
-        self.starts = {x: [] for x in EXPIRING}          # exchange -> [(when, first offset of the log)]
+        self.starts = {x: [] for x in RETAINED}          # exchange -> [(when, first offset of the log)]
         self.got = collections.defaultdict(list)         # queue -> [Got]
         self.nacks = collections.Counter()
         self.disruptions = collections.Counter()         # queue or "broker" -> how many
@@ -217,7 +225,7 @@ class Shop:
                     for u in range(rng.randrange(3)):
                         todo.append((ORDERS, "order.updated", f"updated-{o}-{u}", f"order-{o}"))
                     todo.append((STOCK, "", f"stock-{o}", f"sku-{rng.randrange(8)}"))
-                    for x in EXPIRING:
+                    for x in RETAINED:
                         todo.append((x, "", f"{x[5:]}-{o}", f"user-{rng.randrange(5)}"))
                     todo.append((NOTICES, "notice.email", f"notice-{o}", rng.choice([None, f"user-{rng.randrange(5)}"])))
                 self.publish(ch, *todo[0])
@@ -312,7 +320,7 @@ class Shop:
     def watch_expiring(self):
         """Notes, all day, how far each log was already deleted."""
         while not self.stop.wait(0.2):
-            for x in EXPIRING:
+            for x in RETAINED:
                 try:
                     self.start_of(x)
                 except (OSError, KeyError, TypeError, ValueError):
@@ -386,7 +394,7 @@ class Shop:
         """The whole log, through the admin API."""
         out = []
         for part in range(EXCHANGES[x][2].get("x-partitions", 1)):
-            at, last = 1, self.start_of(x) - 1 if x in EXPIRING else 0
+            at, last = 1, self.start_of(x) - 1 if x in RETAINED else 0
             while at:
                 status, r = self.http(f"/admin/exchanges/{x}/events?partition={part}&from={at}&limit=500")
                 if status != 200:
@@ -585,6 +593,56 @@ class Shop:
         self.say("expired events: " + ", ".join(
             f"{x} deleted {self.start_of(x) - 1} of {self.head(x)}" for x in EXPIRING))
 
+    def size_of(self, x):
+        """[(first offset, bytes)] of its segments; one that is only in S3
+        has its size in the marker ("crc len")."""
+        d, out = Path(self.dir) / "exchanges" / x / "segments", []
+        for base in self.segments(x):
+            log, marker = d / f"{base:020}.log", d / f"{base:020}.s3"
+            n = log.stat().st_size if log.exists() else int(marker.read_text().split()[1])
+            if n:
+                out.append((base, n))
+        return out
+
+    def check_size_limit(self):
+        """The log fits in its limit, S3 included, and its queue still got
+        every event."""
+        x, end, why = VISITS, time.time() + 60, None
+        while time.time() < end:
+            try:
+                sizes = self.size_of(x)
+            except (OSError, IndexError, ValueError):  # deleted or uploaded meanwhile
+                time.sleep(0.3)
+                continue
+            bases = {b for b, _ in sizes} | set(self.segments(x))
+            orphans = [k for k in keys(self.bucket) if k.startswith(f"{x}/")
+                       and int(k.rsplit("/", 1)[1].split(".")[0]) not in bases]
+            why = (sizes, orphans)
+            if sum(n for _, n in sizes) <= VISITS_LIMIT and not orphans:
+                break
+            time.sleep(0.5)
+        else:
+            self.bug(f"{x}: over its limit of {VISITS_LIMIT} bytes, or objects of deleted segments in S3: {why}")
+        self.logs[x] = left = self.dump(x)
+        start, head = self.start_of(x), self.head(x)
+        if start == 1:
+            self.bug(f"{x}: nothing deleted, {head} events: {why}")
+        if not left:
+            self.bug(f"{x}: a size limit emptied the log")
+        got = {g.id: g for g in self.got["q.visits"]}
+        if lost := set(self.sent[x]) - set(got):
+            self.bug(f"q.visits: {len(lost)} events deleted before they were delivered, e.g. {sorted(lost)[:3]}")
+        if wrong := [e["message_id"] for e in left if e["message_id"] not in got
+                     or got[e["message_id"]].offset != e["offset"]]:
+            self.bug(f"{x}: {len(wrong)} events left in the log are not those delivered, e.g. {wrong[:3]}")
+        versions = collections.defaultdict(set)
+        for g in got.values():
+            versions[g.aggregate].add(g.version)
+        for a, v in versions.items():
+            if v != set(range(1, len(v) + 1)):
+                self.bug(f"{x}: versions of {a} are {sorted(v)[:20]}")
+        self.say(f"{x}: {start - 1} of {head} events deleted, {sum(n for _, n in why[0])} bytes left")
+
     def check_deleted(self):
         """What a deleted event leaves behind."""
         x, first = SESSIONS, min(self.got["q.sessions"], key=lambda g: g.offset)
@@ -655,7 +713,7 @@ class Shop:
         """After a clean restart: nothing is delivered again, the exchanges
         declared as not durable are intact and the queue that was not is gone."""
         before = {q: len(g) for q, g in self.got.items()}
-        starts = {x: self.start_of(x) for x in EXPIRING}
+        starts = {x: self.start_of(x) for x in RETAINED}
         self.broker.kill(15)
         self.broker.start()
         time.sleep(2)
@@ -687,7 +745,7 @@ class Shop:
         for n in range(self.opts.customers):
             self.service(f"customer {n}", self.customers(n))
         for q, handle in {"q.billing": self.billing, "q.shipping": self.shipping, "q.audit": self.accept,
-                          "q.panel": self.accept, "q.sessions": self.accept, "q.fraud": self.refuse}.items():
+                          "q.panel": self.accept, "q.sessions": self.accept, "q.visits": self.accept, "q.fraud": self.refuse}.items():
             self.service(q, self.consumer(q, handle))
         watcher = threading.Thread(target=self.watch_expiring, daemon=True)
         watcher.start()
@@ -720,6 +778,7 @@ class Shop:
             self.check_queue(q, bindings, start)
         self.check_dead_letters()
         self.check_expiry()
+        self.check_size_limit()
         self.check_archive()
         self.check_s3_reads()
         self.check_restart()
