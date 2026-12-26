@@ -2,6 +2,7 @@
 deletes what a queue still needs; forced mode deletes and queues drop the
 pointers; size limits; Raft replicas truncate at the same point."""
 
+import os
 import time
 import urllib.parse
 
@@ -140,15 +141,115 @@ def test_forced_retention_deletes_and_queues_drop_the_pointers(make_broker):
     c.close()
 
 
+def sizes(b, x):
+    """[(first offset, bytes)] of the segments that hold events."""
+    d = os.path.join(b.data_dir, "exchanges", x, "segments")
+    logs = [(int(f[:-4]), os.path.getsize(os.path.join(d, f))) for f in os.listdir(d) if f.endswith(".log")]
+    return sorted((base, n) for base, n in logs if n)
+
+
+def wait_size(b, x, limit):
+    """Waits until the log fits in `limit`, or is down to one segment, and
+    stays the same for a few passes."""
+    deadline, before = time.time() + 15, None
+    while time.time() < deadline:
+        try:
+            now = sizes(b, x)
+        except FileNotFoundError:  # deleted while it was being listed
+            continue
+        if now == before and (len(now) == 1 or sum(n for _, n in now) <= limit):
+            return now
+        before = now
+        time.sleep(1.0)
+    raise AssertionError(f"{x}: over {limit} bytes: {before}")
+
+
 def test_size_retention_bounds_the_log(make_broker):
     b = make_broker(*FAST)
     c, ch = setup(b, "ret.size", {"x-retention-bytes": 12_000})
     fill(ch, "ret.size", 300)
-    drain(ch, "q", 300, timeout=15)
-    v = wait_start(b, "ret.size", lambda s: s > 100)
-    status, ov = b.http("/admin/overview")
-    head = log_view(b, "ret.size")["head"]
-    assert head == 300 and v["log_start"] > 100
+    assert len(drain(ch, "q", 300, timeout=15)) == 300
+    left = wait_size(b, "ret.size", 12_000)
+    v = log_view(b, "ret.size")
+    assert v["head"] == 300 and v["log_start"] == left[0][0] > 100
+    # No more than needed: one more segment would not have fit.
+    assert sum(n for _, n in left) > 12_000 - 2 * 4096, left
+    c.close()
+
+
+def test_size_retention_keeps_the_newest_segment(make_broker):
+    """A limit smaller than a segment, on a quiet exchange: unlike an age
+    limit, it never empties the log."""
+    b = make_broker(*FAST)
+    c, ch = setup(b, "ret.small", {"x-retention-bytes": 1})
+    fill(ch, "ret.small", 100)
+    assert len(drain(ch, "q", 100, timeout=15)) == 100
+    (base, _), = wait_size(b, "ret.small", 1)
+    v = log_view(b, "ret.small", limit=500)
+    assert v["log_start"] == base and [e["offset"] for e in v["events"]] == list(range(base, 101)), v
+    # The segment being written is not cut short either.
+    ch.exchange_declare("ret.one", "direct", durable=True, arguments={"x-retention-bytes": 1})
+    fill(ch, "ret.one", 30)
+    time.sleep(2)
+    assert len(log_view(b, "ret.one", limit=500)["events"]) == 30
+    c.close()
+    b.restart()
+    c = b.connect()
+    ch = c.channel()
+    ch.confirm_delivery()
+    assert log_view(b, "ret.small")["log_start"] == base
+    publish(ch, "ret.small", "k", b"later", agg="e0", expected=1)
+    (_, props, body), = drain(ch, "q", 1, timeout=10)
+    assert (body, props.headers["x-global-offset"]) == (b"later", 101)
+    c.close()
+
+
+def test_safe_size_retention_keeps_what_a_queue_needs(make_broker):
+    b = make_broker(*FAST)
+    c, ch = setup(b, "ret.sizesafe", {"x-retention-bytes": 8000})
+    fill(ch, "ret.sizesafe", 200)
+    assert len(drain(ch, "q", 60, timeout=10)) == 60
+    wait_start(b, "ret.sizesafe", lambda s: s > 1)
+    time.sleep(1.5)
+    assert 1 < log_view(b, "ret.sizesafe")["log_start"] <= 61, "over the limit, but event 61 is still pending"
+    got = drain(ch, "q", 140, timeout=15)
+    assert sorted(m[1].headers["x-global-offset"] for m in got) == list(range(61, 201))
+    left = wait_size(b, "ret.sizesafe", 8000)
+    assert log_view(b, "ret.sizesafe")["log_start"] == left[0][0] > 61
+    c.close()
+
+
+def test_forced_size_retention_drops_the_pointers(make_broker):
+    b = make_broker(*FAST)
+    c, ch = setup(b, "ret.sizeforce", {"x-retention-bytes": 8000, "x-retention-force": True})
+    fill(ch, "ret.sizeforce", 200)
+    start = wait_size(b, "ret.sizeforce", 8000)[0][0]
+    assert start > 100 and log_view(b, "ret.sizeforce")["log_start"] == start
+    status, page = b.http("/admin/queues/q/pending?limit=500")
+    assert sorted(e["offset"] for e in page["entries"]) == list(range(start, 201))
+    got = drain(ch, "q", 201 - start, timeout=10)
+    assert sorted(m[1].headers["x-global-offset"] for m in got) == list(range(start, 201))
+    status, i = b.http("/admin/queues")
+    (i,) = [s for s in i if s["queue"] == "q"]
+    assert (i["messages_ready"], i["in_flight"], i["dlq_pointers"]) == (0, 0, 0), i
+    c.close()
+
+
+@pytest.mark.parametrize("first", ["age", "size"])
+def test_age_and_size_together(make_broker, first):
+    """Whichever limit is reached first deletes."""
+    b = make_broker(*FAST)
+    x = f"ret.both.{first}"
+    limits = {"age": {"x-retention-ms": 1000, "x-retention-bytes": 1 << 30},
+              "size": {"x-retention-ms": 3_600_000, "x-retention-bytes": 8000}}[first]
+    c, ch = setup(b, x, limits)
+    fill(ch, x, 100)
+    assert len(drain(ch, "q", 100, timeout=15)) == 100
+    if first == "age":
+        assert wait_start(b, x, lambda s: s == 101)["events"] == []
+    else:
+        left = wait_size(b, x, 8000)
+        assert 1 < log_view(b, x)["log_start"] == left[0][0] < 100
     c.close()
 
 
@@ -256,34 +357,60 @@ def test_forced_retention_drops_returned_deliveries_multi_raft():
         c.close()
 
 
-def test_raft_replicas_truncate_at_the_same_point():
+@pytest.mark.parametrize("limit", [{"x-retention-ms": 1000}, {"x-retention-bytes": 8000},
+                                   {"x-retention-bytes": 8000, "x-retention-force": True}],
+                         ids=["age", "size", "size-forced"])
+@pytest.mark.parametrize("groups", ["raft", "multi-raft"])
+def test_raft_replicas_truncate_at_the_same_point(groups, limit):
     from test_multi_raft import MultiCluster
-    from test_raft import connect_retry
-    c = MultiCluster(3, extra=FAST)
+    from test_raft import RaftCluster, connect_retry
+    multi, forced = groups == "multi-raft", "x-retention-force" in limit
+    c = MultiCluster(3, extra=FAST) if multi else RaftCluster(3, extra=FAST)
     try:
-        leaders = c.leaders()
-        g = 0
-        entry = leaders[g]
-        tag = c.tag_for(entry, g)
-        x = f"{{{tag}}}.ret"
+        if multi:
+            entry = c.leaders()[0]
+            tag = f"{{{c.tag_for(entry, 0)}}}."
+        else:
+            entry, tag = c.leader()[0], ""
+        x, queue = f"{tag}ret", f"{tag}q"
         conn = connect_retry(entry)
         ch = conn.channel()
-        ch.exchange_declare(x, "direct", durable=True, arguments={"x-segment-max-bytes": 4096, "x-retention-ms": 1000})
-        ch.queue_declare(f"{{{tag}}}.q", durable=True)
-        ch.queue_bind(f"{{{tag}}}.q", x, "k")
+        ch.exchange_declare(x, "direct", durable=True, arguments={"x-segment-max-bytes": 4096, **limit})
+        ch.queue_declare(queue, durable=True)
+        ch.queue_bind(queue, x, "k")
         ch.confirm_delivery()
         fill(ch, x, 80)
-        drain(ch, f"{{{tag}}}.q", 80, timeout=15)
+        if not forced:
+            assert len(drain(ch, queue, 80, timeout=15)) == 80
         conn.close()
-        time.sleep(1.5)
-        starts = {}
+        starts, before = {}, None
         deadline = time.time() + 20
         while time.time() < deadline:
             starts = {n.raft_id: log_view(n, x)["log_start"] for n in c.nodes}
-            if len(set(starts.values())) == 1 and next(iter(starts.values())) > 1:
+            if starts == before and len(set(starts.values())) == 1 and min(starts.values()) > 1:
                 break
-            time.sleep(0.5)
-        assert len(set(starts.values())) == 1 and next(iter(starts.values())) > 1, starts
+            before = starts
+            time.sleep(1.0)
+        start = min(starts.values())
+        assert len(set(starts.values())) == 1 and start > 1, starts
+        if "x-retention-ms" in limit:
+            return
+        assert start < 80, "a size limit never empties the log"
+        # Another leader goes on from there: nothing comes back, nothing more is lost.
+        entry.kill()
+        entry = c.leaders(exclude=(entry,))[0] if multi else c.leader(exclude=(entry,))[0]
+        conn = connect_retry(entry)
+        ch = conn.channel()
+        ch.confirm_delivery()
+        assert log_view(entry, x)["log_start"] == start
+        if forced:
+            got = drain(ch, queue, 81 - start, timeout=15)
+            assert sorted({m[1].headers["x-global-offset"] for m in got}) == list(range(start, 81))
+        fill(ch, x, 80, "more")
+        if not forced:
+            assert len(drain(ch, queue, 80, timeout=15)) == 80
+        wait_start(entry, x, lambda s: s > 80)
+        conn.close()
     finally:
         c.close()
 
@@ -324,6 +451,12 @@ def test_multi_raft_configures_an_exchange_from_any_node():
                 for p in range(2 if g == 1 else 1):
                     v = wait_start(n, x, lambda s: s > 1, partition=p)
                     assert v["log_start"] == v["head"] + 1, v
+        # A size limit too, together with the age limit.
+        x, queue = names[0]
+        other = next(n for n in c.nodes if n is not leaders[0])
+        path = f"/admin/exchanges/{q(x)}/config"
+        status, body = other.http(path, "PATCH", {"x-retention-ms": 3_600_000, "x-retention-bytes": 1})
+        assert status == 200 and "x-retention-bytes" in str(body["arguments"]), body
     finally:
         c.close()
 
