@@ -568,6 +568,26 @@ impl DashboardBackend for MultiBackend {
         })
     }
 
+    /// The leader says how far the log goes, and this node's copy catches up.
+    async fn confirm_reads(&self, exchange: &str) -> Result<(), CoreError> {
+        let g = self.0.router.placement.group_of(exchange);
+        let slot = &self.0.slots[g as usize];
+        if !slot.is_member() {
+            let nodes = slot.current_leader().map_or("the nodes that do".to_string(), |l| format!("node {l}"));
+            return Err(CoreError::NotLeader(format!("this node does not replicate raft group {g}: ask {nodes}")));
+        }
+        let index = match self.0.router.admin(g, AdminOp::ReadIndex).await? {
+            AdminResult::Count(i) => i,
+            _ => return Err(CoreError::Internal("unexpected reply".into())),
+        };
+        slot.raft
+            .wait(Some(crate::cluster::metadata_group::CONFIRM_READS))
+            .applied_index_at_least(Some(index), "confirmed read")
+            .await
+            .map(|_| ())
+            .map_err(|_| CoreError::NotLeader(format!("this node is behind in raft group {g}")))
+    }
+
     fn store(&self, physical: &str) -> Arc<dyn crate::storage::traits::EventLogStore> {
         let g = self.0.router.placement.group_of(physical);
         self.0.slots[g as usize].local.events.clone()

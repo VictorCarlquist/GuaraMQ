@@ -551,7 +551,7 @@ function exchangeView(name, openOffset, openPartition) {
   async function fetchPage() {
     $("#evRows").innerHTML = `<tr><td colspan="7" class="empty">Reading the log…</td></tr>`;
     let d;
-    try { d = await api(`/admin/exchanges/${enc(name)}/events?${query()}`); }
+    try { d = await api(`/admin/exchanges/${enc(name)}/events?stale=true&${query()}`); }
     catch (e) { $("#evRows").innerHTML = `<tr><td colspan="7" class="empty">${esc(e.message)}</td></tr>`; return; }
     st.data = d;
     st.partitions = d.partitions || 1;
@@ -592,7 +592,7 @@ async function showEvent(exchange, partition, offset, tr) {
   if (tr) tr.classList.add("sel");
   openDrawer(`Event #${offset}`, `<div class="empty">Loading…</div>`);
   let e;
-  try { e = await api(`/admin/exchanges/${enc(exchange)}/events/${offset}?partition=${partition}`); }
+  try { e = await api(`/admin/exchanges/${enc(exchange)}/events/${offset}?stale=true&partition=${partition}`); }
   catch (err) { $("#drawerBody").innerHTML = `<div class="banner bad">${esc(err.message)}</div>`; return; }
   const p = e.properties || {};
   const views = { json: e.payload_json != null ? pretty(e.payload_json) : null, text: e.payload_text, hex: b64ToHex(e.payload_b64 || "") };
@@ -742,7 +742,7 @@ function queueView(name, tab) {
       t.querySelectorAll("td[data-age]").forEach(async (td) => {
         const [x, p, o] = td.dataset.age.split("|");
         if (!o) return;
-        try { const e = await api(`/admin/exchanges/${enc(x)}/events/${o}?partition=${p}`); td.textContent = ago(e.timestamp_ms); } catch { td.textContent = "—"; }
+        try { const e = await api(`/admin/exchanges/${enc(x)}/events/${o}?stale=true&partition=${p}`); td.textContent = ago(e.timestamp_ms); } catch { td.textContent = "—"; }
       });
     }
   }

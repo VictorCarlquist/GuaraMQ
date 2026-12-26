@@ -732,6 +732,17 @@ impl Broker {
         Ok(crate::backup::list(root))
     }
 
+    /// See [`EventLogStore::confirm_reads`].
+    pub async fn confirm_reads(&self) -> Result<u64, CoreError> {
+        self.ensure_leader()?;
+        self.inner.events.confirm_reads().await.map_err(|e| match e {
+            StorageError::NotLeader => {
+                CoreError::NotLeader("the leader could not confirm the read with a majority of the nodes".into())
+            }
+            e => e.into(),
+        })
+    }
+
     pub fn event_store(&self) -> Arc<dyn EventLogStore> {
         self.inner.events.clone()
     }

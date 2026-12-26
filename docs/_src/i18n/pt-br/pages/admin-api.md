@@ -1,4 +1,4 @@
-<!-- source: 26e00d241819 -->
+<!-- source: e4e6ab515af2 -->
 # API HTTP de administração {#admin-http-api}
 
 Tudo o que o [console web](console.html) faz passa por esta API, na porta de administração (8080). Com `--users-file`, ela pede login HTTP Basic: usuários `monitoring` podem chamar `GET`, usuários `administrator` podem chamar tudo (veja [Segurança](security.html)). Requisições e respostas são JSON.
@@ -30,13 +30,19 @@ curl -u admin:secret localhost:8080/admin/overview
 
 | Rota | O quê |
 |---|---|
-| `GET /admin/exchanges/{x}/events` | Navega pelo log: `from`, `before`, `at_ms`, `aggregate`, `q` (busca de texto), `partition`, `limit` |
+| `GET /admin/exchanges/{x}/events` | Navega pelo log: `from`, `before`, `at_ms`, `aggregate`, `q` (busca de texto), `partition`, `limit`, `stale` |
 | `GET /admin/exchanges/{x}/events/{offset}` | Um evento com headers e payload |
 | `GET /admin/exchanges/{x}/aggregates/{id}` | Reconstrói um agregado: o snapshot mais recente mais os eventos depois dele (`from_version`, `limit`) |
 | `PUT /admin/exchanges/{x}/aggregates/{id}/snapshot` | `{"version": n, "content_type": "...", "payload": ...}` |
 | `PATCH /admin/exchanges/{x}/config` | Muda o codec, o tamanho do segmento ou a retenção em tempo de execução |
 | `GET /admin/exchanges/{x}/storage` | Integridade do log: estado e intervalos perdidos |
 | `POST /admin/exchanges/{x}/storage/accept-loss` | Reconhece os intervalos perdidos ([Integridade do log](integrity.html)) |
+
+### Leituras em um cluster
+
+A leitura de eventos ou de um aggregate mostra todo evento confirmado antes da requisição, em qualquer nó que responda. Para isso, o líder confirma com a maioria dos nós que ainda lidera, então cada leitura custa uma ida e volta entre nós e responde `503` enquanto não houver maioria. Com `--raft-replicas`, pergunte a um nó que tenha o grupo da exchange: os outros respondem `503` para `events`.
+
+`stale=true`, nas duas rotas `events`, pula essa confirmação e responde com o que o nó tem, que pode estar atrasado. O console usa essa opção, por isso continua funcionando sem maioria.
 
 ### Snapshots de agregado {#aggregate-snapshots}
 
