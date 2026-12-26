@@ -9,6 +9,7 @@ pub mod embedded_kv;
 pub mod fs_log;
 mod log_size;
 pub mod postgres;
+mod redb_file;
 
 /// Validates the `x-storage-backend` value declared on the exchange.
 pub fn validate_backend(name: &str) -> Result<(), String> {

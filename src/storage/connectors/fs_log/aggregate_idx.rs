@@ -148,10 +148,8 @@ impl AggregateIndex {
     pub fn open(dir: &Path) -> Result<Self, StorageError> {
         std::fs::create_dir_all(dir)?;
         // Bounded page cache: RAM must not grow with the number of aggregates.
-        let db = Database::builder()
-            .set_cache_size(INDEX_CACHE_BYTES.load(Ordering::Relaxed))
-            .create(dir.join("index.redb"))
-            .map_err(kv_err)?;
+        let cache = INDEX_CACHE_BYTES.load(Ordering::Relaxed);
+        let db = crate::storage::connectors::redb_file::open_or_create(&dir.join("index.redb"), cache).map_err(kv_err)?;
         let tx = db.begin_write().map_err(kv_err)?;
         {
             tx.open_table(VERSIONS).map_err(kv_err)?;
