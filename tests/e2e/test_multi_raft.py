@@ -12,6 +12,7 @@ import signal
 import threading
 import time
 import uuid
+from urllib.parse import quote
 
 import pika
 import pytest
@@ -595,3 +596,34 @@ def test_appends_are_pipelined_across_a_slow_network():
         conn.close()
     finally:
         c.close()
+
+
+def test_aggregates_are_read_from_any_node(multi3):
+    """#137: with the answer of the leader of the exchange's group."""
+    multi3.leaders()
+    conn = connect_retry(multi3.nodes[0])
+    ch = conn.channel()
+    ch.confirm_delivery()
+    for group in range(GROUPS):
+        x = f"{{{multi3.tag_for(multi3.nodes[0], group)}}}.agg"
+        url = f"/admin/exchanges/{quote(x)}/aggregates/{quote('order/1 é', safe='')}"
+        ch.exchange_declare(x, "direct", durable=True, arguments={"x-partitions": 3} if group == 0 else {})
+        for v in range(5):
+            publish(ch, x, "k", b'{"n": %d}' % v, agg="order/1 é", expected=v)
+            # Right after the confirm, wherever it is asked.
+            for n in multi3.nodes:
+                status, body = n.http(url)
+                assert status == 200 and [e["version"] for e in body["events"]] == list(range(1, v + 2)), body
+        for i, n in enumerate(multi3.nodes, 1):
+            status, body = n.http(url + "/snapshot", "PUT", {"version": i, "payload": {"sum": i}})
+            assert (status, body.get("version")) == (200, i), body
+            for reader in multi3.nodes:
+                status, body = reader.http(url)
+                assert body["snapshot"] == {"version": i, "content_type": "application/json", "payload": {"sum": i}}
+                assert [e["version"] for e in body["events"]] == list(range(i + 1, 6))
+                assert len(reader.http(url + "?from_version=2&limit=2")[1]["events"]) == 2
+            assert n.http(url + "/snapshot", "PUT", {"version": 9, "payload": "x"})[0] == 400
+            assert n.http(f"/admin/exchanges/{quote(x)}/aggregates/none")[1]["events"] == []
+            status, body = n.http(f"/admin/exchanges/{quote(x)}.missing/aggregates/a")
+            assert status == 404 and "error" in body
+    conn.close()

@@ -200,6 +200,8 @@
 <li>Sem <code>from_version</code>, a resposta traz o snapshot mais recente (ou <code>null</code>) e os eventos depois dele.</li>
 <li>Com <code>from_version</code>, o snapshot é pulado (<code>null</code>) e os eventos começam naquela versão, então <code>from_version=1</code> reconstrói desde o início.</li>
 <li><code>limit</code>: eventos por chamada, 1000 por padrão, no máximo 100000. Peça de novo com <code>from_version</code> = última versão + 1 para ler o resto.</li>
+<li>Num cluster Raft ou Multi-Raft, qualquer nó responde: a leitura e o snapshot vão para o líder (no Multi-Raft, o do grupo da exchange).</li>
+<li>Uma exchange que não existe responde 404. Um aggregate sem eventos responde 200 com uma lista vazia.</li>
 <li>Os payloads aparecem como JSON quando o content type é JSON, como string quando são texto UTF-8, e como <code>{"hex": "..."}</code> nos outros casos.</li>
 </ul>
 <h2 id="queues">Filas<a class="anchor" href="#queues" title="Permanent link">#</a></h2>

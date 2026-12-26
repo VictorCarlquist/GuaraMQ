@@ -451,9 +451,56 @@ fn payload_json(bytes: &[u8], content_type: Option<&str>) -> serde_json::Value {
 }
 
 #[derive(Deserialize)]
-struct ReadAggregateQuery {
-    from_version: Option<u64>,
+pub(crate) struct ReadAggregateQuery {
+    pub(crate) from_version: Option<u64>,
     limit: Option<usize>,
+}
+
+impl ReadAggregateQuery {
+    pub(crate) fn limit(&self) -> usize {
+        self.limit.unwrap_or(1000).min(100_000)
+    }
+}
+
+/// Answer of `GET /admin/exchanges/{x}/aggregates/{id}`.
+pub(crate) async fn aggregate_json(
+    b: &Broker,
+    exchange: &str,
+    id: &str,
+    from_version: Option<u64>,
+    limit: usize,
+) -> Result<serde_json::Value, CoreError> {
+    let (snapshot, events) = b.read_aggregate(exchange, id, from_version, limit).await?;
+    Ok(json!({
+        "exchange": exchange,
+        "aggregate_id": id,
+        "snapshot": snapshot.map(|s| json!({
+            "version": s.version,
+            "content_type": s.content_type,
+            "payload": payload_json(&s.payload, s.content_type.as_deref()),
+        })),
+        "events": events.iter().map(|e| json!({
+            "global_offset": e.global_offset,
+            "version": e.version,
+            "routing_key": e.routing_key,
+            "timestamp_ms": e.timestamp_ms,
+            "message_id": e.message_id,
+            "content_type": e.properties.content_type,
+            "payload": payload_json(&e.payload, e.properties.content_type.as_deref()),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Status and body of an aggregate route.
+pub(crate) fn aggregate_answer(r: Result<serde_json::Value, CoreError>) -> Response {
+    let (code, body) = match r {
+        Ok(v) => (StatusCode::OK, v),
+        Err(CoreError::NotFound(m)) => (StatusCode::NOT_FOUND, json!({"error": m})),
+        Err(CoreError::PreconditionFailed(m)) => (StatusCode::BAD_REQUEST, json!({"error": m})),
+        Err(e @ CoreError::NotLeader(_)) => (StatusCode::SERVICE_UNAVAILABLE, json!({"error": e.to_string()})),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, json!({"error": e.to_string()})),
+    };
+    (code, Json(body)).into_response()
 }
 
 async fn read_aggregate(
@@ -461,50 +508,32 @@ async fn read_aggregate(
     Path((exchange, id)): Path<(String, String)>,
     axum::extract::Query(q): axum::extract::Query<ReadAggregateQuery>,
 ) -> Response {
-    match b
-        .read_aggregate(
-            &exchange,
-            &id,
-            q.from_version,
-            q.limit.unwrap_or(1000).min(100_000),
-        )
-        .await
-    {
-        Ok((snapshot, events)) => Json(json!({
-            "exchange": exchange,
-            "aggregate_id": id,
-            "snapshot": snapshot.map(|s| json!({
-                "version": s.version,
-                "content_type": s.content_type,
-                "payload": payload_json(&s.payload, s.content_type.as_deref()),
-            })),
-            "events": events.iter().map(|e| json!({
-                "global_offset": e.global_offset,
-                "version": e.version,
-                "routing_key": e.routing_key,
-                "timestamp_ms": e.timestamp_ms,
-                "message_id": e.message_id,
-                "content_type": e.properties.content_type,
-                "payload": payload_json(&e.payload, e.properties.content_type.as_deref()),
-            })).collect::<Vec<_>>(),
-        }))
-        .into_response(),
-        Err(CoreError::NotFound(m)) => {
-            (StatusCode::NOT_FOUND, Json(json!({"error": m}))).into_response()
-        }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
-    }
+    aggregate_answer(aggregate_json(&b, &exchange, &id, q.from_version, q.limit()).await)
 }
 
 #[derive(Deserialize)]
-struct SnapshotBody {
-    version: u64,
+pub(crate) struct SnapshotBody {
+    pub(crate) version: u64,
     content_type: Option<String>,
     payload: serde_json::Value,
+}
+
+impl SnapshotBody {
+    pub(crate) fn into_snapshot(self) -> crate::storage::traits::AggregateSnapshot {
+        let (payload, content_type) = match self.payload {
+            serde_json::Value::String(s) => (s.into_bytes(), self.content_type),
+            other => (
+                serde_json::to_vec(&other).unwrap_or_default(),
+                self.content_type.or_else(|| Some("application/json".into())),
+            ),
+        };
+        crate::storage::traits::AggregateSnapshot { version: self.version, content_type, payload }
+    }
+}
+
+/// Answer of `PUT /admin/exchanges/{x}/aggregates/{id}/snapshot`.
+pub(crate) fn snapshot_json(exchange: &str, id: &str, version: u64) -> serde_json::Value {
+    json!({"exchange": exchange, "aggregate_id": id, "version": version})
 }
 
 async fn put_snapshot(
@@ -512,32 +541,7 @@ async fn put_snapshot(
     Path((exchange, id)): Path<(String, String)>,
     Json(body): Json<SnapshotBody>,
 ) -> Response {
-    let (payload, content_type) = match body.payload {
-        serde_json::Value::String(s) => (s.into_bytes(), body.content_type),
-        other => (
-            serde_json::to_vec(&other).unwrap_or_default(),
-            body.content_type
-                .or_else(|| Some("application/json".into())),
-        ),
-    };
-    let snap = crate::storage::traits::AggregateSnapshot {
-        version: body.version,
-        content_type,
-        payload,
-    };
-    match b.save_snapshot(&exchange, &id, snap).await {
-        Ok(()) => Json(json!({"exchange": exchange, "aggregate_id": id, "version": body.version}))
-            .into_response(),
-        Err(CoreError::NotFound(m)) => {
-            (StatusCode::NOT_FOUND, Json(json!({"error": m}))).into_response()
-        }
-        Err(CoreError::PreconditionFailed(m)) => {
-            (StatusCode::BAD_REQUEST, Json(json!({"error": m}))).into_response()
-        }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
-    }
+    let version = body.version;
+    let r = b.save_snapshot(&exchange, &id, body.into_snapshot()).await;
+    aggregate_answer(r.map(|()| snapshot_json(&exchange, &id, version)))
 }

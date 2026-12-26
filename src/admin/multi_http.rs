@@ -12,6 +12,7 @@
 //! | `GET /admin/queues` | Metrics of every queue, from each group's leader (503 if a group has none) |
 //! | `PATCH /admin/exchanges/{x}/config` | Runtime arguments (codecs, segment size, retention), applied by the owning group's leader |
 //! | `POST /admin/queues/{q}/redrive` | DLQ redrive on the owning group's leader (`{"aggregate_id": ...}` optional) |
+//! | `GET /admin/exchanges/{x}/aggregates/{id}`, `PUT .../snapshot` | An aggregate, read and written on the owning group's leader |
 //! | `GET /admin/exchanges/{x}/storage`, `POST .../storage/accept-loss` | This node's replica integrity |
 //! | `GET/PUT/DELETE /admin/consumer-groups...` | Stream consumer groups of every Raft group (served by each group's leader) |
 //! | `POST /admin/backup`, `GET /admin/backups` | Backup of every group from this node's replicas (`<backup-dir>/<name>/group-<g>`) |
@@ -53,6 +54,8 @@ pub async fn run(
         .route("/admin/queues", get(list_queues))
         .route("/admin/queues/{q}/redrive", post(redrive))
         .route("/admin/exchanges/{x}/config", patch(configure_exchange))
+        .route("/admin/exchanges/{x}/aggregates/{id}", get(read_aggregate))
+        .route("/admin/exchanges/{x}/aggregates/{id}/snapshot", axum::routing::put(put_snapshot))
         .route("/admin/exchanges/{x}/storage", get(storage))
         .route("/admin/exchanges/{x}/storage/accept-loss", post(accept_loss))
         .route("/admin/backup", post(run_backup))
@@ -355,6 +358,34 @@ async fn configure_exchange(
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, json!({"error": e.to_string()})),
     };
     (code, Json(body)).into_response()
+}
+
+/// Runs an aggregate operation on the leader of the exchange's group.
+async fn on_leader(n: &MultiNode, exchange: &str, op: AdminOp) -> Response {
+    let r = match n.router.admin(n.router.placement.group_of(exchange), op).await {
+        Ok(AdminResult::Json(s)) => serde_json::from_str(&s).map_err(|e| CoreError::Internal(e.to_string())),
+        Ok(_) => Err(CoreError::Internal("unexpected reply".into())),
+        Err(e) => Err(e),
+    };
+    crate::admin::http::aggregate_answer(r)
+}
+
+async fn read_aggregate(
+    State(n): State<Arc<MultiNode>>,
+    Path((exchange, aggregate)): Path<(String, String)>,
+    axum::extract::Query(q): axum::extract::Query<crate::admin::http::ReadAggregateQuery>,
+) -> Response {
+    let (from_version, limit) = (q.from_version, q.limit());
+    on_leader(&n, &exchange.clone(), AdminOp::ReadAggregate { exchange, aggregate, from_version, limit }).await
+}
+
+async fn put_snapshot(
+    State(n): State<Arc<MultiNode>>,
+    Path((exchange, aggregate)): Path<(String, String)>,
+    Json(body): Json<crate::admin::http::SnapshotBody>,
+) -> Response {
+    let snapshot = body.into_snapshot();
+    on_leader(&n, &exchange.clone(), AdminOp::SaveSnapshot { exchange, aggregate, snapshot }).await
 }
 
 async fn reset_group(
