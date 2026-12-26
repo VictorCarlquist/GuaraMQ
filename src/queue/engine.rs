@@ -21,7 +21,8 @@ use std::sync::Arc;
 use super::dlq::{DeadLetterJob, DeadLetterReason, DlqPolicy};
 use super::in_flight::{FencingTokens, InFlightLock, InFlightTable};
 use super::metrics::QueueMetrics;
-use super::replay::ReplayKey;
+use super::replay::{ReplayKey, UnboundKey, reserved};
+use crate::exchange::router::BindingFilter;
 use super::{is_lane_key, lane_key};
 use super::sweeper::DeadlineHeap;
 use crate::core::command::{ConsumerId, ConsumerSpec, Delivery, DeliverySink, LockToken};
@@ -730,7 +731,30 @@ impl QueueEngine {
     }
 
     fn next_key_id(&self) -> u64 {
-        self.checkpoints.keys().filter_map(|k| ReplayKey::parse(k)).map(|k| k.id).max().unwrap_or(0) + 1
+        self.checkpoints.keys().filter_map(|k| reserved(k)).map(|(id, _)| id).max().unwrap_or(0) + 1
+    }
+
+    /// A binding was removed; `to` is the last event it routed. Recorded if
+    /// the queue still has something of the exchange, for the next boot.
+    pub fn unbound(&mut self, exchange: &str, filter: &BindingFilter, to: u64) {
+        if filter.start_offset > to || self.oldest_referenced(exchange).is_none() {
+            return;
+        }
+        let key = UnboundKey {
+            id: self.next_key_id(),
+            from: filter.start_offset,
+            to,
+            binding_key: filter.binding_key.clone(),
+            arguments: filter.arguments.clone(),
+            exchange: exchange.to_string(),
+        };
+        let Some(name) = key.name() else {
+            tracing::warn!(queue = %self.cfg.name, %exchange, "the arguments of the removed binding are too large to record: what it routed and is still pending will not survive a restart");
+            return;
+        };
+        self.checkpoints.insert(name.clone(), 1);
+        self.persist(QueueStateChange::Checkpoint { exchange: name, offset: 1 });
+        self.changes_since_checkpoint += 1;
     }
 
     /// The exchange was deleted, and its events with it: drops what the queue
@@ -742,10 +766,10 @@ impl QueueEngine {
             Some(cp) => *cp > 1 || !self.restarted.contains_key(exchange),
             None => false,
         };
-        // Replays since then, also those whose binding is gone.
+        // Replays and removed bindings since then.
         let restart = ReplayKey::parse(&progress).map_or(0, |k| k.id);
         let replayed =
-            self.checkpoints.keys().filter_map(|k| ReplayKey::parse(k)).any(|k| k.exchange == exchange && k.id > restart);
+            self.checkpoints.keys().filter_map(|k| reserved(k)).any(|(id, x)| x == exchange && id > restart);
         let traces = started
             || replayed
             || self.high_seen.contains_key(exchange)
