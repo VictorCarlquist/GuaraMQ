@@ -130,6 +130,20 @@ struct ConsumerState {
     blocked: bool,
 }
 
+pub type ReplayId = u64;
+
+/// Replays of one exchange still reading the log.
+#[derive(Default)]
+struct Replays {
+    /// Next offset each replay has to read.
+    next: HashMap<ReplayId, u64>,
+    /// Live events held until every replay ends.
+    held: Vec<QueueEntry>,
+    /// Forced retention deleted the events below this offset: a page read
+    /// before that may still bring them.
+    gone_below: u64,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QueueStats {
     pub messages_ready: u32,
@@ -157,8 +171,8 @@ pub struct QueueEngine {
     known: HashSet<(Arc<str>, u64)>,
     consumers: Vec<ConsumerState>,
     rr: usize,
-    /// exchange -> (active replays, live events held until they finish).
-    replaying: HashMap<String, (usize, Vec<QueueEntry>)>,
+    replaying: HashMap<String, Replays>,
+    last_replay: ReplayId,
     checkpoints: HashMap<String, u64>,
     ring: Vec<(u64, ConsumerId)>,
     ring_dirty: bool,
@@ -191,6 +205,7 @@ impl QueueEngine {
             consumers: Vec::new(),
             rr: 0,
             replaying: HashMap::new(),
+            last_replay: 0,
             checkpoints: recovered.checkpoints,
             ring: Vec::new(),
             ring_dirty: true,
@@ -287,11 +302,11 @@ impl QueueEngine {
             return;
         }
         let full = self.is_full();
-        if let Some((_, buf)) = self.replaying.get_mut(&*entry.exchange) {
+        if let Some(r) = self.replaying.get_mut(&*entry.exchange) {
             if full {
                 self.leave_in_log(entry);
             } else {
-                buf.push(entry);
+                r.held.push(entry);
             }
             return;
         }
@@ -323,7 +338,7 @@ impl QueueEngine {
     fn resident(&self) -> usize {
         self.total_entries
             + self.parked_total
-            + self.replaying.values().map(|(_, b)| b.len()).sum::<usize>()
+            + self.replaying.values().map(|r| r.held.len()).sum::<usize>()
     }
 
     fn is_full(&self) -> bool {
@@ -535,24 +550,37 @@ impl QueueEngine {
         }
     }
 
-    pub fn begin_replay(&mut self, exchange: &str) {
+    /// A replay will read `exchange` from offset `from`.
+    pub fn begin_replay(&mut self, exchange: &str, from: u64) -> ReplayId {
+        self.last_replay += 1;
         self.replaying
             .entry(exchange.to_string())
-            .or_insert((0, Vec::new()))
-            .0 += 1;
+            .or_default()
+            .next
+            .insert(self.last_replay, from);
+        self.last_replay
     }
 
-    pub fn replay_batch(&mut self, exchange: &str, entries: Vec<QueueEntry>, done: bool) {
-        for e in entries {
+    /// What a replay read up to `next` (exclusive); `None` = it ended.
+    pub fn replay_batch(&mut self, exchange: &str, id: ReplayId, entries: Vec<QueueEntry>, next: Option<u64>) {
+        let gone_below = self.replaying.get(exchange).map_or(0, |r| r.gone_below);
+        for e in entries.into_iter().filter(|e| e.offset >= gone_below) {
             self.enqueue_internal(e);
         }
-        if done && let Some((n, _)) = self.replaying.get_mut(exchange) {
-            *n -= 1;
-            if *n == 0 {
-                let (_, buf) = self.replaying.remove(exchange).unwrap();
-                for e in buf {
-                    self.enqueue_internal(e);
-                }
+        let Some(r) = self.replaying.get_mut(exchange) else {
+            return;
+        };
+        match next {
+            Some(next) => {
+                r.next.insert(id, next);
+            }
+            None => {
+                r.next.remove(&id);
+            }
+        }
+        if r.next.is_empty() {
+            for e in self.replaying.remove(exchange).unwrap().held {
+                self.enqueue_internal(e);
             }
         }
     }
@@ -674,7 +702,9 @@ impl QueueEngine {
     pub fn consumer_gone(&mut self, id: ConsumerId) -> usize {
         self.ring_dirty = true;
         for token in self.in_flight.tokens_of(id) {
-            if let Some((agg, _)) = self.in_flight.remove_by_token(token) {
+            if let Some((agg, lock)) = self.in_flight.remove_by_token(token)
+                && !self.drop_if_gone(&agg, &lock)
+            {
                 self.retry_head(&agg, DeadLetterReason::MaxRetriesExceeded);
             }
         }
@@ -827,6 +857,7 @@ impl QueueEngine {
                 offset: entry.offset,
                 dispatched_at: now,
                 deadline,
+                gone: false,
             },
         );
         self.deadlines.push(deadline, token);
@@ -840,7 +871,9 @@ impl QueueEngine {
     /// Session outbound channel full/closed: undoes the dispatch without
     /// counting it as an attempt.
     pub fn delivery_failed(&mut self, consumer: ConsumerId, token: LockToken, closed: bool) {
-        if let Some((agg, _)) = self.in_flight.remove_by_token(token) {
+        if let Some((agg, lock)) = self.in_flight.remove_by_token(token)
+            && !self.drop_if_gone(&agg, &lock)
+        {
             if let Some(e) = self.subqueues.get_mut(&*agg).and_then(|q| q.front_mut()) {
                 e.redelivered = e.retry_count > 0;
             }
@@ -861,10 +894,13 @@ impl QueueEngine {
     /// returns the event to the head of the sub-queue without counting an attempt.
     pub fn release(&mut self, token: LockToken) {
         if let Some((agg, lock)) = self.in_flight.remove_by_token(token) {
+            self.release_consumer_slot(lock.consumer);
+            if self.drop_if_gone(&agg, &lock) {
+                return;
+            }
             if let Some(e) = self.subqueues.get_mut(&*agg).and_then(|q| q.front_mut()) {
                 e.redelivered = e.retry_count > 0;
             }
-            self.release_consumer_slot(lock.consumer);
             self.mark_ready(&agg);
         }
     }
@@ -896,25 +932,49 @@ impl QueueEngine {
             return false;
         };
         self.release_consumer_slot(lock.consumer);
-        if let Some(entry) = self.pop_head(&lock.exchange, &agg, lock.offset) {
-            self.advance_cursor(&entry.exchange, &agg, entry.offset);
+        self.settle(&lock.exchange, &agg, lock.offset);
+        true
+    }
+
+    /// The event is done with: removes it and records the progress. `false`
+    /// if it was not queued.
+    fn settle(&mut self, exchange: &str, agg: &str, offset: u64) -> bool {
+        let entry = self.pop_head(exchange, agg, offset);
+        if let Some(entry) = &entry {
+            self.advance_cursor(&entry.exchange, agg, entry.offset);
             if entry.from_dlq {
                 self.persist(QueueStateChange::DlqEntryDone {
-                    aggregate_id: agg.clone(),
+                    aggregate_id: agg.to_string(),
                     exchange: entry.exchange.to_string(),
                     offset: entry.offset,
                 });
-                if let Some(list) = self.dlq_entries.get_mut(&agg) {
+                if let Some(list) = self.dlq_entries.get_mut(agg) {
                     list.retain(|e| !(*e.exchange == *entry.exchange && e.offset == entry.offset));
                     if list.is_empty() {
-                        self.dlq_entries.remove(&agg);
+                        self.dlq_entries.remove(agg);
                     }
                 }
             }
         }
-        self.drop_empty(&agg);
-        self.after_head_resolved(&agg);
-        true
+        self.drop_empty(agg);
+        self.after_head_resolved(agg);
+        entry.is_some()
+    }
+
+    /// A delivery came back without an ack. If forced retention deleted its
+    /// event meanwhile, there is nothing to deliver again or to keep in the
+    /// DLQ: it is dropped like the pointers that were waiting (`true`).
+    fn drop_if_gone(&mut self, agg: &str, lock: &InFlightLock) -> bool {
+        if lock.gone {
+            tracing::warn!(
+                queue = %self.cfg.name,
+                exchange = %lock.exchange,
+                offset = lock.offset,
+                "forced retention: returned delivery dropped, its event was deleted"
+            );
+            self.settle(&lock.exchange, agg, lock.offset);
+        }
+        lock.gone
     }
 
     /// Durable identity of the delivery holding `token`.
@@ -946,26 +1006,8 @@ impl QueueEngine {
             let token = lock.token;
             return self.ack(token);
         }
-        if let Some(entry) = self.pop_head(&d.exchange, &d.aggregate_id, d.offset) {
-            self.advance_cursor(&entry.exchange, &d.aggregate_id, entry.offset);
-            if entry.from_dlq {
-                self.persist(QueueStateChange::DlqEntryDone {
-                    aggregate_id: d.aggregate_id.clone(),
-                    exchange: entry.exchange.to_string(),
-                    offset: entry.offset,
-                });
-                if let Some(list) = self.dlq_entries.get_mut(&d.aggregate_id) {
-                    list.retain(|e| !(*e.exchange == *entry.exchange && e.offset == entry.offset));
-                    if list.is_empty() {
-                        self.dlq_entries.remove(&d.aggregate_id);
-                    }
-                }
-            }
-            self.drop_empty(&d.aggregate_id);
-            self.after_head_resolved(&d.aggregate_id);
-            return true;
-        }
-        false // already acknowledged
+        // `false`: already acknowledged.
+        self.settle(&d.exchange, &d.aggregate_id, d.offset)
     }
 
     /// `Basic.Nack` / `Basic.Reject`.
@@ -974,6 +1016,9 @@ impl QueueEngine {
             return false;
         };
         self.release_consumer_slot(lock.consumer);
+        if self.drop_if_gone(&agg, &lock) {
+            return true;
+        }
         if requeue {
             self.retry_head(&agg, DeadLetterReason::MaxRetriesExceeded);
         } else {
@@ -997,7 +1042,9 @@ impl QueueEngine {
                     "ack_timeout: lock revogado"
                 );
                 self.release_consumer_slot(lock.consumer);
-                self.retry_head(&agg, DeadLetterReason::AckTimeout);
+                if !self.drop_if_gone(&agg, &lock) {
+                    self.retry_head(&agg, DeadLetterReason::AckTimeout);
+                }
             }
         }
         if self.deadlines.len() > 2 * self.in_flight.len() + 1024 {
@@ -1634,8 +1681,17 @@ impl QueueEngine {
     /// Forced retention deleted every event of `exchange` below `before`:
     /// queued pointers to them (and DLQ entries) are dropped as handled —
     /// they could never be delivered again. The pointer in flight stays
-    /// (its consumer already has the event). Returns how many were dropped.
+    /// until its consumer, who already has the event, acknowledges or
+    /// returns it. Returns how many were dropped.
     pub fn drop_below(&mut self, exchange: &str, before: u64) -> usize {
+        self.in_flight.mark_gone(exchange, before);
+        let mut held = 0;
+        if let Some(r) = self.replaying.get_mut(exchange) {
+            r.gone_below = r.gone_below.max(before);
+            held = r.held.len();
+            r.held.retain(|e| e.offset >= before);
+            held -= r.held.len();
+        }
         let mut dropped: Vec<(String, QueueEntry, bool)> = Vec::new();
         let inflight = &self.in_flight;
         for (agg, q) in self.subqueues.iter_mut() {
@@ -1705,11 +1761,12 @@ impl QueueEngine {
                 offset: *offset,
             });
         }
-        n + gone_dlq.len()
+        n + gone_dlq.len() + held
     }
 
     /// Oldest offset of `exchange` this queue still needs (pending, in
-    /// flight, parked or in its DLQ — a redrive reads the event again).
+    /// flight, parked, not replayed yet or in its DLQ — a redrive reads the
+    /// event again).
     pub fn oldest_referenced(&self, exchange: &str) -> Option<u64> {
         let queued = self
             .subqueues
@@ -1726,7 +1783,13 @@ impl QueueEngine {
             .map(|e| e.offset);
         // Events left in the log are still needed: retention must keep them.
         let in_log = self.in_log.get(exchange).map(|b| b.from);
-        queued.chain(dlq).chain(in_log).min()
+        // So is what a replay has not read yet, and what waits for its end.
+        let replay = self
+            .replaying
+            .get(exchange)
+            .into_iter()
+            .flat_map(|r| r.next.values().copied().chain(r.held.iter().map(|e| e.offset)));
+        queued.chain(dlq).chain(in_log).chain(replay).min()
     }
 
     /// Pending pointers in queue order (aggregate by aggregate, oldest
@@ -2100,11 +2163,11 @@ mod tests {
     fn live_events_are_held_during_replay() {
         let mut e = engine(DlqPolicy::CascadeAggregate);
         let _r = consumer(&mut e, 1, 5);
-        e.begin_replay("ex");
+        let id = e.begin_replay("ex", 1);
         e.enqueue(ev("a", 10, 10)); // live
         assert!(run(&mut e).is_empty());
-        e.replay_batch("ex", vec![ev("a", 3, 3)], false);
-        e.replay_batch("ex", vec![], true);
+        e.replay_batch("ex", id, vec![ev("a", 3, 3)], Some(4));
+        e.replay_batch("ex", id, vec![], None);
         let mut order = vec![];
         loop {
             let d = run(&mut e);
@@ -2117,6 +2180,76 @@ mod tests {
             }
         }
         assert_eq!(order, vec![3, 10]);
+    }
+
+    #[test]
+    fn retention_waits_for_what_a_replay_has_not_read() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let (a, b) = (e.begin_replay("ex", 1), e.begin_replay("ex", 5));
+        e.enqueue(ev("live", 10, 1));
+        assert_eq!(e.oldest_referenced("ex"), Some(1));
+        assert_eq!(e.oldest_referenced("other"), None);
+        // Nothing in 1..8 matched the binding: only the position moves.
+        e.replay_batch("ex", a, vec![], Some(8));
+        assert_eq!(e.oldest_referenced("ex"), Some(5));
+        e.replay_batch("ex", b, vec![], None);
+        assert_eq!(e.oldest_referenced("ex"), Some(8));
+        e.replay_batch("ex", a, vec![], None);
+        assert_eq!(e.oldest_referenced("ex"), Some(10));
+    }
+
+    #[test]
+    fn forced_retention_reaches_events_a_replay_brings_late() {
+        let mut e = engine(DlqPolicy::CascadeAggregate);
+        let _r = consumer(&mut e, 1, 10);
+        let id = e.begin_replay("ex", 1);
+        e.enqueue(ev("held", 6, 1));
+        assert_eq!(e.drop_below("ex", 8), 1, "the held event is gone too");
+        e.replay_batch("ex", id, (5..=9).map(|o| ev(&format!("a{o}"), o, 1)).collect(), Some(10));
+        e.replay_batch("ex", id, vec![], None);
+        let mut got: Vec<u64> = run(&mut e).iter().map(|d| d.2).collect();
+        got.sort_unstable();
+        assert_eq!(got, vec![8, 9]);
+    }
+
+    /// However a delivery comes back, an event that forced retention deleted
+    /// meanwhile is dropped, and its aggregate goes on with the next one.
+    #[test]
+    fn a_returned_delivery_of_a_deleted_event_is_dropped() {
+        type Return = fn(&mut QueueEngine, LockToken);
+        let ways: [(&str, Return); 7] = [
+            ("ack", |e, t| assert!(e.ack(t))),
+            ("requeue", |e, t| assert!(e.nack(t, true))),
+            ("reject", |e, t| assert!(e.nack(t, false))),
+            ("release", |e, t| e.release(t)),
+            ("not sent", |e, t| e.delivery_failed(1, t, false)),
+            ("consumer gone", |e, _| assert_eq!(e.consumer_gone(1), 0)),
+            ("timeout", |e, _| e.on_tick(Instant::now() + Duration::from_secs(3600))),
+        ];
+        for policy in [DlqPolicy::CascadeAggregate, DlqPolicy::MessageOnly] {
+            for (way, give_back) in ways {
+                let mut e = engine(policy);
+                let _r = consumer(&mut e, 1, 10);
+                for o in [1, 2, 9] {
+                    e.enqueue(ev("a", o, o));
+                }
+                let token = run(&mut e)[0].3;
+                assert_eq!(e.drop_below("ex", 5), 1, "{way}: 2 was waiting");
+                give_back(&mut e, token);
+                let (persisted, dead) = effects_of(&mut e);
+                assert!(dead.is_empty(), "{way}: nothing to dead-letter");
+                assert!(
+                    persisted.contains(&QueueStateChange::Ack { exchange: "ex".into(), aggregate_id: "a".into(), offset: 1 }),
+                    "{way}: {persisted:?}"
+                );
+                let _r2 = consumer(&mut e, 2, 10);
+                e.on_tick(Instant::now()); // unblocks consumer 1
+                let next = run(&mut e);
+                assert_eq!(next.iter().map(|d| d.2).collect::<Vec<_>>(), vec![9], "{way}");
+                assert!(e.ack(next[0].3), "{way}");
+                assert!(e.is_empty() && e.dlq_entries.is_empty(), "{way}");
+            }
+        }
     }
 
     #[test]

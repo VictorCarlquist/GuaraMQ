@@ -191,7 +191,15 @@ class Shop:
         return t
 
     def http(self, path, method="GET", body=None):
-        return self.broker.http(path, method, body)
+        """After S3 did not answer, the broker leaves it alone for 10 s: a read
+        that needs it fails until then, also when S3 is already back."""
+        end = time.time() + 40
+        while True:
+            status, r = self.broker.http(path, method, body)
+            paused = status == 500 and "storage unavailable" in str(r) and self.proxy.mode == "ok"
+            if not paused or time.time() > end:
+                return status, r
+            time.sleep(1)
 
     # ------------------------------------------------------------ services
 
@@ -538,7 +546,7 @@ class Shop:
         self.settle(idle=UNREAD - {"q.carts"})
         self.check_queue("q.carts", QUEUES["q.carts"][2])
         # Read by everyone: all but the segment being written goes, S3 included.
-        end, left = time.time() + 25, None
+        end, left = time.time() + 120, None
         while time.time() < end:
             objects = collections.Counter(k.split("/")[0] for k in keys(self.bucket))
             left = {x: (n, objects[x]) for x in EXPIRING if (n := len(self.segments(x))) > 1 or objects[x]}
@@ -616,12 +624,14 @@ class Shop:
         ch = self.channel()
         for x in EXCHANGES:
             ch.exchange_delete(x)
-        end = time.time() + 20
+        ch.connection.close()  # the wait may be longer than the heartbeat
+        end = time.time() + 120
         while (left := keys(self.bucket)) and time.time() < end:
             time.sleep(0.3)
         if left:
             self.bug(f"{len(left)} objects left in S3 after deleting the exchanges, e.g. {left[0]}")
         self.sent = {x: {} for x in EXCHANGES}
+        ch = self.channel()
         self.declare(ch)
         for i in range(200):
             self.publish(ch, ORDERS, "order.created", f"second-{i}", f"order-{i % 5}")

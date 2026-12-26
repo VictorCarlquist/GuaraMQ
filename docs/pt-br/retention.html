@@ -92,7 +92,7 @@
 </tr>
 </tbody>
 </table>
-<p>Com o padrão, um evento que ainda está pendente, em voo, esperando atrás de uma quarentena ou parado numa DLQ nunca é apagado. Um consumidor lento segura o log em vez de perder dados. Com <code>x-retention-force: true</code>, o limite vence.</p>
+<p>Com o padrão, um evento que ainda está pendente, em voo, esperando atrás de uma quarentena, parado numa DLQ ou ainda não lido por um <a href="queues.html">replay</a> nunca é apagado. Um consumidor lento segura o log em vez de perder dados. Com <code>x-retention-force: true</code>, o limite vence: o consumidor ainda pode confirmar um evento apagado enquanto estava com ele, mas, se o evento voltar para a fila (nack, reject, timeout, conexão perdida), ele é descartado, sem nova entrega nem DLQ.</p>
 <h2 id="details-that-matter">Detalhes que importam<a class="anchor" href="#details-that-matter" title="Permanent link">#</a></h2>
 <ul>
 <li>A retenção roda a cada <code>--retention-interval-ms</code> (30 s) no líder e sempre mantém o evento mais novo, para os offsets continuarem contando a partir dele.</li>

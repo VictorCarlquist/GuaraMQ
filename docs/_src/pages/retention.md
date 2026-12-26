@@ -24,7 +24,7 @@ curl -X PATCH localhost:8080/admin/exchanges/metrics/config \
 | `x-retention-bytes` | Keep the log below this size (closed segments) |
 | `x-retention-force` | `false` (default): never delete what some queue still needs. `true`: delete anyway, like Kafka, and queues drop the pointers |
 
-With the default, an event that is still pending, in flight, waiting behind a quarantine or sitting in a DLQ is never deleted. A slow consumer holds the log back instead of losing data. With `x-retention-force: true` the limit wins.
+With the default, an event that is still pending, in flight, waiting behind a quarantine, sitting in a DLQ or not read yet by a [replay](queues.html) is never deleted. A slow consumer holds the log back instead of losing data. With `x-retention-force: true` the limit wins: a consumer can still ack an event deleted while it had it, but if the event comes back to the queue (nack, reject, timeout, lost connection) it is dropped, not redelivered or sent to the DLQ.
 
 ## Details that matter
 

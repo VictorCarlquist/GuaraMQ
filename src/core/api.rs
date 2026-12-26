@@ -57,16 +57,17 @@ pub fn take_deliveries(pending: &mut Vec<OutboundEvent>) -> Vec<Delivery> {
 
 pub type BrokerRef = Arc<dyn BrokerApi>;
 
-/// Wait before a delivery that found S3 unavailable goes back to its queue.
+/// Wait before a delivery whose event cannot be read goes back to its queue.
 const UNAVAILABLE_RETRY: Duration = Duration::from_secs(2);
 
 /// A delivery and the result of reading its event.
 pub type ReadDelivery = (Delivery, Result<Option<StoredEvent>, StorageError>);
 
 /// Reads the events of `batch`. Returns what was read and the deliveries
-/// still to be read. Those whose event cannot be read *now* (S3 is down) are
-/// in neither: they go back to their queue in a moment, without counting an
-/// attempt, since the message has nothing wrong.
+/// still to be read. Those whose event cannot be read *now* (S3 is down) or
+/// was just deleted by retention are in neither: they go back to their queue
+/// in a moment, without counting an attempt, since the message has nothing
+/// wrong. By then the queue knows about the deletion and drops the pointer.
 pub async fn read_deliveries(broker: &BrokerRef, batch: Vec<Delivery>) -> (Vec<ReadDelivery>, Vec<Delivery>) {
     let events = broker.read_events(&batch).await;
     let mut batch = batch.into_iter();
@@ -77,6 +78,12 @@ pub async fn read_deliveries(broker: &BrokerRef, batch: Vec<Delivery>) -> (Vec<R
             let rest: Vec<Delivery> = std::iter::once(d).chain(batch).collect();
             tokio::spawn(release_later(broker.clone(), rest));
             return (out, Vec::new());
+        }
+        if matches!(event, Ok(None))
+            && broker.event_store().log_start(&d.exchange).await.is_ok_and(|start| d.global_offset < start)
+        {
+            tokio::spawn(release_later(broker.clone(), vec![d]));
+            continue;
         }
         out.push((d, event));
     }
