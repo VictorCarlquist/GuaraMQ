@@ -1,9 +1,10 @@
 """What a queue still has to deliver survives replays, purges, retention and
-crashes: #103, #104, #105, #106 and #135."""
+crashes: #103, #104, #105, #106, #135 and #136."""
 
 import os
 import time
 
+import pika
 import pytest
 
 from test_paging import consume as consume_from
@@ -339,3 +340,44 @@ def test_an_exchange_declared_again_survives_a_change_of_leader(groups):
         conn.close()
     finally:
         c.close()
+
+
+# ---------------------------------------------------------------- #136
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_events_of_a_removed_binding_survive_restarts(make_broker, mode):
+    args, ex_args = backend_args(mode)
+    b = make_broker(*args, "--queue-resident-limit", "5")
+    c = b.connect()
+    ch = c.channel()
+    declare(ch, ex_args)
+    ch.exchange_declare("h", "headers", durable=True, arguments=ex_args)
+    match = {"x-match": "all", "type": "a", "n": 7}
+    ch.queue_bind(Q, "h", "", arguments=match)
+    for i in range(12):
+        publish(ch, X, "k", b"%d" % i, agg=f"a{i % 3}")
+        ch.basic_publish("h", "", b"h%d" % i, pika.BasicProperties(headers={"type": "a", "n": 7, "x-aggregate-id": f"h{i % 3}"}))
+    ch.queue_unbind(Q, X, "k")
+    ch.queue_unbind(Q, "h", "", arguments=match)
+    publish(ch, X, "k", b"after the unbind", agg="a0")
+    c.close()
+    assert queue(b)["messages_ready"] == 24
+    b.restart()
+    assert queue(b)["messages_ready"] == 24
+    first = consume(b, 10)
+    assert len(first) == 10
+    b.kill()
+    b.start()
+    # Bound again: only what is published from now on is new.
+    c = b.connect()
+    ch = c.channel()
+    ch.queue_bind(Q, X, "k")
+    publish(ch, X, "k", b"new", agg="a0")
+    c.close()
+    assert until(lambda: queue(b)["messages_ready"] == 15), queue(b)
+    got = first + consume(b, 30, timeout=2)
+    assert len(got) == 25 and len(set(got)) == 25
+    time.sleep(1.5)
+    b.restart()
+    assert queue(b)["messages_ready"] == 0

@@ -1575,6 +1575,14 @@ impl Broker {
                 let _ = rx.await;
             }
         }
+        // The queue recorded the binding, for what it still has pending,
+        // before the topology forgets it.
+        if let Some(q) = self.queue(queue) {
+            let (tx, rx) = oneshot::channel();
+            if q.tx.send(QueueMsg::AckDescs { descs: vec![], reply: tx }).is_ok() {
+                let _ = rx.await;
+            }
+        }
         self.save(&snap).await
     }
 
@@ -1927,14 +1935,28 @@ async fn scan_pending(
         .chain(recovered.dlq_entries.values().flatten().map(|e| &e.exchange))
         .collect();
     let known: std::collections::BTreeSet<String> =
-        names.into_iter().map(|x| ReplayKey::parse(x).map_or(x.to_string(), |k| k.exchange)).collect();
+        names.into_iter().map(|x| queue::replay::reserved(x).map_or(x.to_string(), |(_, x)| x)).collect();
     // (The default exchange and `amq.*` cannot be deleted.)
     out.deleted = known
         .into_iter()
         .filter(|x| !x.is_empty() && !x.starts_with("amq.") && !snap.exchanges.iter().any(|e| e.name == *x))
         .collect();
     let restarts = ReplayKey::restarts(recovered.checkpoints.keys());
-    // Replays with their own progress whose binding still exists.
+    // Bindings that were removed with events still pending.
+    for k in recovered.checkpoints.keys().filter_map(|k| queue::replay::UnboundKey::parse(k)) {
+        if restarts.get(&k.exchange).is_none_or(|r| k.id > r.id)
+            && let Some(e) = snap.exchanges.iter().find(|e| e.name == k.exchange)
+        {
+            by_exchange.entry(k.exchange).or_default().push(BindingFilter {
+                kind: e.kind,
+                binding_key: k.binding_key,
+                arguments: k.arguments,
+                start_offset: k.from,
+                end_offset: k.to,
+            });
+        }
+    }
+    // Replays with their own progress, each with its binding.
     let mut keys: Vec<ReplayKey> = recovered
         .checkpoints
         .keys()
@@ -1955,6 +1977,12 @@ async fn scan_pending(
             });
         }
     }
+    // The queue is past what these removed bindings routed.
+    for (exchange, filters) in by_exchange.iter_mut() {
+        let restart = restarts.get(exchange).map(|k| k.to_string());
+        let done = recovered.checkpoints.get(restart.as_ref().unwrap_or(exchange)).copied().unwrap_or(0);
+        filters.retain(|f| f.end_offset >= done);
+    }
     // Per exchange, its replays first (their events are older), then what
     // follows the queue's own checkpoint.
     let mut sources: Vec<(&String, &Vec<BindingFilter>, u16)> = Vec::new();
@@ -1969,7 +1997,7 @@ async fn scan_pending(
     for (exchange, filters, replay) in sources {
         let restart = restarts.get(exchange).map(|k| k.to_string());
         let (progress, min_start, end) = match replay {
-            0 => (restart.as_ref().unwrap_or(exchange).as_str(), filters.iter().map(|f| f.start_offset).min().unwrap_or(1), u64::MAX),
+            0 => (restart.as_ref().unwrap_or(exchange).as_str(), filters.iter().map(|f| f.start_offset).min().unwrap_or(1), filters.iter().map(|f| f.end_offset).max().unwrap_or(0)),
             r => {
                 let r = &out.replays[r as usize - 1];
                 (&*r.key, r.filter.start_offset, r.to)
@@ -2049,6 +2077,7 @@ async fn scan_pending(
         // A range with nothing left unacknowledged needs no reading.
         out.paged_out.extend(in_log.filter(|p| p.count > 0));
     }
+    by_exchange.retain(|_, filters| !filters.is_empty());
     out.filters = by_exchange;
     Ok(out)
 }
@@ -2192,13 +2221,19 @@ mod tests {
             }
         }
 
-        /// Unbinds `key` if it is bound, and binds it with a replay.
-        fn rebind(&mut self, key: &str, from: Option<u64>) {
+        fn unbind(&mut self, key: &str) {
             let head = self.stored.len() as u64;
             self.snap.bindings.retain(|b| b.binding_key != key);
             for f in self.filters.iter_mut().filter(|f| f.binding_key == key && f.end_offset == u64::MAX) {
                 f.end_offset = head;
+                self.engine.unbound("ex", f, head);
             }
+        }
+
+        /// Unbinds `key` if it is bound, and binds it with a replay.
+        fn rebind(&mut self, key: &str, from: Option<u64>) {
+            self.unbind(key);
+            let head = self.stored.len() as u64;
             let start = from.unwrap_or(head + 1);
             let filter = BindingFilter {
                 kind: ExchangeKind::Topic, binding_key: key.into(), arguments: Default::default(),
@@ -2332,19 +2367,10 @@ mod tests {
             let (back, stay) = self.dead.iter().partition(|o| draining(o));
             self.dead = stay;
             self.owed.append(&mut { back });
-            // The boot only knows the current bindings: what a removed one
-            // had routed is not read again (unless a replay covers it).
-            let none = HeaderMap::new();
-            let (filters, replays, stored, state) = (&self.filters, &self.replays, &self.stored, &self.state);
-            self.owed.retain(|&o| {
-                let key = &stored[o as usize - 1].0;
-                filters.iter().chain(replays.iter().map(|r| &r.filter)).any(|f| f.matches(o, key, &none))
-                    || state.dlq_entries.values().flatten().any(|e| e.offset == o)
-            });
         }
     }
 
-    /// #103, #104, #106, #135: whatever the queue goes through, each event that is
+    /// #103, #104, #106, #135, #136: whatever the queue goes through, each event that is
     /// due is delivered, and none comes back after it was acknowledged.
     #[tokio::test]
     async fn no_event_is_lost_or_repeated_across_replays_and_crashes() {
@@ -2382,6 +2408,11 @@ mod tests {
                         let (k, from) = (["k1", "k2"][rnd(2) as usize], rnd(head) + 1);
                         trace.push(format!("replay {k} from {from}"));
                         s.rebind(k, Some(from));
+                    }
+                    15 if rnd(2) == 0 => {
+                        let k = ["k1", "k2"][rnd(2) as usize];
+                        trace.push(format!("unbind {k}"));
+                        s.unbind(k);
                     }
                     15 => {
                         trace.push("redrive".into());

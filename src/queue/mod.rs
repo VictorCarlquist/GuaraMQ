@@ -512,6 +512,7 @@ impl QueueActor {
                     })
                 {
                     f.end_offset = last_offset;
+                    self.engine.unbound(&exchange, f, last_offset);
                 }
                 self.prune_filters(&exchange);
             }
