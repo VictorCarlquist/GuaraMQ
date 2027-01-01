@@ -15,7 +15,7 @@ futures = "0.3.32"
 hmac = "0.13"
 libc = "0.2.191"
 lru = "0.19.2"
-lz4_flex = "0.14.2"
+lz4_flex = "1.0.0"
 openraft = { version = "0.10.1", default-features = false, features = ["tokio-rt", "serde", "type-alias"] }
 postcard = { version = "1.2.0", features = ["use-std"] }
 prost = "0.14"
